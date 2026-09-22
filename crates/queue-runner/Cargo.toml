@@ -28,6 +28,7 @@ futures.workspace           = true
 getrandom.workspace         = true
 jiff.workspace              = true
 misstep.workspace           = true
+nix                         = { workspace = true, features = [ "dir" ] }
 parking_lot.workspace       = true
 pound.workspace             = true
 reqwest.workspace           = true
@@ -37,6 +38,7 @@ serde_json.workspace        = true
 sha2.workspace              = true
 socket2.workspace           = true
 subtle.workspace            = true
+tempfile.workspace          = true
 tokio.workspace             = true
 tokio-rustls.workspace      = true
 tokio-util.workspace        = true
