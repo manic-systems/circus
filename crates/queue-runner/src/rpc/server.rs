@@ -12,6 +12,7 @@ use std::{
   cell::RefCell,
   collections::HashMap,
   net::{IpAddr, SocketAddr},
+  path::{Path, PathBuf},
   rc::Rc,
   sync::{Arc, Weak},
   time::Duration,
@@ -60,6 +61,8 @@ use x509_cert::{
 
 use super::{
   AgentPool,
+  import_sandbox::ImportSandbox,
+  import_store,
   log_sink::LogSinkImpl,
   output_sink::OutputSinkImpl,
   pool::{
@@ -74,6 +77,9 @@ use super::{
   session::SessionImpl,
 };
 use crate::rpc::pool::MAX_AGENT_MAX_JOBS;
+
+/// How long past `build_timeout` an agent has to return its outputs.
+const OUTPUT_RETURN_GRACE: Duration = Duration::from_mins(10);
 
 /// Connections that have not registered by then are closed.
 const REGISTER_DEADLINE: Duration = Duration::from_secs(30);
@@ -125,6 +131,9 @@ impl Drop for PeerSlot {
 #[derive(Clone)]
 pub struct ServerConfig {
   pub bind:               SocketAddr,
+  import_dir:             PathBuf,
+  /// Why streamed imports are unavailable when detection failed.
+  import_sandbox:         Result<Arc<ImportSandbox>, String>,
   /// Bearer credentials bound to a machine ID and agent name.
   pub auth_tokens:        Vec<RpcAgentToken>,
   /// Shared tokens that mint a machine ID and session token on
@@ -197,7 +206,7 @@ impl ServerConfig {
   /// # Errors
   ///
   /// Returns the underlying error if TLS files are missing or invalid.
-  pub fn from_user(cfg: &RpcConfig) -> misstep::Result<Self> {
+  pub fn from_user(cfg: &RpcConfig, work_dir: &Path) -> misstep::Result<Self> {
     let bind = cfg
       .bind
       .parse::<SocketAddr>()
@@ -211,6 +220,14 @@ impl ServerConfig {
         })
       },
     };
+    // Runners whose agents all upload to S3 never stream outputs back.
+    let import_sandbox =
+      ImportSandbox::detect().map(Arc::new).map_err(|error| {
+        tracing::error!("streamed output imports are disabled: {error:#}");
+        format!("{error:#}")
+      });
+    let import_dir = work_dir.join("imports");
+    import_store::sweep_stale(&import_dir);
     if cfg.cache_public_key.is_some() && cfg.cache_substituter.is_none() {
       tracing::warn!(
         "[queue_runner.rpc] cache_public_key is set without \
@@ -225,6 +242,8 @@ impl ServerConfig {
 
     Ok(Self {
       bind,
+      import_dir,
+      import_sandbox,
       auth_tokens: cfg.auth_tokens.clone(),
       join_tokens: cfg.join_tokens.clone(),
       max_connections: cfg.max_connections,
@@ -1645,18 +1664,41 @@ async fn dispatch_one(
   // Give the agent a sink to stream its output closure into so the runner can
   // serve this build locally.
   let output_token = Uuid::new_v4().simple().to_string();
-  let output_cap = cmd.presigned_upload.is_none().then(|| {
-    let sink = OutputSinkImpl::new(
-      cmd.build_id.to_string(),
-      cmd.drv_path.clone(),
-      cmd.is_fod,
-    );
+  let output_sink = if cmd.presigned_upload.is_none() {
+    let prepared = match &cfg.import_sandbox {
+      Ok(sandbox) => {
+        OutputSinkImpl::new(
+          Arc::clone(sandbox),
+          &cfg.import_dir,
+          cmd.build_id.to_string(),
+          cmd.drv_path.clone(),
+          cmd.is_fod,
+        )
+        .await
+      },
+      Err(reason) => {
+        Err(misstep::report!(
+          "isolated imports are unavailable: {reason}"
+        ))
+      },
+    };
+    let sink = match prepared {
+      Ok(sink) => sink,
+      Err(error) => {
+        meta.active_builds.write().remove(&cmd.build_id);
+        return DispatchResult::InfraFailed(format!(
+          "prepare output import: {error:#}"
+        ));
+      },
+    };
     cfg
       .output_sinks
       .lock()
       .insert(cmd.build_id, (output_token.clone(), sink.clone()));
-    capnp_rpc::new_client::<output_sink::Client, _>(sink)
-  });
+    Some(sink)
+  } else {
+    None
+  };
 
   let sent = if cmd.adopt {
     let mut req = builder_cap.reattach_request();
@@ -1665,8 +1707,8 @@ async fn dispatch_one(
       p.set_build_id(cmd.build_id.to_string().as_str());
       p.set_log(log_cap);
       p.set_result(result_cap);
-      if let Some(output_cap) = output_cap {
-        p.set_output(output_cap);
+      if let Some(sink) = &output_sink {
+        p.set_output(capnp_rpc::new_client(sink.clone()));
         p.set_output_token(output_token.as_str());
       }
     }
@@ -1687,7 +1729,7 @@ async fn dispatch_one(
         if let Some(key) = cfg.cache_public_key.as_deref() {
           job.set_cache_public_key(key);
         }
-        if output_cap.is_some() {
+        if output_sink.is_some() {
           job.set_output_token(output_token.as_str());
         }
         job.set_max_log_size(cmd.max_log_size);
@@ -1710,8 +1752,8 @@ async fn dispatch_one(
       }
       p.set_log(log_cap);
       p.set_result(result_cap);
-      if let Some(output_cap) = output_cap {
-        p.set_output(output_cap);
+      if let Some(sink) = &output_sink {
+        p.set_output(capnp_rpc::new_client(sink.clone()));
       }
     }
     req.send().promise.await.map(drop)
@@ -1719,6 +1761,9 @@ async fn dispatch_one(
 
   if let Err(e) = sent {
     tracing::warn!(build_id = %cmd.build_id, "assign call failed: {e}");
+    if let Some(sink) = &output_sink {
+      sink.discard().await;
+    }
     meta.active_builds.write().remove(&cmd.build_id);
     cfg.forget_uploads_for(machine_id, cmd.build_id);
     return if e.kind == capnp::ErrorKind::Disconnected {
@@ -1728,16 +1773,40 @@ async fn dispatch_one(
     };
   }
 
+  // The agent enforces build_timeout, this bounds the whole assignment.
+  let deadline = async {
+    if cmd.build_timeout == 0 {
+      std::future::pending::<()>().await;
+    }
+    tokio::time::sleep(
+      Duration::from_secs(u64::from(cmd.build_timeout)) + OUTPUT_RETURN_GRACE,
+    )
+    .await;
+  };
+
   let outcome = tokio::select! {
     outcome = done_rx => outcome.ok(),
     () = meta.closed.cancelled() => {
       tracing::warn!(build_id = %cmd.build_id, %machine_id, "agent connection closed before the build reported");
       None
     },
+    () = deadline => {
+      tracing::warn!(build_id = %cmd.build_id, %machine_id, "agent did not report before the assignment deadline");
+      Some(BuildOutcomeKind::TimedOut)
+    },
   };
   let out = match outcome {
     Some(BuildOutcomeKind::Success { error_message }) => {
-      DispatchResult::Succeeded { error_message }
+      let promoted = match &output_sink {
+        Some(sink) => sink.promote().await,
+        None => Ok(()),
+      };
+      match promoted {
+        Ok(()) => DispatchResult::Succeeded { error_message },
+        Err(error) => {
+          DispatchResult::Failed(format!("output import rejected: {error:#}"))
+        },
+      }
     },
     Some(BuildOutcomeKind::TimedOut) => DispatchResult::TimedOut,
     Some(BuildOutcomeKind::Aborted) => DispatchResult::Aborted,
@@ -1755,6 +1824,9 @@ async fn dispatch_one(
     },
     None => DispatchResult::Disconnected,
   };
+  if let Some(sink) = &output_sink {
+    sink.discard().await;
+  }
   meta.active_builds.write().remove(&cmd.build_id);
   cfg.forget_uploads_for(machine_id, cmd.build_id);
   out
