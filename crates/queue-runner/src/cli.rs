@@ -234,6 +234,7 @@ where
   let rpc_failure = if let Some(rpc_cfg) = qr_config.rpc.clone() {
     Some(spawn_rpc_thread(
       rpc_cfg,
+      work_dir,
       cache_upload_for_rpc,
       signing_config_for_rpc,
       Arc::clone(&agent_pool),
@@ -460,6 +461,7 @@ async fn reconcile_drv_roots(
 /// fails to connect, so the caller treats that as fatal.
 fn spawn_rpc_thread(
   cfg: RpcConfig,
+  work_dir: PathBuf,
   cache_cfg: CacheUploadConfig,
   signing_cfg: SigningConfig,
   pool: Arc<AgentPool>,
@@ -469,11 +471,17 @@ fn spawn_rpc_thread(
   Builder::new()
     .name("circus-rpc".into())
     .spawn(move || {
-      let error =
-        match run_rpc_thread(&cfg, &cache_cfg, signing_cfg, pool, db_pool) {
-          Ok(()) => report!("agent RPC listener stopped accepting connections"),
-          Err(error) => error,
-        };
+      let error = match run_rpc_thread(
+        &cfg,
+        &work_dir,
+        &cache_cfg,
+        signing_cfg,
+        pool,
+        db_pool,
+      ) {
+        Ok(()) => report!("agent RPC listener stopped accepting connections"),
+        Err(error) => error,
+      };
       let _ = failed_tx.send(error);
     })
     .context("spawn agent RPC thread")?;
@@ -482,6 +490,7 @@ fn spawn_rpc_thread(
 
 fn run_rpc_thread(
   cfg: &RpcConfig,
+  work_dir: &Path,
   cache_cfg: &CacheUploadConfig,
   signing_cfg: SigningConfig,
   pool: Arc<AgentPool>,
@@ -491,7 +500,7 @@ fn run_rpc_thread(
     .enable_all()
     .build()
     .context("build agent RPC runtime")?;
-  let server_cfg = RpcServerConfig::from_user(cfg)
+  let server_cfg = RpcServerConfig::from_user(cfg, work_dir)
     .context("agent RPC config")?
     .with_presigner_from(cache_cfg)
     .with_signing_key(

@@ -8,12 +8,16 @@
 //!
 //! See `docs/DISTRIBUTED.md` for the protocol overview.
 
+mod import_sandbox;
+mod import_store;
 pub mod log_sink;
 pub mod oidc;
 pub mod output_sink;
 pub mod pool;
 pub mod result_sink;
 pub mod s3;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod seatbelt;
 pub mod server;
 pub mod session;
 pub mod tls;

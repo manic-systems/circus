@@ -180,9 +180,11 @@ The flow is as follows
    paths the runner lacks and streams only those through `OutputSink`. The
    runner first substitutes what its own caches have. Transfers over 8 MiB open
    a separate connection and fetch the sink with `openOutputSink` and the job's
-   `outputToken`, so one lossy TCP flow does not throttle every build. For S3
-   presigned uploads, `output` is null and the agent uploads compressed NAR
-   files directly to S3.
+   `outputToken`, so one lossy TCP flow does not throttle every build. Closing
+   the sink imports and validates the streamed paths in a temporary store; the
+   runner promotes them to its main store only after the build reports success.
+   For S3 presigned uploads, `output` is null and the agent uploads compressed
+   NAR files directly to S3.
 7. The agent calls `session.heartbeat(ping)` every N seconds with load averages,
    memory, store/build-dir free, current job count, and PSI (`cpuAvg10`,
    `memAvg10`, `ioAvg10`). The runner uses these to gate subsequent dispatch
@@ -696,6 +698,18 @@ Operational notes:
   faulty or malicious.
 - `ResultSink.report` is one-shot. A duplicate final result is rejected and does
   not update agent success/failure counters a second time.
+- Streamed outputs (`OutputSink`, 64 GiB cap) import into a temporary store
+  under `<work_dir>/imports` before promotion. Imports run without network,
+  daemon, or signing-key access under `bwrap` on Linux (requires unprivileged
+  user namespaces) or `sandbox-exec` on macOS; without isolation, streamed
+  builds fail while S3 uploads still work. Staging takes ~2x the streamed size,
+  cleans up on finish or restart, and enforces a 10m timeout per Nix command
+  plus 10m grace past `build_timeout`.
+- Only outputs of the derivation graph may be imported, and paths the runner
+  already has are pre-registered from its DB so agents cannot overwrite them.
+  Every streamed path must be reachable from the build's outputs with a complete
+  closure, and a success report fails unless a validated import ran or every
+  output is already present.
 - Presigned uploads are tied to the registered connection, active build ID,
   store path, NAR hash, NAR size, compression and S3 object path.
   `notifyUploadComplete` fails if any of those values differ from the presigned
