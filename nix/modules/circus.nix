@@ -461,6 +461,10 @@
     serviceFiles "circus-queue-runner"
     ((builtins.removeAttrs cfg.settings ["ui" "oauth" "declarative" "evaluator"])
       // {server = notificationSecrets;});
+  remoteCacheFiles = serviceFiles "circus-remote-cache" {
+    remote_cache = cfg.settings.remote_cache or {};
+    tracing = cfg.settings.tracing or {};
+  };
 
   logDirectory = cfg.settings.logs.log_dir;
   evaluatorDirectory = cfg.settings.evaluator.work_dir;
@@ -499,6 +503,11 @@ in {
     queueRunnerPackage = mkOption {
       type = package;
       description = "The circus queue runner package.";
+    };
+
+    remoteCachePackage = mkOption {
+      type = package;
+      description = "The circus remote cache package.";
     };
 
     migratePackage = mkOption {
@@ -612,6 +621,7 @@ in {
         };
       };
     };
+    remoteCache.enable = mkEnableOption "circus remote cache (REAPI action cache and CAS)";
   };
 
   config = mkIf cfg.enable {
@@ -908,6 +918,51 @@ in {
           };
 
           environment.CIRCUS_CONFIG_FILE = "${runnerFiles.config}";
+        };
+
+        circus-remote-cache = mkIf cfg.remoteCache.enable {
+          description = "circus Remote Cache";
+          wantedBy = ["multi-user.target"];
+          wants = ["network-online.target"];
+          after = ["network-online.target"];
+
+          serviceConfig = {
+            ExecStart = getExe' cfg.remoteCachePackage "circus-remote-cache";
+            Restart = "on-failure";
+            RestartSec = 5;
+            User = "circus";
+            Group = "circus";
+            StateDirectory = "circus";
+            WorkingDirectory = "/var/lib/circus";
+            LoadCredential = remoteCacheFiles.credentials;
+            BindReadOnlyPaths = optional (remoteCacheFiles.credentials != []) "%d:/run/circus-credentials";
+            # A busy CAS keeps many uploads and reads open at once.
+            LimitNOFILE = 65536;
+
+            # Hardening
+            CapabilityBoundingSet = [""];
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            NoNewPrivileges = true;
+            PrivateDevices = true;
+            PrivateTmp = true;
+            ProtectClock = true;
+            ProtectControlGroups = true;
+            ProtectHome = true;
+            ProtectHostname = true;
+            ProtectKernelLogs = true;
+            ProtectKernelModules = true;
+            ProtectKernelTunables = true;
+            ProtectSystem = "strict";
+            RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = ["@system-service" "~@privileged"];
+          };
+
+          environment.CIRCUS_CONFIG_FILE = "${remoteCacheFiles.config}";
         };
       };
     };
