@@ -42,7 +42,7 @@ blake3 = "1.8.9"
 bstr = "1.14.0"
 bytes = "1.12.2"
 capnp = "0.28.3"
-capnp-rpc = "0.28.2"
+capnp-rpc = "0.28.5"
 capnpc = "0.28.3"
 crc = "3.4.0"
 dashmap = "6.2.1"
@@ -54,7 +54,7 @@ futures = "0.3.34"
 futures-core = "0.3.34"
 futures-sink = "0.3.34"
 futures-util = { version = "0.3.34", features = [ "sink" ] }
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 gix = { version = "0.91.0", default-features = false, features = [
   "blob-diff",
   "blocking-http-transport-reqwest",
@@ -65,7 +65,7 @@ gix = { version = "0.91.0", default-features = false, features = [
 hex-literal = "1.1.0"
 hmac = "0.13.0"
 jiff = { version = "1.1.0", features = [ "serde" ] }
-lettre = { version = "0.11.24", default-features = false, features = [
+lettre = { version = "0.11.25", default-features = false, features = [
   "tokio1-rustls",
   "ring",
   "rustls-native-certs",
@@ -84,7 +84,7 @@ nix = { version = "0.32.0", default-features = false, features = [
 ] }
 parking_lot = "0.13.0"
 percent-encoding = "2.3.2"
-pin-project-lite = "0.2.18"
+pin-project-lite = "0.2.19"
 pound = "0.6.1"
 proptest = "1.12.0"
 proptest-derive = "0.9.0"
@@ -99,7 +99,7 @@ rstest = "0.29.1"
 rustls = { version = "0.23.47", default-features = false, features = [ "ring", "std", "tls12" ] }
 rustls-native-certs = "0.8.5"
 serde = { version = "1.0.229", features = [ "derive" ] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 socket2 = "0.6.5"
