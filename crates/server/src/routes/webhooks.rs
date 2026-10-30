@@ -195,14 +195,18 @@ async fn trigger_push_evaluations(
     let source_scope = push_source_scope(pushed_ref);
     let source_order = push_source_order(pushed_ref, previous_commit);
     let pr_action = push_pr_action(pushed_ref);
+    let pr_head_branch = match pushed_ref {
+      PushedRef::Branch(branch) => Some(branch.to_owned()),
+      PushedRef::Tag(_) | PushedRef::Other(_) => None,
+    };
     match repo::evaluations::enqueue_source(
       &state.pool,
       CreateEvaluation {
         jobset_id: jobset.id,
         commit_hash: commit.to_string(),
         pr_number: None,
-        pr_head_branch: None,
-        pr_base_branch: None,
+        pr_head_branch,
+        pr_base_branch: jobset.branch.clone(),
         pr_action,
       },
       &source_scope,
