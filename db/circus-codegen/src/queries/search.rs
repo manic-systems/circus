@@ -182,6 +182,8 @@ pub struct BuildQuickSearchRow {
     pub effective_features: Option<Vec<String>>,
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
+    pub kind: String,
+    pub effect_execution_active: bool,
     pub attempt: i32,
 }
 pub struct BuildQuickSearchRowBorrowed<'a> {
@@ -219,6 +221,8 @@ pub struct BuildQuickSearchRowBorrowed<'a> {
     pub effective_features: Option<crate::ArrayIterator<'a, &'a str>>,
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
+    pub kind: &'a str,
+    pub effect_execution_active: bool,
     pub attempt: i32,
 }
 impl<'a> From<BuildQuickSearchRowBorrowed<'a>> for BuildQuickSearchRow {
@@ -258,6 +262,8 @@ impl<'a> From<BuildQuickSearchRowBorrowed<'a>> for BuildQuickSearchRow {
             effective_features,
             agent_losses,
             closure_size,
+            kind,
+            effect_execution_active,
             attempt,
         }: BuildQuickSearchRowBorrowed<'a>,
     ) -> Self {
@@ -296,6 +302,8 @@ impl<'a> From<BuildQuickSearchRowBorrowed<'a>> for BuildQuickSearchRow {
             effective_features: effective_features.map(|v| v.map(|v| v.into()).collect()),
             agent_losses,
             closure_size,
+            kind: kind.into(),
+            effect_execution_active,
             attempt,
         }
     }
@@ -966,7 +974,9 @@ impl QuickBuildsStmt {
                     effective_features: row.try_get(31)?,
                     agent_losses: row.try_get(32)?,
                     closure_size: row.try_get(33)?,
-                    attempt: row.try_get(34)?,
+                    kind: row.try_get(34)?,
+                    effect_execution_active: row.try_get(35)?,
+                    attempt: row.try_get(36)?,
                 })
             },
             mapper: |it| BuildQuickSearchRow::from(it),
@@ -1537,7 +1547,9 @@ impl SearchBuildsStmt {
                     effective_features: row.try_get(31)?,
                     agent_losses: row.try_get(32)?,
                     closure_size: row.try_get(33)?,
-                    attempt: row.try_get(34)?,
+                    kind: row.try_get(34)?,
+                    effect_execution_active: row.try_get(35)?,
+                    attempt: row.try_get(36)?,
                 })
             },
             mapper: |it| BuildQuickSearchRow::from(it),
