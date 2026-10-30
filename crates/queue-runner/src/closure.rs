@@ -183,7 +183,11 @@ async fn path_infos(
   }
   let Some(cache) = store else {
     return get_recursive_path_infos_with_nix(Path::new("nix"), output_paths)
-      .await;
+      .await
+      .inspect_err(|error| {
+        tracing::warn!("Failed to query output closure: {error}");
+      })
+      .ok();
   };
   match cache.closure_infos(output_paths).await {
     Ok(closure) => Some(closure),

@@ -79,6 +79,7 @@ nix = { version = "0.32.0", default-features = false, features = [
   "fs",
   "user",
   "process",
+  "signal",
 ] }
 parking_lot = "0.13.0"
 percent-encoding = "2.3.2"
