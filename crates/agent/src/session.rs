@@ -49,7 +49,8 @@ use uuid::Uuid;
 
 use crate::{
   build,
-  config::{Agent, EphemeralConfig, TlsConfig},
+  config::{Agent, EffectsConfig, EphemeralConfig, TlsConfig},
+  effect,
   psi,
   sandbox::NixTool,
 };
@@ -82,7 +83,13 @@ pub async fn run_once(
   if let Some(machine_id) = machine_id {
     builds.machine_id.get_or_init(|| machine_id.to_string());
   }
-  let inflight = builds.running.lock().keys().copied().collect::<Vec<_>>();
+  let inflight = builds
+    .running
+    .lock()
+    .iter()
+    .filter(|(_, link)| !link.effect)
+    .map(|(id, _)| *id)
+    .collect::<Vec<_>>();
   let local_builder: builder::Client = capnp_rpc::new_client(BuilderImpl {
     inner:      Arc::clone(builds),
     runner_cap: runner_cap.clone(),
@@ -138,6 +145,9 @@ pub async fn run_once(
   }
 
   heartbeat_join.abort();
+  if !builds.stop_effects(EFFECT_STOP_GRACE).await {
+    tracing::warn!("effects still running after the connection ended");
+  }
   // A half-open socket never completes the graceful disconnect.
   let _ = tokio::time::timeout(DISCONNECT_GRACE, disconnector).await;
   rpc_join.abort();
@@ -298,6 +308,40 @@ fn parse_endpoint(url: &str) -> misstep::Result<(String, u16, bool)> {
   Ok((host, port, tls))
 }
 
+pub(crate) fn validate_effect_transport(cfg: &Agent) -> misstep::Result<()> {
+  validate_effect_transport_parts(
+    &cfg.runner_url,
+    cfg.effects.as_ref(),
+    cfg.ephemeral.is_some(),
+    cfg.tls.is_some(),
+  )
+}
+
+fn validate_effect_transport_parts(
+  runner_url: &str,
+  effects: Option<&EffectsConfig>,
+  ephemeral: bool,
+  tls_configured: bool,
+) -> misstep::Result<()> {
+  let Some(effects) = effects.filter(|_| !ephemeral) else {
+    return Ok(());
+  };
+  if effects.allow_insecure_transport {
+    tracing::warn!(
+      "UNSAFE: effects are enabled over unauthenticated plaintext RPC"
+    );
+    return Ok(());
+  }
+  let (_, _, tls) = parse_endpoint(runner_url)?;
+  if !tls && !tls_configured {
+    bail!(
+      "effects require a circus+tls:// runner_url; allow_insecure_transport \
+       is unsafe and only for isolated tests"
+    );
+  }
+  Ok(())
+}
+
 async fn verify_runner_version(
   runner_cap: &runner::Client,
 ) -> misstep::Result<()> {
@@ -365,6 +409,10 @@ fn fill_info(
   info.set_proto_version(PROTO_VERSION);
   info.set_auth_token(cfg.auth_token.as_str());
   info.set_ephemeral(cfg.ephemeral.is_some());
+  info.set_effects(
+    persistent_effects_config(cfg.effects.clone(), cfg.ephemeral.is_some())
+      .is_some(),
+  );
   {
     let mut ids = info.reborrow().init_inflight(inflight.len() as u32);
     for (i, id) in inflight.iter().enumerate() {
@@ -394,6 +442,13 @@ fn fill_info(
       feats.set(i as u32, s.as_str());
     }
   }
+}
+
+fn persistent_effects_config(
+  effects: Option<EffectsConfig>,
+  ephemeral: bool,
+) -> Option<EffectsConfig> {
+  if ephemeral { None } else { effects }
 }
 
 /// Best-effort hostname read.
@@ -651,6 +706,8 @@ pub struct Builds {
   rootless:   bool,
   /// Agent work directory, used for transient build state.
   work_dir:   PathBuf,
+  /// Effects are refused unless this persistent agent opted in.
+  effects:    Option<EffectsConfig>,
   /// Ephemeral session lifecycle; `None` for persistent agents.
   lifecycle:  Option<Arc<Lifecycle>>,
 }
@@ -674,13 +731,50 @@ impl Builds {
       running:    Mutex::new(HashMap::new()),
       rootless:   cfg.rootless,
       work_dir:   cfg.work_dir.clone(),
+      effects:    persistent_effects_config(
+        cfg.effects.clone(),
+        cfg.ephemeral.is_some(),
+      ),
       lifecycle:  cfg
         .ephemeral
         .as_ref()
         .map(|e| Arc::new(Lifecycle::new(e.max_builds))),
     }))
   }
+
+  /// Effects never outlive the connection that assigned them, since the
+  /// runner quarantines their outcome instead of reattaching them.
+  #[expect(
+    clippy::future_not_send,
+    reason = "capnp futures are not Send; agent uses a single-threaded runtime"
+  )]
+  async fn stop_effects(&self, grace: Duration) -> bool {
+    let effects = || {
+      self
+        .running
+        .lock()
+        .values()
+        .filter(|link| link.effect)
+        .map(Rc::clone)
+        .collect::<Vec<Rc<BuildLink>>>()
+    };
+    for link in effects() {
+      link.cancel.cancel();
+    }
+    let deadline = Instant::now() + grace;
+    while !effects().is_empty() {
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      if remaining.is_zero() {
+        return false;
+      }
+      tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
+    }
+    true
+  }
 }
+
+/// How long [`Builds::stop_effects`] waits for effects to exit.
+const EFFECT_STOP_GRACE: Duration = Duration::from_secs(30);
 
 /// How long a finished build holds its result for a runner to reattach it.
 const REATTACH_WAIT: Duration = Duration::from_mins(15);
@@ -688,6 +782,8 @@ const REATTACH_WAIT: Duration = Duration::from_mins(15);
 /// One build's runner-side sinks. A runner restart leaves them dangling until
 /// the next runner's `reattach` binds new ones.
 struct BuildLink {
+  /// Effects run only while the connection that assigned them lives.
+  effect:  bool,
   cancel:  CancellationToken,
   sinks:   Mutex<Sinks>,
   rebound: tokio::sync::Notify,
@@ -852,6 +948,23 @@ impl builder::Server for BuilderImpl {
           Ok(s?.to_str()?.to_owned())
         })
         .collect::<Result<_, _>>()?;
+      let effect_context = if job.has_effect() {
+        let effect = job.get_effect()?;
+        Some(effect::EffectContext {
+          project_id:        effect.get_project_id()?.to_str()?.to_owned(),
+          project_path:      effect.get_project_path()?.to_str()?.to_owned(),
+          api_base_url:      effect.get_api_base_url()?.to_str()?.to_owned(),
+          owner:             effect.get_owner()?.to_str()?.to_owned(),
+          repo:              effect.get_repo()?.to_str()?.to_owned(),
+          branch:            effect.get_branch()?.to_str()?.to_owned(),
+          tag:               effect.get_tag()?.to_str()?.to_owned(),
+          is_default_branch: effect.get_is_default_branch(),
+          task_token:        effect.get_task_token()?.to_str()?.to_owned(),
+          git_token:         effect.get_git_token()?.to_str()?.to_owned(),
+        })
+      } else {
+        None
+      };
       // Optional presigned-upload opts. If the runner passes
       // PresignedUploadOpts, the agent does the binary-cache push
       // itself before reporting BuildResult.
@@ -904,8 +1017,14 @@ impl builder::Server for BuilderImpl {
           "agent draining; not accepting new builds".into(),
         ));
       }
+      if effect_context.is_some() && inner.effects.is_none() {
+        return Err(capnp::Error::failed(
+          "agent is not configured to run effects".into(),
+        ));
+      }
 
       let link = Rc::new(BuildLink {
+        effect:  effect_context.is_some(),
         cancel:  CancellationToken::new(),
         sinks:   Mutex::new(Sinks {
           generation: 0,
@@ -946,28 +1065,63 @@ impl builder::Server for BuilderImpl {
 
       let inner_for_task = Arc::clone(&inner);
       tokio::task::spawn_local(async move {
-        let mut outcome = build::run(
-          build::BuildOptions {
-            drv_path: &drv_path,
-            max_log_size,
-            max_silent_time: Duration::from_secs(max_silent_time.into()),
-            build_timeout: Duration::from_secs(build_timeout.into()),
-            cores: inner_for_task.cores,
-            extra_args: extra,
-            cache_substituter,
-            cache_public_key,
-            rootless: inner_for_task.rootless,
-          },
-          build::DrvFetch {
-            runner_cap: &runner_cap,
-            machine_id: &machine_id,
-            build_id:   &build_id_str,
-          },
-          capnp_rpc::new_client(RelayLog(Rc::clone(&link))),
-          link.cancel.clone(),
-        )
-        .await;
-        let deadline = tokio::time::Instant::now() + REATTACH_WAIT;
+        let is_effect = effect_context.is_some();
+        let log = capnp_rpc::new_client(RelayLog(Rc::clone(&link)));
+        let mut outcome = if let Some(context) = effect_context {
+          match inner_for_task.effects.as_ref() {
+            Some(config) => {
+              effect::run(
+                effect::RunOptions {
+                  drv_path: &drv_path,
+                  max_log_size,
+                  max_silent_time: Duration::from_secs(max_silent_time.into()),
+                  build_timeout: Duration::from_secs(build_timeout.into()),
+                  cores: inner_for_task.cores,
+                  closure_source: effect::ClosureSource::Cache {
+                    substituter: cache_substituter,
+                    public_key:  cache_public_key,
+                  },
+                  rootless: inner_for_task.rootless,
+                  work_dir: &inner_for_task.work_dir,
+                  config,
+                  context,
+                },
+                log,
+                link.cancel.clone(),
+              )
+              .await
+            },
+            None => Err(report!("agent is not configured to run effects")),
+          }
+        } else {
+          build::run(
+            build::BuildOptions {
+              drv_path: &drv_path,
+              max_log_size,
+              max_silent_time: Duration::from_secs(max_silent_time.into()),
+              build_timeout: Duration::from_secs(build_timeout.into()),
+              cores: inner_for_task.cores,
+              extra_args: extra,
+              cache_substituter,
+              cache_public_key,
+              rootless: inner_for_task.rootless,
+            },
+            build::DrvFetch {
+              runner_cap: &runner_cap,
+              machine_id: &machine_id,
+              build_id:   &build_id_str,
+            },
+            log,
+            link.cancel.clone(),
+          )
+          .await
+        };
+        let deadline = tokio::time::Instant::now()
+          + if is_effect {
+            Duration::ZERO
+          } else {
+            REATTACH_WAIT
+          };
 
         // Presigned upload (best-effort, mirrors Hydra). Only run when
         // the build succeeded and the runner asked for it. Failures land
@@ -1108,7 +1262,8 @@ impl builder::Server for BuilderImpl {
             tracing::info!(
               %build_id,
               build_time_ms = r.build_time_ms,
-              "build succeeded"
+              kind = if is_effect { "effect" } else { "build" },
+              "job succeeded"
             );
           },
           Ok(r) => {
@@ -1117,10 +1272,17 @@ impl builder::Server for BuilderImpl {
               outcome = ?r.outcome,
               exit_code = r.exit_code,
               error = %r.error_message,
-              "build failed"
+              kind = if is_effect { "effect" } else { "build" },
+              "job failed"
             );
           },
-          Err(e) => tracing::error!(%build_id, "build run errored: {e}"),
+          Err(e) => {
+            tracing::error!(
+              %build_id,
+              kind = if is_effect { "effect" } else { "build" },
+              "job run errored: {e:#}"
+            );
+          },
         }
 
         report_when_bound(&link, &outcome, build_id, deadline).await;
@@ -1190,7 +1352,13 @@ impl builder::Server for BuilderImpl {
       let id_str = pr.get_build_id()?.to_str()?;
       let id = Uuid::parse_str(id_str)
         .map_err(|e| capnp::Error::failed(format!("bad build_id: {e}")))?;
-      let Some(link) = inner.running.lock().get(&id).cloned() else {
+      let Some(link) = inner
+        .running
+        .lock()
+        .get(&id)
+        .filter(|link| !link.effect)
+        .cloned()
+      else {
         return Err(capnp::Error::failed(format!(
           "build_id {id} is not running here"
         )));
@@ -1276,7 +1444,7 @@ async fn report_result(
     Err(e) => {
       r.set_outcome(circus_proto::BuildOutcome::PreparingFailure);
       r.set_exit_code(-1);
-      r.set_error_message(format!("{e}").as_str());
+      r.set_error_message(format!("{e:#}").as_str());
     },
   }
   req.send().promise.await?;
@@ -1578,9 +1746,63 @@ async fn query_requisites(
 
 #[cfg(test)]
 mod tests {
-  use std::cell::Cell;
+  use std::{cell::Cell, collections::BTreeMap};
 
   use super::*;
+
+  #[test]
+  fn ephemeral_agents_cannot_enable_effects() {
+    let effects = EffectsConfig {
+      secrets_file:             PathBuf::from(
+        "/run/secrets/circus-effects.json",
+      ),
+      allow_insecure_transport: false,
+      mountables:               BTreeMap::new(),
+    };
+    assert!(persistent_effects_config(Some(effects.clone()), true).is_none());
+    assert!(persistent_effects_config(Some(effects), false).is_some());
+  }
+
+  #[test]
+  fn effects_require_tls_unless_the_unsafe_override_is_explicit() {
+    let mut effects = EffectsConfig {
+      secrets_file:             PathBuf::from("/run/secrets/effects.json"),
+      allow_insecure_transport: false,
+      mountables:               BTreeMap::new(),
+    };
+    let error = validate_effect_transport_parts(
+      "circus://runner.invalid:5000",
+      Some(&effects),
+      false,
+      false,
+    )
+    .expect_err("plaintext effects must fail")
+    .to_string();
+    assert!(error.contains("circus+tls://"));
+    validate_effect_transport_parts(
+      "circus+tls://runner.invalid:5000",
+      Some(&effects),
+      false,
+      false,
+    )
+    .expect("TLS effects");
+    validate_effect_transport_parts(
+      "circus://runner.invalid:5000",
+      Some(&effects),
+      false,
+      true,
+    )
+    .expect("TLS configuration upgrades the transport");
+
+    effects.allow_insecure_transport = true;
+    validate_effect_transport_parts(
+      "circus://runner.invalid:5000",
+      Some(&effects),
+      false,
+      false,
+    )
+    .expect("explicit isolated-test override");
+  }
 
   struct Idle;
   impl runner::Server for Idle {}
@@ -1620,6 +1842,7 @@ mod tests {
 
   fn link(binding: Option<Binding>) -> BuildLink {
     BuildLink {
+      effect:  false,
       cancel:  CancellationToken::new(),
       sinks:   Mutex::new(Sinks {
         generation: 0,

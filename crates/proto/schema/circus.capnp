@@ -131,6 +131,7 @@ struct AgentInfo {
   authToken          @10 :Text;       # bearer; runner compares to a hash
   ephemeral          @11 :Bool;       # single-session agent (CI runner); never reconnects
   inflight           @12 :List(Text); # builds still running or unreported from an earlier connection
+  effects            @13 :Bool;       # opts in to running post-build effects
 }
 
 struct JoinInfo {
@@ -181,6 +182,25 @@ struct BuildAssignment {
   # When set, the agent signs via `Runner.signStoreUploads` and copies outputs
   # directly to the Nix store.
   nixStoreUpload   @12 :NixStoreUploadOpts;
+  # Present when this assignment is a post-build effect. The agent then runs
+  # the derivation's builder impurely (network, secrets, no realisation)
+  # instead of building it. Absent (`hasField=false`) for regular builds.
+  effect           @13 :EffectOpts;
+}
+
+# Job context for one effect run. The agent resolves its local secrets.json
+# against these fields. Only `taskToken` and `gitToken` are secret.
+struct EffectOpts {
+  projectId       @0 :Text;
+  projectPath     @1 :Text;   # <forge>/<owner>/<repo>, e.g. github/acme/infra
+  apiBaseUrl      @2 :Text;   # Circus server URL, may be empty
+  owner           @3 :Text;
+  repo            @4 :Text;
+  branch          @5 :Text;   # empty when unknown (multi-ref jobsets)
+  tag             @6 :Text;   # empty when the evaluation is not for a tag
+  isDefaultBranch @7 :Bool;   # the jobset's configured branch counts as default
+  taskToken       @8 :Text;   # bearer for the current-task API, valid for this attempt only
+  gitToken        @9 :Text;   # forge token for a `GitToken` secret, empty unless requested
 }
 
 struct NixStoreUploadOpts {
