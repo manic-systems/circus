@@ -642,52 +642,9 @@ const AGENT_REFUSAL_BACKOFF: Duration = Duration::from_secs(30);
 pub(crate) async fn invalid_store_paths(
   paths: &[String],
 ) -> Result<Vec<String>, String> {
-  let mut invalid = Vec::new();
-  // A whole closure on one command line can exceed ARG_MAX.
-  for batch in paths.chunks(1024) {
-    let out = Command::new("nix-store")
-      .args(["--check-validity", "--print-invalid"])
-      .args(batch)
-      .output()
-      .await
-      .map_err(|e| format!("nix-store --check-validity: {e}"))?;
-    if !out.status.success() {
-      return Err(format!(
-        "nix-store --check-validity exited with {}: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr).trim()
-      ));
-    }
-    invalid.extend(
-      String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::to_owned),
-    );
-  }
-  Ok(invalid)
-}
-
-/// Every store path the derivation needs, including its input drvs.
-pub(crate) async fn drv_requisites(
-  drv_path: &str,
-) -> misstep::Result<Vec<String>> {
-  let out = Command::new("nix-store")
-    .args(["--query", "--requisites", drv_path])
-    .output()
-    .await?;
-  if !out.status.success() {
-    return Err(misstep::report!(
-      "nix-store --query --requisites {drv_path} exited with {}",
-      out.status
-    ));
-  }
-  Ok(
-    String::from_utf8_lossy(&out.stdout)
-      .lines()
-      .map(|s| s.trim().to_owned())
-      .filter(|s| !s.is_empty())
-      .collect(),
-  )
+  circus_transfer::invalid_paths(paths, circus_transfer::nix_store)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn try_read_drv_outputs(

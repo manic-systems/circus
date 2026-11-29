@@ -124,6 +124,14 @@ pub(crate) fn nix_command(
   Ok(Command::new(program))
 }
 
+pub(crate) fn nix_store(rootless: bool) -> impl circus_transfer::NixStore {
+  move |flags: &[&str], paths: &[String]| {
+    let mut cmd = nix_command(rootless, NixTool::NixStore)?;
+    cmd.args(flags).args(paths);
+    Ok(wrap_command(rootless, cmd)?)
+  }
+}
+
 pub(crate) fn wrap_command(
   rootless: bool,
   target: Command,

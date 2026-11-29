@@ -11,10 +11,11 @@ name = "circus-agent"
 path = "src/main.rs"
 
 [dependencies]
-circus-config.workspace = true
-circus-http.workspace   = true
-circus-logs.workspace   = true
-circus-proto.workspace  = true
+circus-config.workspace   = true
+circus-http.workspace     = true
+circus-logs.workspace     = true
+circus-proto.workspace    = true
+circus-transfer.workspace = true
 
 async-compression.workspace   = true
 capnp.workspace               = true
