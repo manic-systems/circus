@@ -80,7 +80,9 @@ pub async fn upload(
   Ok(started.elapsed().as_millis() as u64)
 }
 
-async fn local_daemon(rootless: bool) -> misstep::Result<DaemonProcess> {
+pub(crate) async fn local_daemon(
+  rootless: bool,
+) -> misstep::Result<DaemonProcess> {
   let mut cmd = crate::sandbox::nix_command(rootless, NixTool::NixDaemon)?;
   cmd.arg("--stdio");
   let cmd = crate::sandbox::wrap_command(rootless, cmd)?;
