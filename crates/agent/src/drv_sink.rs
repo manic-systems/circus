@@ -6,6 +6,7 @@
 use std::{process::Stdio, sync::Arc};
 
 use capnp::capability::Promise;
+use circus_nix::daemon::DaemonProcess;
 use circus_proto::{drv_sink, limits};
 use tokio::{
   io::AsyncWriteExt as _,
@@ -28,8 +29,30 @@ struct Inner {
 struct State {
   child:  Option<Child>,
   stdin:  Option<ChildStdin>,
+  /// Its temp roots live as long as the daemon connection.
+  roots:  Option<DaemonProcess>,
   closed: bool,
   total:  u64,
+}
+
+#[expect(
+  clippy::significant_drop_tightening,
+  reason = "sink lock held across the daemon round trip"
+)]
+async fn add_temp_roots(
+  inner: &Inner,
+  paths: &[String],
+) -> misstep::Result<()> {
+  let mut state = inner.state.lock().await;
+  let mut roots = match state.roots.take() {
+    Some(roots) => roots,
+    None => crate::store_upload::local_daemon(inner.rootless).await?,
+  };
+  for path in paths {
+    roots.add_temp_root(path).await?;
+  }
+  state.roots = Some(roots);
+  Ok(())
 }
 
 impl DrvSinkImpl {
@@ -42,6 +65,7 @@ impl DrvSinkImpl {
         state: Mutex::new(State {
           child:  None,
           stdin:  None,
+          roots:  None,
           closed: false,
           total:  0,
         }),
@@ -124,10 +148,10 @@ impl drv_sink::Server for DrvSinkImpl {
   ) -> Promise<(), capnp::Error> {
     let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
-      let (child, stdin) = {
+      let (child, stdin, _roots) = {
         let mut state = inner.state.lock().await;
         state.closed = true;
-        (state.child.take(), state.stdin.take())
+        (state.child.take(), state.stdin.take(), state.roots.take())
       };
       // No chunk ever arrived
       let Some(mut child) = child else {
@@ -144,6 +168,48 @@ impl drv_sink::Server for DrvSinkImpl {
           "nix-store --import failed for {} ({status})",
           inner.drv_path
         )));
+      }
+      Ok(())
+    })
+  }
+
+  fn missing(
+    self: capnp::capability::Rc<Self>,
+    params: drv_sink::MissingParams,
+    mut results: drv_sink::MissingResults,
+  ) -> Promise<(), capnp::Error> {
+    let inner = Arc::clone(&self.inner);
+    Promise::from_future(async move {
+      let paths =
+        circus_transfer::read_store_paths(params.get()?.get_paths()?)?;
+      // Rooted before the check so GC cannot take a path reported as present.
+      let rooted = add_temp_roots(&inner, &paths).await;
+      let invalid = match rooted {
+        Ok(()) => {
+          circus_transfer::invalid_paths(
+            &paths,
+            crate::sandbox::nix_store(inner.rootless),
+          )
+          .await
+        },
+        Err(e) => Err(e),
+      };
+      // Over-sending is harmless since import skips valid paths.
+      let missing = match invalid {
+        Ok(missing) => missing,
+        Err(e) => {
+          tracing::warn!(
+            drv = %inner.drv_path,
+            error = %e,
+            "validity check failed, asking for every queried path"
+          );
+          paths
+        },
+      };
+
+      let mut out = results.get().init_missing(missing.len() as u32);
+      for (idx, path) in missing.iter().enumerate() {
+        out.set(idx as u32, path);
       }
       Ok(())
     })
