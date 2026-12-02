@@ -400,20 +400,24 @@
     evaluatorFiles.credentials
     ++ optional (evaluatorSsh.privateKeyFile != null) "ssh-private-key:${evaluatorSsh.privateKeyFile}"
     ++ optional (evaluatorSsh.knownHostsFile != null) "ssh-known-hosts:${evaluatorSsh.knownHostsFile}";
-  evaluatorSshConfig = pkgs.writeText "circus-evaluator-ssh-config" ''
-    Host *
-      IdentityFile ''${CREDENTIALS_DIRECTORY}/ssh-private-key
-      IdentityAgent none
-      IdentitiesOnly yes
-      UserKnownHostsFile ''${CREDENTIALS_DIRECTORY}/ssh-known-hosts
-      GlobalKnownHostsFile /dev/null
-      StrictHostKeyChecking yes
-      BatchMode yes
-      KnownHostsCommand none
-      VerifyHostKeyDNS no
-      ControlPath none
-    Include "${config.environment.etc."ssh/ssh_config".source}"
-  '';
+  # systemd follows the /etc/ssh/ssh_config symlink when bind mounting it.
+  # Concatenate the system config at build time so the mount cannot hide an Include target.
+  evaluatorSshConfig = pkgs.concatText "circus-evaluator-ssh-config" [
+    (pkgs.writeText "circus-evaluator-ssh-options" ''
+      Host *
+        IdentityFile ''${CREDENTIALS_DIRECTORY}/ssh-private-key
+        IdentityAgent none
+        IdentitiesOnly yes
+        UserKnownHostsFile ''${CREDENTIALS_DIRECTORY}/ssh-known-hosts
+        GlobalKnownHostsFile /dev/null
+        StrictHostKeyChecking yes
+        BatchMode yes
+        KnownHostsCommand none
+        VerifyHostKeyDNS no
+        ControlPath none
+    '')
+    config.environment.etc."ssh/ssh_config".source
+  ];
 in {
   options.services.circus = {
     enable = mkEnableOption "circus system";
