@@ -9,7 +9,7 @@ use circus_common::{
 use jiff::Timestamp;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     error::{bad_request, internal_server_error, not_found},
     page,
@@ -41,7 +41,7 @@ use super::super::{
 };
 use crate::{error::ApiError, state::AppState};
 
-path_param!(id: Uuid, error = not_found);
+path_param!(id: Uuid else not_found);
 path_param!(name);
 
 fn db_error(error: CiError) -> topcoat::Error {
@@ -54,6 +54,7 @@ fn api_error(error: ApiError) -> topcoat::Error {
 
 #[component]
 async fn breadcrumbs(
+  cx: &Cx,
   trail: Vec<(String, String)>,
   current: String,
 ) -> Result<impl View> {
@@ -71,7 +72,7 @@ async fn breadcrumbs(
 }
 
 #[component]
-async fn empty(title: &str, hint: Option<&str>) -> Result<impl View> {
+async fn empty(cx: &Cx, title: &str, hint: Option<&str>) -> Result<impl View> {
   Ok(view! {
     <div class="empty">
       <div class="empty-title">(title)</div>
@@ -84,6 +85,7 @@ async fn empty(title: &str, hint: Option<&str>) -> Result<impl View> {
 
 #[component]
 async fn optional_time(
+  cx: &Cx,
   at: Option<Timestamp>,
   missing: &str,
 ) -> Result<impl View> {
@@ -98,7 +100,7 @@ async fn optional_time(
 #[page("/channels")]
 async fn channels_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Channels).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let channels = circus_common::repo::channels::list_all(&state.pool)
     .await
     .unwrap_or_default();
@@ -166,8 +168,8 @@ async fn channels_page(cx: &Cx) -> Result<impl View> {
 #[page("/channel/{id}")]
 async fn channel_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Channel).await?;
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let channel = circus_common::repo::channels::get(&state.pool, id)
     .await
     .map_err(|_| not_found())?;
@@ -298,7 +300,7 @@ fn delete_failed(cx: &Cx) -> Result<bool> {
 #[page("/news")]
 async fn news_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::News).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let failed = delete_failed(cx)?;
   let items = circus_common::repo::news::list(&state.pool, 50, 0)
     .await
@@ -449,7 +451,7 @@ async fn starred_jobs(
 #[page("/starred")]
 async fn starred_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Starred).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let failed = delete_failed(cx)?;
   let jobs = match viewer.viewer_user_id {
     Some(user) => Some(starred_jobs(state, &viewer, user).await),
@@ -542,7 +544,7 @@ struct CacheRow {
 #[page("/caches")]
 async fn caches_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Caches).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let refs = crate::cache_overview::list_cache_refs(state)
     .await
     .map_err(api_error)?;
@@ -640,7 +642,7 @@ async fn caches_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn stat_card(label: &str, value: String) -> Result<impl View> {
+async fn stat_card(cx: &Cx, label: &str, value: String) -> Result<impl View> {
   Ok(view! {
     <div class="stat-card">
       <div class="stat-label">(label)</div>
@@ -724,10 +726,10 @@ const fn nar_sort_label(column: NarSortColumn) -> &'static str {
 #[page("/caches/{name}/nars")]
 async fn cache_nars_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::CacheNars).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let Query(params) = Query::<CacheNarsParams>::try_from_uri(request::uri(cx))
     .map_err(|_| bad_request("invalid NAR filter"))?;
-  let name = path_param::<Name>(cx);
+  let name = name(cx);
   let cache = crate::cache_overview::resolve_cache_ref(state, name)
     .await
     .map_err(api_error)?
@@ -899,6 +901,7 @@ async fn cache_nars_page(cx: &Cx) -> Result<impl View> {
 
 #[component]
 async fn nar_row(
+  cx: &Cx,
   hash: String,
   package: String,
   store_path: String,

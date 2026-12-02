@@ -4,6 +4,7 @@ use std::f64::consts::{PI, TAU};
 
 use topcoat::{
   Result,
+  context::Cx,
   view::{View, component, svg::ViewBox, view},
 };
 
@@ -282,7 +283,7 @@ fn legend_entries<'series>(
 }
 
 #[component]
-async fn legend(entries: Vec<LegendEntry>) -> Result<impl View> {
+async fn legend(cx: &Cx, entries: Vec<LegendEntry>) -> Result<impl View> {
   Ok(view! {
     <ul class="chart-legend">
       for entry in entries {
@@ -298,6 +299,7 @@ async fn legend(entries: Vec<LegendEntry>) -> Result<impl View> {
 /// Tick labels for one axis. The left axis also draws the gridlines.
 #[component]
 async fn value_axis(
+  cx: &Cx,
   plot: &Plot,
   axis: Axis,
   top: f64,
@@ -336,6 +338,7 @@ async fn value_axis(
 
 #[component]
 async fn x_labels(
+  cx: &Cx,
   plot: &Plot,
   buckets: &Buckets,
   bars: bool,
@@ -359,6 +362,7 @@ async fn x_labels(
 /// Bars stacked bottom to top in `series` order.
 #[component]
 pub async fn stacked_bars(
+  cx: &Cx,
   label: &str,
   buckets: Buckets,
   series: Vec<Series>,
@@ -431,6 +435,7 @@ pub async fn stacked_bars(
 /// `width` sets the aspect ratio, since the chart is drawn at 100% width.
 #[component]
 pub async fn lines(
+  cx: &Cx,
   label: &str,
   buckets: Buckets,
   left: Vec<Series>,
@@ -551,7 +556,11 @@ fn wedge_path(start: f64, end: f64, outer: f64, inner: f64) -> String {
 
 /// A ring of slices with a legend listing each share.
 #[component]
-pub async fn donut(label: &str, slices: Vec<Slice>) -> Result<impl View> {
+pub async fn donut(
+  cx: &Cx,
+  label: &str,
+  slices: Vec<Slice>,
+) -> Result<impl View> {
   const OUTER: f64 = 90.0;
   const INNER: f64 = 56.0;
 

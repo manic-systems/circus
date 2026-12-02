@@ -365,7 +365,7 @@ pub fn ui_router(
   }
 
   if let Some(assets) = dashboard_assets {
-    let live = dashboard::live::service(state.clone(), assets);
+    let live = dashboard::live::router(state.clone(), assets);
     router = router.merge(
       dashboard::router(live)
         .route_layer(middleware::from_fn_with_state(state, extract_session)),

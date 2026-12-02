@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{error::see_other, page, path_param, query_params},
   view::{View, component, view},
 };
@@ -150,7 +150,7 @@ struct UsersQuery {
 #[page("/users")]
 async fn users_page(cx: &Cx) -> Result<impl View> {
   let viewer = admin_viewer(cx).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let query = query_params::<UsersQuery>(cx)?;
   let limit = query.limit.unwrap_or(50).clamp(1, 200);
   let offset = query.offset.unwrap_or(0).max(0);
@@ -262,7 +262,7 @@ async fn users_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn create_user_form(csrf_token: &str) -> Result<impl View> {
+async fn create_user_form(cx: &Cx, csrf_token: &str) -> Result<impl View> {
   Ok(view! {
     <section class="panel">
       <div class="panel-header">
@@ -306,7 +306,7 @@ async fn create_user_form(csrf_token: &str) -> Result<impl View> {
 }
 
 #[component]
-async fn user_row(user: UserRow, csrf_token: &str) -> Result<impl View> {
+async fn user_row(cx: &Cx, user: UserRow, csrf_token: &str) -> Result<impl View> {
   let toggle_label = if user.enabled { "Disable" } else { "Enable" };
 
   Ok(view! {
@@ -362,7 +362,7 @@ async fn user_row(user: UserRow, csrf_token: &str) -> Result<impl View> {
   })
 }
 
-path_param!(id: Uuid, error = not_found);
+path_param!(id: Uuid else not_found);
 
 #[page("/project/{id}/notifications")]
 async fn notifications_page(cx: &Cx) -> Result<impl View> {
@@ -377,8 +377,8 @@ async fn notifications_page(cx: &Cx) -> Result<impl View> {
     return Err(see_other(target).into());
   }
 
-  let state = app_context::<AppState>(cx);
-  let project_id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let project_id = *id(cx)?;
   let project = circus_common::repo::projects::get(&state.pool, project_id)
     .await
     .map_err(|_| see_other("/projects"))?;
@@ -444,6 +444,7 @@ async fn notifications_page(cx: &Cx) -> Result<impl View> {
 
 #[component]
 async fn notification_row(
+  cx: &Cx,
   config: NotificationConfig,
   base: &str,
   mutable: bool,
@@ -468,6 +469,7 @@ async fn notification_row(
 
 #[component]
 async fn notification_form(
+  cx: &Cx,
   action: &str,
   csrf_token: &str,
 ) -> Result<impl View> {

@@ -11,9 +11,16 @@
 
 use axum::{
   Router,
+  extract::{Request, State},
+  http::Method,
+  middleware::{self, Next},
+  response::{IntoResponse, Response},
   routing::{get_service, post, post_service},
 };
-use topcoat::router::tower::TowerService;
+use topcoat::{
+  router::{Body, Router as TopcoatRouter, tower::TowerService},
+  runtime::RUNTIME_HEADER,
+};
 
 use crate::state::AppState;
 
@@ -29,9 +36,10 @@ mod pages;
 mod shared;
 pub(crate) mod views;
 
-/// Topcoat pages route their GETs to `live`, which also serves the runtime
-/// under `/_topcoat`.
-pub fn router(live: TowerService) -> Router<AppState> {
+/// Sends dashboard page requests and runtime requests to Topcoat.
+pub fn router(topcoat: TopcoatRouter) -> Router<AppState> {
+  let live = TowerService::new(topcoat.clone());
+
   Router::new()
     .route("/queue", get_service(live.clone()))
     .route("/login", get_service(live.clone()).post(auth::login_action))
@@ -109,4 +117,23 @@ pub fn router(live: TowerService) -> Router<AppState> {
     .route("/caches/{name}/gc", post(admin::cache_gc))
     .route("/caches/{name}/nars", get_service(live.clone()))
     .route_service("/_topcoat/{*rest}", live)
+    .layer(middleware::from_fn_with_state(topcoat, runtime_rerun))
+}
+
+async fn runtime_rerun(
+  State(topcoat): State<TopcoatRouter>,
+  request: Request,
+  next: Next,
+) -> Response {
+  // Topcoat uses a POST at the page URL to render the page again.
+  if request.method() == Method::POST
+    && request
+      .headers()
+      .get(&RUNTIME_HEADER)
+      .is_some_and(|value| value == "true")
+  {
+    return topcoat.handle(request.map(Body::new)).await.into_response();
+  }
+
+  next.run(request).await
 }

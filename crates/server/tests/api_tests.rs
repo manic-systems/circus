@@ -289,6 +289,44 @@ async fn test_full_mode_serves_ui_and_static_assets() {
 }
 
 #[tokio::test]
+async fn test_topcoat_page_reruns_preserve_dashboard_post_routes() {
+  let Some(pool) = get_pool().await else {
+    return;
+  };
+
+  let app = build_app(pool);
+  for path in ["/", "/login"] {
+    let response = app
+      .clone()
+      .oneshot(
+        Request::builder()
+          .method("POST")
+          .uri(path)
+          .header("x-topcoat-runtime", "true")
+          .header("content-type", "application/json")
+          .body(Body::from("{}"))
+          .unwrap(),
+      )
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "rerun {path}");
+  }
+
+  let login_form = app
+    .oneshot(
+      Request::builder()
+        .method("POST")
+        .uri("/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(login_form.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn test_ui_dashboard_can_be_disabled_independently() {
   let Some(pool) = get_pool().await else {
     return;

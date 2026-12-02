@@ -11,7 +11,7 @@ use circus_config::PageAccessLevel;
 use topcoat::{
   Error,
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     Slot,
     StatusCode,
@@ -118,7 +118,7 @@ fn turn_away(cx: &Cx, viewer: &DashboardContext) -> Error {
 }
 
 fn allowed(cx: &Cx, viewer: &DashboardContext, page: DashboardPage) -> bool {
-  match page.access(&app_context::<AppState>(cx).config.server) {
+  match page.access(&context::<AppState>(cx).config.server) {
     PageAccessLevel::Public => true,
     PageAccessLevel::Authenticated => viewer.is_authenticated,
     PageAccessLevel::Admin => viewer.is_admin,
@@ -132,7 +132,7 @@ pub async fn admin_viewer(cx: &Cx) -> Result<DashboardContext> {
 
 /// [`admin_viewer`] plus the session, for pages that write audit entries.
 pub async fn admin_session(cx: &Cx) -> Result<(DashboardContext, Extensions)> {
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let mut session = session_extensions(state, request::headers(cx)).await;
 
   if let Some(peer) = request::extensions(cx).get::<ConnectInfo<SocketAddr>>() {
@@ -156,7 +156,7 @@ async fn session(cx: &Cx) -> DashboardContext {
 
 /// The viewer and their user row, for pages outside the page access table.
 pub async fn signed_in(cx: &Cx) -> (DashboardContext, Option<User>) {
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let session = session_extensions(state, request::headers(cx)).await;
   (
     DashboardContext::from_extensions(&session),
@@ -232,7 +232,7 @@ pub async fn document(
   #[default(true)] topbar: bool,
   child: Child<'_>,
 ) -> Result<impl View> {
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let ui = UiTemplateConfig::from_config(&state.config.ui);
 
   Ok(view! {
@@ -261,7 +261,11 @@ pub async fn document(
 }
 
 #[component]
-async fn head(title: &str, ui: &UiTemplateConfig) -> Result<impl View> {
+async fn head(
+  cx: &Cx,
+  title: &str,
+  ui: &UiTemplateConfig,
+) -> Result<impl View> {
   let description = format!(
     "{} dashboard for Nix CI builds, evaluations, queues, and binary caches.",
     ui.brand_name

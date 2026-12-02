@@ -33,8 +33,8 @@ pub async fn local_time(
 ) -> Result<impl View> {
   let browser = signal(cx, || true);
   let millis = at.as_millisecond();
-  let this_year = at.to_zoned(TimeZone::UTC).year()
-    == Timestamp::now().to_zoned(TimeZone::UTC).year();
+  let this_year = at.to_zoned_datetime(TimeZone::UTC).year()
+    == Timestamp::now().to_zoned_datetime(TimeZone::UTC).year();
   let utc = if this_year {
     at.strftime("%b %-d, %H:%M UTC")
   } else {
@@ -69,6 +69,7 @@ pub async fn local_time(
 
 #[component]
 pub async fn confirm_button(
+  cx: &Cx,
   prompt: &str,
   class: &str,
   label: &str,
@@ -86,7 +87,7 @@ pub async fn confirm_button(
 }
 
 #[component]
-pub async fn copy_button(text: &str) -> Result<impl View> {
+pub async fn copy_button(cx: &Cx, text: &str) -> Result<impl View> {
   Ok(view! {
     <button
       type="button"
