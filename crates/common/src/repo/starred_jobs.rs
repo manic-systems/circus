@@ -4,7 +4,7 @@ use circus_codegen::queries::starred_jobs as q;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{CreateStarredJob, StarredJob},
 };
@@ -17,7 +17,7 @@ impl From<q::StarredJobRow> for StarredJob {
       project_id: r.project_id,
       jobset_id:  r.jobset_id,
       job_name:   r.job_name,
-      created_at: r.created_at,
+      created_at: from_pg_timestamp(r.created_at),
     }
   }
 }

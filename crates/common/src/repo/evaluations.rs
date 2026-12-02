@@ -2,7 +2,7 @@ use circus_codegen::queries::{evaluations as q, jobsets as jobset_q};
 use uuid::Uuid;
 
 use crate::{
-  db::{DbTransaction, PgPool, is_unique_violation},
+  db::{DbTransaction, PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{
     CreateEvaluation,
@@ -47,7 +47,7 @@ impl TryFrom<q::EvaluationRow> for Evaluation {
       id:                 r.id,
       jobset_id:          r.jobset_id,
       commit_hash:        r.commit_hash,
-      evaluation_time:    r.evaluation_time,
+      evaluation_time:    from_pg_timestamp(r.evaluation_time),
       status:             r.status.parse().map_err(CiError::Internal)?,
       error_message:      r.error_message,
       inputs_hash:        r.inputs_hash,
@@ -60,8 +60,8 @@ impl TryFrom<q::EvaluationRow> for Evaluation {
       source_scope:       r.source_scope,
       superseded_by:      r.superseded_by,
       source_base_commit: r.source_base_commit,
-      started_at:         r.started_at,
-      finished_at:        r.finished_at,
+      started_at:         r.started_at.map(from_pg_timestamp),
+      finished_at:        r.finished_at.map(from_pg_timestamp),
       commit_subject:     r.commit_subject,
       attrs_done:         r.attrs_done,
       attrs_total:        r.attrs_total,

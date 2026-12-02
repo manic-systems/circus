@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::AuthKind,
   pg_notify,
@@ -76,7 +76,7 @@ impl From<q::BuilderSessionRow> for BuilderSession {
       cpu_count:            r.cpu_count,
       max_jobs:             r.max_jobs,
       proto_version:        r.proto_version,
-      last_seen:            r.last_seen,
+      last_seen:            r.last_seen.map(from_pg_timestamp),
       current_jobs:         r.current_jobs,
       load1:                r.load1,
       load5:                r.load5,
@@ -92,13 +92,13 @@ impl From<q::BuilderSessionRow> for BuilderSession {
       builds_succeeded:     r.builds_succeeded,
       builds_failed:        r.builds_failed,
       consecutive_failures: r.consecutive_failures,
-      disabled_until:       r.disabled_until,
+      disabled_until:       r.disabled_until.map(from_pg_timestamp),
       ephemeral:            r.ephemeral,
       auth_kind:            r.auth_kind,
       join_token:           r.join_token,
-      revoked_at:           r.revoked_at,
-      created_at:           r.created_at,
-      updated_at:           r.updated_at,
+      revoked_at:           r.revoked_at.map(from_pg_timestamp),
+      created_at:           from_pg_timestamp(r.created_at),
+      updated_at:           from_pg_timestamp(r.updated_at),
     }
   }
 }

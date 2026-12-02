@@ -2,7 +2,11 @@ use circus_codegen::queries::build_metrics as q;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::{db::PgPool, error::Result, models::BuildMetric};
+use crate::{
+  db::{PgPool, from_pg_timestamp},
+  error::Result,
+  models::BuildMetric,
+};
 
 /// Time-series data point for metrics visualization.
 #[derive(Debug, Clone)]
@@ -67,7 +71,7 @@ impl From<q::BuildMetricRow> for BuildMetric {
       metric_name:  r.metric_name,
       metric_value: r.metric_value,
       unit:         r.unit,
-      collected_at: r.collected_at,
+      collected_at: from_pg_timestamp(r.collected_at),
     }
   }
 }
@@ -145,7 +149,7 @@ pub async fn get_build_stats_timeseries(
       .into_iter()
       .map(|r| {
         BuildStatsBucket {
-          bucket_time:   r.bucket_time,
+          bucket_time:   from_pg_timestamp(r.bucket_time),
           total_builds:  r.total_builds,
           failed_builds: r.failed_builds,
           avg_duration:  r.avg_duration,
@@ -179,7 +183,7 @@ pub async fn get_duration_percentiles_timeseries(
       .into_iter()
       .map(|r| {
         DurationPercentiles {
-          bucket_time: r.bucket_time,
+          bucket_time: from_pg_timestamp(r.bucket_time),
           p50:         r.p50,
           p95:         r.p95,
           p99:         r.p99,
@@ -213,7 +217,7 @@ pub async fn get_queue_depth_timeseries(
       .into_iter()
       .map(|r| {
         TimeseriesPoint {
-          timestamp: r.bucket_time,
+          timestamp: from_pg_timestamp(r.bucket_time),
           value:     r.pending_count as f64,
         }
       })

@@ -7,7 +7,14 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::{
-  db::{DbTransaction, GenericClient, PgPool, is_unique_violation},
+  db::{
+    DbTransaction,
+    GenericClient,
+    PgPool,
+    from_pg_timestamp,
+    is_unique_violation,
+    to_pg_timestamp,
+  },
   error::{CiError, Result},
   models::{Build, BuildStats, BuildStatus, CreateBuild},
 };
@@ -25,8 +32,8 @@ impl TryFrom<q::BuildRow> for Build {
       job_name: r.job_name,
       drv_path: r.drv_path,
       status,
-      started_at: r.started_at,
-      completed_at: r.completed_at,
+      started_at: r.started_at.map(from_pg_timestamp),
+      completed_at: r.completed_at.map(from_pg_timestamp),
       log_path: r.log_path,
       build_output_path: r.build_output_path,
       error_message: r.error_message,
@@ -34,8 +41,8 @@ impl TryFrom<q::BuildRow> for Build {
       priority: r.priority,
       retry_count: r.retry_count,
       max_retries: r.max_retries,
-      notification_pending_since: r.notification_pending_since,
-      created_at: r.created_at,
+      notification_pending_since: r.notification_pending_since.map(from_pg_timestamp),
+      created_at: from_pg_timestamp(r.created_at),
       outputs: r.outputs,
       is_aggregate: r.is_aggregate,
       constituents: r.constituents,
@@ -325,7 +332,7 @@ pub async fn list_pending(
     .bind(
       &client,
       &Json(venues),
-      &unsupported_before,
+      &unsupported_before.map(to_pg_timestamp),
       &schedulable_capacity,
       &limit,
     )
@@ -725,9 +732,9 @@ pub async fn job_history(
         build_id: row.build_id,
         status,
         commit_hash: row.commit_hash,
-        evaluation_time: row.evaluation_time,
-        started_at: row.started_at,
-        completed_at: row.completed_at,
+        evaluation_time: from_pg_timestamp(row.evaluation_time),
+        started_at: row.started_at.map(from_pg_timestamp),
+        completed_at: row.completed_at.map(from_pg_timestamp),
         closure_size: row.closure_size,
       })
     })

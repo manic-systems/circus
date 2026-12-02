@@ -3,7 +3,7 @@ use circus_config::DeclarativeJobsetInput;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{InputType, JobsetInput},
 };
@@ -20,7 +20,7 @@ impl TryFrom<q::JobsetInputRow> for JobsetInput {
       input_type,
       value: r.value,
       revision: r.revision,
-      created_at: r.created_at,
+      created_at: from_pg_timestamp(r.created_at),
     })
   }
 }

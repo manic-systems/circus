@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp},
   error::{CiError, Result},
   models::{BuildProduct, BuildStatus, CreateBuildProduct},
 };
@@ -35,7 +35,7 @@ impl From<q::BuildProductRow> for BuildProduct {
       content_type: r.content_type,
       is_directory: r.is_directory,
       gc_root_path: r.gc_root_path,
-      created_at:   r.created_at,
+      created_at:   from_pg_timestamp(r.created_at),
     }
   }
 }
@@ -56,12 +56,12 @@ impl TryFrom<q::ListPinned> for PinnedBuildProduct {
       job_name:           r.job_name,
       system:             r.system.unwrap_or_default(),
       status:             parse_status(r.status)?,
-      build_created_at:   r.build_created_at,
+      build_created_at:   from_pg_timestamp(r.build_created_at),
       product_id:         r.product_id,
       product_name:       r.product_name,
       path:               r.path,
       gc_root_path:       r.gc_root_path,
-      product_created_at: r.product_created_at,
+      product_created_at: from_pg_timestamp(r.product_created_at),
     })
   }
 }
@@ -75,12 +75,12 @@ impl TryFrom<q::ListPinnedForGc> for PinnedBuildProduct {
       job_name:           r.job_name,
       system:             r.system.unwrap_or_default(),
       status:             parse_status(r.status)?,
-      build_created_at:   r.build_created_at,
+      build_created_at:   from_pg_timestamp(r.build_created_at),
       product_id:         r.product_id,
       product_name:       r.product_name,
       path:               r.path,
       gc_root_path:       r.gc_root_path,
-      product_created_at: r.product_created_at,
+      product_created_at: from_pg_timestamp(r.product_created_at),
     })
   }
 }

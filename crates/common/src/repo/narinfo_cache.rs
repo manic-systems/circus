@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp, to_pg_timestamp},
   error::{CiError, Result},
   models::SortDirection,
 };
@@ -53,9 +53,9 @@ impl From<q::NarinfoCacheRow> for NarInfo {
       ca:              r.ca,
       build_id:        r.build_id,
       project_id:      r.project_id,
-      created_at:      r.created_at,
-      updated_at:      r.updated_at,
-      last_fetched_at: r.last_fetched_at,
+      created_at:      from_pg_timestamp(r.created_at),
+      updated_at:      from_pg_timestamp(r.updated_at),
+      last_fetched_at: r.last_fetched_at.map(from_pg_timestamp),
     }
   }
 }
@@ -241,7 +241,10 @@ pub async fn storage_extremes(
     .bind(&client, &project_id)
     .one()
     .await?;
-  Ok((row.last_uploaded, row.oldest_fetched))
+  Ok((
+    row.last_uploaded.map(from_pg_timestamp),
+    row.oldest_fetched.map(from_pg_timestamp),
+  ))
 }
 
 /// A single NAR row prepared for the Caches dashboard listing. `package_name`
@@ -280,8 +283,8 @@ impl From<q::ListFiltered> for NarListItem {
       nar_size:        r.nar_size,
       file_size:       r.file_size,
       compression:     r.compression,
-      created_at:      r.created_at,
-      last_fetched_at: r.last_fetched_at,
+      created_at:      from_pg_timestamp(r.created_at),
+      last_fetched_at: r.last_fetched_at.map(from_pg_timestamp),
     }
   }
 }
@@ -479,6 +482,7 @@ pub async fn delete_stale(
   project_id: Option<Uuid>,
   cutoff: Option<Timestamp>,
 ) -> Result<Vec<DeletedNar>> {
+  let cutoff = cutoff.map(to_pg_timestamp);
   let mut client = pool.get().await?;
   let tx = client.transaction().await?;
   let rows = if let Some(project_id) = project_id {
@@ -509,6 +513,7 @@ pub async fn list_gc_candidates(
   max_size_bytes: Option<i64>,
   target_size_bytes: Option<i64>,
 ) -> Result<Vec<CacheGcCandidate>> {
+  let cutoff = cutoff.map(to_pg_timestamp);
   let client = pool.get().await?;
   let rows = q::list_gc_candidates()
     .bind(&client, &cutoff, &max_size_bytes, &target_size_bytes)

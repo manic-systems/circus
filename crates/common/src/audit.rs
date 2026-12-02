@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp},
   error::{CiError, Result},
 };
 
@@ -104,7 +104,7 @@ impl From<q::AuditLogRow> for AuditEntry {
   fn from(r: q::AuditLogRow) -> Self {
     Self {
       id:          r.id,
-      occurred_at: r.occurred_at,
+      occurred_at: from_pg_timestamp(r.occurred_at),
       actor_kind:  r.actor_kind,
       actor_id:    r.actor_id,
       actor_name:  r.actor_name,

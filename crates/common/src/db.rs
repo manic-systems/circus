@@ -12,6 +12,28 @@ pub type DbClient = deadpool_postgres::Client;
 /// `*_in_transaction` variants.
 pub type DbTransaction<'a> = deadpool_postgres::Transaction<'a>;
 
+// FIXME: The PostgreSQL driver uses Jiff 0.2. Since rust-postgres hasn't had a
+// new release in 6 months, there are two options. Both of them are ugly.
+//
+// 1. Downgrade to Jiff 0.2
+// 2. This
+//
+// You can see which one I picked. Should be removed once the PSQL driver is
+// updated.
+pub(crate) fn from_pg_timestamp(
+  timestamp: jiff_02::Timestamp,
+) -> jiff::Timestamp {
+  jiff::Timestamp::new(timestamp.as_second(), timestamp.subsec_nanosecond())
+    .expect("Jiff 0.2 and 1 have the same timestamp range")
+}
+
+pub(crate) fn to_pg_timestamp(
+  timestamp: jiff::Timestamp,
+) -> jiff_02::Timestamp {
+  jiff_02::Timestamp::new(timestamp.as_second(), timestamp.subsec_nanosecond())
+    .expect("Jiff 0.2 and 1 have the same timestamp range")
+}
+
 /// Build a deadpool-postgres pool, honoring the URL's `sslmode`.
 ///
 /// # Errors
@@ -70,4 +92,24 @@ pub fn is_unique_violation(err: &tokio_postgres::Error) -> bool {
   err.as_db_error().is_some_and(|db| {
     *db.code() == tokio_postgres::error::SqlState::UNIQUE_VIOLATION
   })
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "fine in tests")]
+mod tests {
+  use jiff::Timestamp;
+
+  use super::{from_pg_timestamp, to_pg_timestamp};
+
+  #[test]
+  fn postgres_timestamp_conversion_preserves_range_and_precision() {
+    for timestamp in [
+      Timestamp::MIN,
+      "1969-12-31T23:59:59.123456789Z".parse().unwrap(),
+      "2026-01-01T00:00:00.123456789Z".parse().unwrap(),
+      Timestamp::MAX,
+    ] {
+      assert_eq!(from_pg_timestamp(to_pg_timestamp(timestamp)), timestamp);
+    }
+  }
 }

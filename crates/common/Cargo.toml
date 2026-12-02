@@ -22,6 +22,7 @@ deadpool-postgres.workspace   = true
 futures.workspace             = true
 gix.workspace                 = true
 jiff.workspace                = true
+jiff_02                       = { package = "jiff", version = "0.2" }
 misstep.workspace             = true
 nix.workspace                 = true
 pound.workspace               = true

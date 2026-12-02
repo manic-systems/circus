@@ -13,7 +13,10 @@ use jiff::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{db::PgPool, error::Result};
+use crate::{
+  db::{PgPool, from_pg_timestamp},
+  error::Result,
+};
 
 /// Time-bucket granularity for the cache charts. Each variant maps to a fixed
 /// bucket width; the dashboard's Minutes/Hours/Days/Weeks toggle selects one.
@@ -59,7 +62,7 @@ pub struct TrafficPoint {
 impl From<q::TrafficTimeseries> for TrafficPoint {
   fn from(r: q::TrafficTimeseries) -> Self {
     Self {
-      bucket_time: r.bucket_time,
+      bucket_time: from_pg_timestamp(r.bucket_time),
       requests:    r.requests,
       bytes:       r.bytes,
     }
@@ -77,7 +80,7 @@ pub struct StoragePoint {
 impl From<q::StorageTimeseries> for StoragePoint {
   fn from(r: q::StorageTimeseries) -> Self {
     Self {
-      bucket_time:    r.bucket_time,
+      bucket_time:    from_pg_timestamp(r.bucket_time),
       packages_added: r.packages_added,
       bytes_added:    r.bytes_added,
     }
