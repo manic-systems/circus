@@ -403,7 +403,7 @@ fn fill_info(
 
 /// Best-effort hostname read.
 fn read_hostname() -> String {
-  sysinfo::System::host_name().unwrap_or_else(|| "unknown".into())
+  sysinfo::System::host_name().unwrap_or_else(|_| "unknown".into())
 }
 
 fn num_cpus() -> usize {
@@ -479,12 +479,14 @@ async fn send_heartbeat(
 }
 
 fn read_loadavg() -> (f32, f32, f32) {
-  let load = sysinfo::System::load_average();
+  let load = sysinfo::System::load_average().unwrap_or_default();
   (load.one as f32, load.five as f32, load.fifteen as f32)
 }
 
 fn read_meminfo() -> (u64, u64) {
-  let mut system = sysinfo::System::new();
+  let Ok(mut system) = sysinfo::System::new() else {
+    return (0, 0);
+  };
   system.refresh_memory();
   let total = system.total_memory();
   (total, total.saturating_sub(system.available_memory()))
