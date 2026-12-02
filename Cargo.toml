@@ -41,14 +41,13 @@ async-stream = "0.3.6"
 axum = "0.8.9"
 blake3 = "1.8.9"
 bytes = "1.12.2"
-capnp = "0.28.3"
+capnp = "0.28.6"
 capnp-rpc = "0.28.5"
-capnpc = "0.28.3"
+capnpc = "0.28.5"
 crc = "3.4.0"
 dashmap = "6.2.1"
 data-encoding = "2.11.1"
 deadpool-postgres = { version = "0.15.0", features = [ "rt_tokio_1" ] }
-dix = { version = "3.0.0", default-features = false }
 futures = "0.3.34"
 getrandom = "0.4.4"
 gix = { version = "0.91.0", default-features = false, features = [
@@ -59,11 +58,11 @@ gix = { version = "0.91.0", default-features = false, features = [
   "worktree-mutation",
 ] }
 hmac = "0.13.0"
-http = "1.4.2"
-http-body-util = "0.1.3"
-hyper = { version = "1.10.1", features = [ "server", "http1", "http2" ] }
-hyper-util = { version = "0.1.20", features = [ "tokio" ] }
-jiff = { version = "1.1.0", features = [ "serde" ] }
+http = "1.6.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = [ "server", "http1", "http2" ] }
+hyper-util = { version = "0.1.22", features = [ "tokio" ] }
+jiff = { version = "1.1.1", features = [ "serde" ] }
 lettre = { version = "0.11.26", default-features = false, features = [
   "tokio1-rustls",
   "ring",
@@ -71,8 +70,7 @@ lettre = { version = "0.11.26", default-features = false, features = [
   "smtp-transport",
   "builder",
 ] }
-libc = "0.2.191"
-misstep = { version = "0.4.1", features = [ "backtrace", "color", "panic-hook", "pretty" ] }
+libc = "0.2.192"
 nix = { version = "0.32.0", default-features = false, features = [
   "sched",
   "mount",
@@ -82,7 +80,6 @@ nix = { version = "0.32.0", default-features = false, features = [
 ] }
 parking_lot = "0.13.0"
 percent-encoding = "2.3.2"
-pound = "0.6.1"
 prost = { version = "0.14", default-features = false, features = [ "derive", "std" ] }
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = [
@@ -91,20 +88,20 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "stream",
 ] }
 ring = "0.17.14"
-rustls = { version = "0.23.47", default-features = false, features = [ "ring", "std", "tls12" ] }
+rustls = { version = "0.23.49", default-features = false, features = [ "ring", "std", "tls12" ] }
 rustls-native-certs = "0.8.5"
-serde = { version = "1.0.229", features = [ "derive" ] }
+serde = { version = "1.0.230", features = [ "derive" ] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-socket2 = "0.6.5"
+socket2 = "0.6.7"
 subtle = "2.6.1"
 sysinfo = { version = "0.40.5", default-features = false, features = [ "system" ] }
-tar = "0.4.46"
+tar = "0.4.47"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = [ "full" ] }
-tokio-postgres = { version = "0.7.18", features = [ "with-jiff-0_2", "with-uuid-1", "with-serde_json-1" ] }
-tokio-rusqlite = "0.10.0"
+tokio = { version = "1.55.0", features = [ "full" ] }
+tokio-postgres = { version = "0.7.19", features = [ "with-jiff-0_2", "with-uuid-1", "with-serde_json-1" ] }
+tokio-rusqlite = "0.11.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = [ "ring", "tls12" ] }
 tokio-util = { version = "0.7.20", features = [ "io", "compat" ] }
 toml = "1.2.3"
@@ -119,22 +116,25 @@ topcoat = { version = "0.12.1", default-features = false, features = [
 ] }
 tower = "0.5.3"
 tower-http = { version = "0.7.1", features = [ "cors", "trace", "limit", "fs", "set-header" ] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = [ "env-filter", "json" ] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = [ "env-filter", "json" ] }
 url = "2.5.9"
 urlencoding = "2.1.3"
 utoipa = "6.0.0"
 uuid = { version = "1.29.3", features = [ "v4", "serde" ] }
-x509-cert = { version = "0.3.1", default-features = false }
+x509-cert = { version = "0.3.2", default-features = false }
 zstd = { version = "0.14", default-features = false }
 
 argon2 = "0.6.0"
 
 # In-house crates and Nix utilities
 cognos   = "2.0.0"
+dix      = { version = "3.0.0", default-features = false }
 evix     = { version = "3.1.1", features = [ "flake" ] }
 hallmark = { version = "1.2.0", features = [ "nar" ] }
 medium   = "0.1.0"
+misstep  = { version = "0.4.1", features = [ "backtrace", "color", "panic-hook", "pretty" ] }
+pound    = "0.6.2"
 
 # Workspace Clippy lints. All workspace crates must inherit them in individual
 # manifests for subcrates. The below list is a rather pedantic list of lints
