@@ -306,7 +306,11 @@ async fn create_user_form(cx: &Cx, csrf_token: &str) -> Result<impl View> {
 }
 
 #[component]
-async fn user_row(cx: &Cx, user: UserRow, csrf_token: &str) -> Result<impl View> {
+async fn user_row(
+  cx: &Cx,
+  user: UserRow,
+  csrf_token: &str,
+) -> Result<impl View> {
   let toggle_label = if user.enabled { "Disable" } else { "Enable" };
 
   Ok(view! {

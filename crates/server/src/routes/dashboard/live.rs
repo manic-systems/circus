@@ -8,12 +8,7 @@ use topcoat::{
   Result,
   asset::{AssetBundle, RouterBuilderAssetExt},
   context::{Cx, context},
-  router::{
-    Router,
-    RouterBuilderDiscoverExt,
-    page,
-    query_params,
-  },
+  router::{Router, RouterBuilderDiscoverExt, page, query_params},
   runtime::{RuntimeLayer, connected, shard},
   view::{Child, View, component, emit, live, view},
 };

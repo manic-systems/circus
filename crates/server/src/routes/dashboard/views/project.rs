@@ -212,7 +212,11 @@ async fn recent_evaluations(
 }
 
 #[component]
-async fn summary(cx: &Cx, project: &Project, mutable: bool) -> Result<impl View> {
+async fn summary(
+  cx: &Cx,
+  project: &Project,
+  mutable: bool,
+) -> Result<impl View> {
   let repository = repository_page_url(&project.repository_url);
 
   Ok(view! {

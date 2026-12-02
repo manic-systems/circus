@@ -376,6 +376,8 @@
           format_file() {
             case "''${1#./}" in
               db/* | */db/* | queries/* | */queries/* | docs/API.md) ;;
+              # Applied migrations are validated against checksums of the original SQL bytes.
+              crates/migrations/migrations/*.sql | */crates/migrations/migrations/*.sql) ;;
               *.nix) alejandra -q "$1" ;;
               *.toml) taplo fmt "$1" ;;
               *.css) prettier --write "$1" ;;

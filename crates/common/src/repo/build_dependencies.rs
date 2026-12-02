@@ -4,7 +4,11 @@ use uuid::Uuid;
 use crate::{
   Build,
   db::{
-    DbTransaction, GenericClient, PgPool, from_pg_timestamp, is_unique_violation,
+    DbTransaction,
+    GenericClient,
+    PgPool,
+    from_pg_timestamp,
+    is_unique_violation,
   },
   error::{CiError, Result},
   models::{BuildDependency, BuildStatus},
@@ -42,7 +46,9 @@ impl TryFrom<q::BuildRow> for Build {
       priority: r.priority,
       retry_count: r.retry_count,
       max_retries: r.max_retries,
-      notification_pending_since: r.notification_pending_since.map(from_pg_timestamp),
+      notification_pending_since: r
+        .notification_pending_since
+        .map(from_pg_timestamp),
       created_at: from_pg_timestamp(r.created_at),
       outputs: r.outputs,
       is_aggregate: r.is_aggregate,

@@ -151,7 +151,10 @@ async fn visibility_form(
 }
 
 #[component]
-async fn progress_bar(cx: &Cx, progress: &EvalProgressView) -> Result<impl View> {
+async fn progress_bar(
+  cx: &Cx,
+  progress: &EvalProgressView,
+) -> Result<impl View> {
   Ok(view! {
     <span class="eval-progress">
       <span class="eval-progress-bar">
@@ -869,7 +872,10 @@ async fn evaluation_details(
 }
 
 #[component]
-async fn diagnostic_segment(cx: &Cx, segment: &DiagnosticSegment) -> Result<impl View> {
+async fn diagnostic_segment(
+  cx: &Cx,
+  segment: &DiagnosticSegment,
+) -> Result<impl View> {
   Ok(view! {
     <span class=(segment.class.as_str())>(segment.text.as_str())</span>
   })
