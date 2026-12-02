@@ -252,7 +252,10 @@ fn checkout(repo: &Repository, commit: ObjectId) -> Result<()> {
     &AtomicBool::new(false),
     options,
   )?;
-  index.write(gix::index::write::Options::default())?;
+  index.write(
+    gix::index::write::Options::default(),
+    repo.refs.shared_repository_permissions,
+  )?;
 
   repo.edit_reference(RefEdit {
     change: Change::Update {
