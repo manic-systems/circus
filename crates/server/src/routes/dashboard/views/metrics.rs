@@ -388,7 +388,12 @@ async fn stat(cx: &Cx, label: &str, value: String) -> Result<impl View> {
 }
 
 #[component]
-async fn copy_field(cx: &Cx, id: &str, label: &str, value: &str) -> Result<impl View> {
+async fn copy_field(
+  cx: &Cx,
+  id: &str,
+  label: &str,
+  value: &str,
+) -> Result<impl View> {
   Ok(view! {
     <label class="copy-label" for=(id)>(label)</label>
     <div class="copy-field">

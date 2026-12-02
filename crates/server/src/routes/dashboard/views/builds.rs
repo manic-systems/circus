@@ -142,7 +142,10 @@ async fn home_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn announcement_lines(cx: &Cx, items: Vec<NewsItem>) -> Result<impl View> {
+async fn announcement_lines(
+  cx: &Cx,
+  items: Vec<NewsItem>,
+) -> Result<impl View> {
   Ok(view! {
     if !items.is_empty() {
       <div class="announcements" role="status">
@@ -507,7 +510,10 @@ async fn agents_panel(
 }
 
 #[component]
-async fn queue_panel(cx: &Cx, queue: Vec<QueueSystemView>) -> Result<impl View> {
+async fn queue_panel(
+  cx: &Cx,
+  queue: Vec<QueueSystemView>,
+) -> Result<impl View> {
   Ok(view! {
     <section class="panel panel-queue">
       <div class="panel-header">
@@ -534,7 +540,10 @@ async fn queue_panel(cx: &Cx, queue: Vec<QueueSystemView>) -> Result<impl View> 
 }
 
 #[component]
-async fn recent_evals_panel(cx: &Cx, evals: Vec<EvalView>) -> Result<impl View> {
+async fn recent_evals_panel(
+  cx: &Cx,
+  evals: Vec<EvalView>,
+) -> Result<impl View> {
   Ok(view! {
     <section class="panel panel-recent-evals">
       <div class="panel-header">
@@ -560,7 +569,11 @@ async fn recent_evals_panel(cx: &Cx, evals: Vec<EvalView>) -> Result<impl View> 
 }
 
 #[component]
-async fn build_id_cell(cx: &Cx, id: Uuid, id_short: String) -> Result<impl View> {
+async fn build_id_cell(
+  cx: &Cx,
+  id: Uuid,
+  id_short: String,
+) -> Result<impl View> {
   Ok(view! {
     <td class="mono">
       <a href=(format!("/build/{id}")) title=(id.to_string()) aria-label=(format!("Build {id}"))>
@@ -1347,7 +1360,11 @@ async fn build_log_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn log_page(cx: &Cx, details: &BuildView, log: BuildLogView) -> Result<impl View> {
+async fn log_page(
+  cx: &Cx,
+  details: &BuildView,
+  log: BuildLogView,
+) -> Result<impl View> {
   let failed = details.status_class == "failed";
 
   Ok(view! {
