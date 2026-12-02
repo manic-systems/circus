@@ -5,7 +5,7 @@ use circus_common::roles::GlobalRole;
 use serde::Deserialize;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     content::Form,
     error::{bad_request, forbidden, see_other},
@@ -138,7 +138,7 @@ impl Notices {
 #[page("/admin")]
 async fn admin_page(cx: &Cx) -> Result<impl View> {
   let viewer = admin_viewer(cx).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let Query(params) = Query::<AdminParams>::try_from_uri(request::uri(cx))
     .map_err(|_| bad_request("invalid admin query"))?;
   let overview = load_overview(state, &params).await;
@@ -180,7 +180,7 @@ async fn api_key_create(
   viewer
     .check_csrf(&input.csrf_token)
     .map_err(|_| forbidden())?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let created = match generate_api_key() {
     Ok((key, hash)) => {
       circus_common::repo::api_keys::create(
@@ -244,7 +244,7 @@ async fn config_save(
   viewer
     .check_csrf(&input.csrf_token)
     .map_err(|_| forbidden())?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
 
   let error = match write_config_file(state, &input.contents).await {
     Ok((path, rendered)) => {
@@ -277,7 +277,7 @@ async fn config_save(
 }
 
 #[component]
-async fn flash(notice: Option<Flash>) -> Result<impl View> {
+async fn flash(cx: &Cx, notice: Option<Flash>) -> Result<impl View> {
   Ok(view! {
     if let Some(notice) = notice {
       <div class=(if notice.success { "flash-message flash-success" } else { "flash-message flash-error" })>
@@ -288,7 +288,7 @@ async fn flash(notice: Option<Flash>) -> Result<impl View> {
 }
 
 #[component]
-async fn empty(title: &str, hint: &str) -> Result<impl View> {
+async fn empty(cx: &Cx, title: &str, hint: &str) -> Result<impl View> {
   Ok(view! {
     <div class="empty compact-empty">
       <div class="empty-title">(title)</div>
@@ -298,12 +298,13 @@ async fn empty(title: &str, hint: &str) -> Result<impl View> {
 }
 
 #[component]
-async fn csrf(token: &str) -> Result<impl View> {
+async fn csrf(cx: &Cx, token: &str) -> Result<impl View> {
   Ok(view! { <input type="hidden" name="csrf_token" value=(token)> })
 }
 
 #[component]
 async fn admin_view(
+  cx: &Cx,
   viewer: &DashboardContext,
   overview: AdminOverview,
   notices: Notices,

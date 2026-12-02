@@ -4,7 +4,7 @@ use circus_nix::{FlakeProbeResult, SuggestedJobset};
 use serde::Deserialize;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     content::Form,
     error::{bad_request, forbidden, see_other},
@@ -82,7 +82,7 @@ impl From<&circus_common::CiError> for CreateError {
 #[page("/projects")]
 async fn projects_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Projects).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let query = query_params::<ProjectsQuery>(cx)?;
   let limit = query.limit.unwrap_or(50).clamp(1, 200);
   let offset = query.offset.unwrap_or(0).max(0);
@@ -267,7 +267,7 @@ async fn project_setup(
   Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<impl View> {
   let viewer = admin_viewer(cx).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let csrf_token = fields
     .iter()
     .find(|(name, _)| name == "csrf_token")
@@ -332,6 +332,7 @@ fn setup_request(fields: &[(String, String)]) -> Option<SetupProjectRequest> {
 
 #[component]
 async fn setup_view(
+  cx: &Cx,
   viewer: DashboardContext,
   url: Option<String>,
   error: Option<String>,
@@ -389,8 +390,6 @@ async fn probe_results(
   url: String,
   csrf_token: String,
 ) -> Result<impl View> {
-  let state = app_context::<AppState>(cx).clone();
-
   Ok(view! {
     (live! {
       emit! {
@@ -400,7 +399,7 @@ async fn probe_results(
         </div>
       }?;
 
-      match probe(&state, &url, None).await {
+      match probe(context::<AppState>(cx), &url, None).await {
         Ok(result) if result.is_flake => {
           emit! { setup_form(url: url, csrf_token: csrf_token, result: result) }
         },
@@ -415,7 +414,7 @@ async fn probe_results(
 }
 
 #[component]
-async fn probe_error(message: String) -> Result<impl View> {
+async fn probe_error(cx: &Cx, message: String) -> Result<impl View> {
   Ok(view! {
     <div class="form-status">
       <div class="flash-message flash-error">(message)</div>
@@ -435,6 +434,7 @@ fn default_name(url: &str) -> String {
 
 #[component]
 async fn setup_form(
+  cx: &Cx,
   url: String,
   csrf_token: String,
   result: FlakeProbeResult,
@@ -518,6 +518,7 @@ async fn setup_form(
 
 #[component]
 async fn suggestion_row(
+  cx: &Cx,
   index: usize,
   jobset: SuggestedJobset,
 ) -> Result<impl View> {

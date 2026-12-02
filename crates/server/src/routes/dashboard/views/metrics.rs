@@ -10,7 +10,7 @@ use circus_common::{
 use jiff::Timestamp;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     error::{bad_request, internal_server_error, not_found},
     page,
@@ -69,6 +69,7 @@ struct MetricsQuery {
 
 #[component]
 async fn chart_panel(
+  cx: &Cx,
   title: &str,
   child: topcoat::view::Child<'_>,
 ) -> Result<impl View> {
@@ -83,14 +84,14 @@ async fn chart_panel(
 }
 
 #[component]
-async fn no_data(text: &str) -> Result<impl View> {
+async fn no_data(cx: &Cx, text: &str) -> Result<impl View> {
   Ok(view! { <p class="empty-hint chart-empty">(text)</p> })
 }
 
 #[page("/metrics")]
 async fn metrics_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Metrics).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let query = query_params::<MetricsQuery>(cx)?;
   let hours = query
     .hours
@@ -362,6 +363,7 @@ fn cache_buckets(
 /// choice and ends where this chart's parameter value goes.
 #[component]
 async fn granularity_toggle(
+  cx: &Cx,
   name: &str,
   current: &str,
   href_prefix: &str,
@@ -376,7 +378,7 @@ async fn granularity_toggle(
 }
 
 #[component]
-async fn stat(label: &str, value: String) -> Result<impl View> {
+async fn stat(cx: &Cx, label: &str, value: String) -> Result<impl View> {
   Ok(view! {
     <div class="metric-card">
       <div class="stat-label">(label)</div>
@@ -386,7 +388,7 @@ async fn stat(label: &str, value: String) -> Result<impl View> {
 }
 
 #[component]
-async fn copy_field(id: &str, label: &str, value: &str) -> Result<impl View> {
+async fn copy_field(cx: &Cx, id: &str, label: &str, value: &str) -> Result<impl View> {
   Ok(view! {
     <label class="copy-label" for=(id)>(label)</label>
     <div class="copy-field">
@@ -399,8 +401,8 @@ async fn copy_field(id: &str, label: &str, value: &str) -> Result<impl View> {
 #[page("/caches/{name}")]
 async fn cache_detail_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::CacheDetail).await?;
-  let state = app_context::<AppState>(cx);
-  let name = path_param::<Name>(cx);
+  let state = context::<AppState>(cx);
+  let name = name(cx);
   let query = query_params::<CacheQuery>(cx)?;
   let Some(cache) = cache_overview::resolve_cache_ref(state, name)
     .await

@@ -7,15 +7,14 @@ use tokio::sync::{Notify, watch};
 use topcoat::{
   Result,
   asset::{AssetBundle, RouterBuilderAssetExt},
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     Router,
     RouterBuilderDiscoverExt,
     page,
     query_params,
-    tower::TowerService,
   },
-  runtime::{RouterBuilderRuntimeExt, connected, shard},
+  runtime::{RuntimeLayer, connected, shard},
   view::{Child, View, component, emit, live, view},
 };
 use uuid::Uuid;
@@ -52,7 +51,7 @@ pub(super) enum Wake {
 
 impl BuildsChanged {
   pub(super) fn subscribe(cx: &Cx) -> Self {
-    let mut receiver = app_context::<Self>(cx).receiver.clone();
+    let mut receiver = context::<Self>(cx).receiver.clone();
     receiver.mark_unchanged();
     Self { receiver, ticks: 0 }
   }
@@ -100,7 +99,7 @@ impl BuildsChanged {
 }
 
 #[must_use]
-pub fn service(state: AppState, assets: AssetBundle) -> TowerService {
+pub fn router(state: AppState, assets: AssetBundle) -> Router {
   let wakeup = Arc::new(Notify::new());
   let (sender, receiver) = watch::channel(0);
   pg_notify::spawn_listener(
@@ -115,14 +114,13 @@ pub fn service(state: AppState, assets: AssetBundle) -> TowerService {
     }
   });
 
-  let router = Router::builder()
-    .app_context(state)
-    .app_context(BuildsChanged { receiver, ticks: 0 })
+  Router::builder()
+    .with(state)
+    .with(BuildsChanged { receiver, ticks: 0 })
     .discover()
     .assets(assets)
-    .runtime()
-    .build();
-  TowerService::new(router)
+    .layer(RuntimeLayer::new())
+    .build()
 }
 
 #[query_params(error = bad_request)]
@@ -195,7 +193,7 @@ async fn queue_tables(
   };
 
   Ok(live! {
-    let state = app_context::<AppState>(cx);
+    let state = context::<AppState>(cx);
     let mut changed = BuildsChanged::subscribe(cx);
     let mut data = load_queue(state, &filter).await;
 
@@ -219,6 +217,7 @@ async fn queue_tables(
 
 #[component]
 async fn tables(
+  cx: &Cx,
   data: &Queue,
   permissions: &UiPermissions,
   csrf_token: &str,
@@ -328,6 +327,7 @@ async fn tables(
 
 #[component]
 async fn panel(
+  cx: &Cx,
   kind: &str,
   title: &str,
   count: usize,
@@ -357,6 +357,7 @@ async fn panel(
 
 #[component]
 async fn context_cells(
+  cx: &Cx,
   project_id: Option<Uuid>,
   project_name: &str,
   jobset_id: Option<Uuid>,

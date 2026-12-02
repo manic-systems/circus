@@ -8,7 +8,7 @@ use circus_common::{
 };
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{error::RouterErrorExt, page, path_param, query_params},
   runtime::shard,
   view::{View, component, emit, live, view},
@@ -43,7 +43,7 @@ use super::super::{
 };
 use crate::{operator, state::AppState};
 
-path_param!(id: Uuid, error = not_found);
+path_param!(id: Uuid else not_found);
 
 #[query_params(error = bad_request)]
 struct HomeQuery {
@@ -54,7 +54,7 @@ struct HomeQuery {
 #[page("/")]
 async fn home_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Home).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let query = query_params::<HomeQuery>(cx)?;
   let search = query.q.clone().unwrap_or_default();
   let status = query.status.clone().unwrap_or_default();
@@ -142,7 +142,7 @@ async fn home_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn announcement_lines(items: Vec<NewsItem>) -> Result<impl View> {
+async fn announcement_lines(cx: &Cx, items: Vec<NewsItem>) -> Result<impl View> {
   Ok(view! {
     if !items.is_empty() {
       <div class="announcements" role="status">
@@ -178,7 +178,7 @@ const fn share(part: i64, whole: i64) -> i64 {
 }
 
 #[component]
-async fn metric_strip(totals: Totals) -> Result<impl View> {
+async fn metric_strip(cx: &Cx, totals: Totals) -> Result<impl View> {
   let finished = totals.total - totals.running - totals.pending;
   let success_rate = if finished > 0 {
     format!("{}%", totals.succeeded * 100 / finished)
@@ -224,6 +224,7 @@ async fn metric_strip(totals: Totals) -> Result<impl View> {
 
 #[component]
 async fn projects_panel(
+  cx: &Cx,
   projects: Vec<ProjectSummaryView>,
   is_admin: bool,
 ) -> Result<impl View> {
@@ -298,7 +299,7 @@ async fn projects_panel(
 #[shard]
 async fn live_totals(cx: &Cx) -> Result<impl View> {
   shard_viewer(cx, DashboardPage::Home).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let load = async || {
     let stats = circus_common::repo::builds::get_stats(&state.pool).await?;
     Ok::<_, circus_common::error::CiError>(Totals {
@@ -330,6 +331,7 @@ async fn live_totals(cx: &Cx) -> Result<impl View> {
 
 #[component]
 async fn recent_builds_panel(
+  cx: &Cx,
   search: String,
   status: String,
 ) -> Result<impl View> {
@@ -375,7 +377,7 @@ async fn recent_builds_table(
   status: String,
 ) -> Result<impl View> {
   shard_viewer(cx, DashboardPage::Home).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let needle = search.trim().to_lowercase();
   let mut changed = BuildsChanged::subscribe(cx);
   let mut recent = operator::recent_builds(state)
@@ -453,6 +455,7 @@ async fn recent_builds_table(
 
 #[component]
 async fn agents_panel(
+  cx: &Cx,
   workers: Vec<WorkerSummaryView>,
   show_names: bool,
 ) -> Result<impl View> {
@@ -504,7 +507,7 @@ async fn agents_panel(
 }
 
 #[component]
-async fn queue_panel(queue: Vec<QueueSystemView>) -> Result<impl View> {
+async fn queue_panel(cx: &Cx, queue: Vec<QueueSystemView>) -> Result<impl View> {
   Ok(view! {
     <section class="panel panel-queue">
       <div class="panel-header">
@@ -531,7 +534,7 @@ async fn queue_panel(queue: Vec<QueueSystemView>) -> Result<impl View> {
 }
 
 #[component]
-async fn recent_evals_panel(evals: Vec<EvalView>) -> Result<impl View> {
+async fn recent_evals_panel(cx: &Cx, evals: Vec<EvalView>) -> Result<impl View> {
   Ok(view! {
     <section class="panel panel-recent-evals">
       <div class="panel-header">
@@ -557,7 +560,7 @@ async fn recent_evals_panel(evals: Vec<EvalView>) -> Result<impl View> {
 }
 
 #[component]
-async fn build_id_cell(id: Uuid, id_short: String) -> Result<impl View> {
+async fn build_id_cell(cx: &Cx, id: Uuid, id_short: String) -> Result<impl View> {
   Ok(view! {
     <td class="mono">
       <a href=(format!("/build/{id}")) title=(id.to_string()) aria-label=(format!("Build {id}"))>
@@ -570,6 +573,7 @@ async fn build_id_cell(id: Uuid, id_short: String) -> Result<impl View> {
 /// A link to a project or jobset, or a dash when the build has lost it.
 #[component]
 async fn entity_link(
+  cx: &Cx,
   kind: &str,
   id: Option<Uuid>,
   name: String,
@@ -583,7 +587,7 @@ async fn entity_link(
 }
 
 #[component]
-async fn log_cell(id: Uuid, has_log: bool) -> Result<impl View> {
+async fn log_cell(cx: &Cx, id: Uuid, has_log: bool) -> Result<impl View> {
   Ok(view! {
     <td>
       if has_log {
@@ -675,7 +679,7 @@ async fn builds_table(
   offset: Option<i64>,
 ) -> Result<impl View> {
   shard_viewer(cx, DashboardPage::Builds).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let limit = limit.unwrap_or(50).clamp(1, 200);
   let offset = offset.unwrap_or(0).max(0);
   let mut changed = BuildsChanged::subscribe(cx);
@@ -866,8 +870,8 @@ async fn lineage(state: &AppState, evaluation_id: Uuid) -> Result<Lineage> {
 #[page("/build/{id}")]
 async fn build_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Build).await?;
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let build = circus_common::repo::builds::get(&state.pool, id)
     .await
     .ok()
@@ -1031,7 +1035,7 @@ async fn load_overview(state: &AppState, id: Uuid) -> Option<Overview> {
 async fn live_overview(cx: &Cx, id: String) -> Result<impl View> {
   shard_viewer(cx, DashboardPage::Build).await?;
   let id = id.parse::<Uuid>().ok().ok_or_not_found()?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let mut changed = BuildsChanged::subscribe(cx);
   let mut overview = load_overview(state, id).await.ok_or_not_found()?;
 
@@ -1055,7 +1059,7 @@ async fn live_overview(cx: &Cx, id: String) -> Result<impl View> {
 }
 
 #[component]
-async fn build_overview(overview: &Overview) -> Result<impl View> {
+async fn build_overview(cx: &Cx, overview: &Overview) -> Result<impl View> {
   let Overview {
     details,
     builder_label,
@@ -1153,6 +1157,7 @@ async fn build_overview(overview: &Overview) -> Result<impl View> {
 
 #[component]
 async fn meta_item(
+  cx: &Cx,
   label: &str,
   child: topcoat::view::Child<'_>,
 ) -> Result<impl View> {
@@ -1166,6 +1171,7 @@ async fn meta_item(
 
 #[component]
 async fn related_builds(
+  cx: &Cx,
   title: &str,
   empty: &str,
   builds: Vec<BuildView>,
@@ -1219,6 +1225,7 @@ async fn related_builds(
 
 #[component]
 async fn products_panel(
+  cx: &Cx,
   build_id: Uuid,
   products: Vec<BuildProduct>,
 ) -> Result<impl View> {
@@ -1288,8 +1295,8 @@ async fn products_panel(
 #[page("/build/{id}/log")]
 async fn build_log_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Build).await?;
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let build = circus_common::repo::builds::get(&state.pool, id)
     .await
     .ok()
@@ -1340,7 +1347,7 @@ async fn build_log_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn log_page(details: &BuildView, log: BuildLogView) -> Result<impl View> {
+async fn log_page(cx: &Cx, details: &BuildView, log: BuildLogView) -> Result<impl View> {
   let failed = details.status_class == "failed";
 
   Ok(view! {

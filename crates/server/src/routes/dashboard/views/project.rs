@@ -9,7 +9,7 @@ use circus_common::{
 use serde::Deserialize;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{
     content::Form,
     error::{forbidden, not_found, see_other},
@@ -33,7 +33,7 @@ use super::super::{
 };
 use crate::{permissions::Permission, state::AppState};
 
-path_param!(id: Uuid, error = not_found);
+path_param!(id: Uuid else not_found);
 
 /// A rejected Add Jobset post, shown again with why.
 struct Rejected {
@@ -67,8 +67,8 @@ async fn jobset_create(
   Form(form): Form<JobsetForm>,
 ) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Project).await?;
-  let state = app_context::<AppState>(cx);
-  let project_id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let project_id = *id(cx)?;
 
   if viewer.check_csrf(&form.csrf_token).is_err()
     || viewer
@@ -139,8 +139,8 @@ async fn project_view(
   viewer: DashboardContext,
   rejected: Option<Rejected>,
 ) -> Result<impl View> {
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let project = circus_common::repo::projects::get(&state.pool, id)
     .await
     .map_err(|_| not_found())?;
@@ -212,7 +212,7 @@ async fn recent_evaluations(
 }
 
 #[component]
-async fn summary(project: &Project, mutable: bool) -> Result<impl View> {
+async fn summary(cx: &Cx, project: &Project, mutable: bool) -> Result<impl View> {
   let repository = repository_page_url(&project.repository_url);
 
   Ok(view! {
@@ -243,6 +243,7 @@ async fn summary(project: &Project, mutable: bool) -> Result<impl View> {
 
 #[component]
 async fn actions(
+  cx: &Cx,
   project_id: Uuid,
   mutable: bool,
   csrf_token: &str,
@@ -327,6 +328,7 @@ async fn actions(
 
 #[component]
 async fn add_jobset_form(
+  cx: &Cx,
   project_id: Uuid,
   csrf_token: &str,
   draft: Option<&JobsetForm>,
@@ -392,6 +394,7 @@ async fn add_jobset_form(
 
 #[component]
 async fn jobsets_panel(
+  cx: &Cx,
   jobsets: Vec<Jobset>,
   manage: bool,
   csrf_token: &str,
@@ -438,6 +441,7 @@ async fn jobsets_panel(
 
 #[component]
 async fn jobset_row(
+  cx: &Cx,
   jobset: Jobset,
   manage: bool,
   csrf_token: &str,
@@ -478,6 +482,7 @@ async fn jobset_row(
 
 #[component]
 async fn evaluations_panel(
+  cx: &Cx,
   evals: Vec<Evaluation>,
   project_id: Uuid,
   admin: bool,
@@ -527,6 +532,7 @@ async fn evaluations_panel(
 
 #[component]
 async fn evaluation_row(
+  cx: &Cx,
   view: EvalView,
   at: jiff::Timestamp,
   project_id: Uuid,
@@ -574,7 +580,7 @@ mod tests {
   use super::*;
 
   #[page("/__test/declarative-project")]
-  async fn declarative_project() -> Result<impl View> {
+  async fn declarative_project(cx: &Cx) -> Result<impl View> {
     let project = Project {
       id:                     Uuid::nil(),
       name:                   "declarative".into(),

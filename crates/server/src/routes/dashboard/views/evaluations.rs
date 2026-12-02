@@ -18,7 +18,7 @@ use circus_common::models::{
 use jiff::Timestamp;
 use topcoat::{
   Result,
-  context::{Cx, app_context},
+  context::{Cx, context},
   router::{error::not_found, page, path_param, query_params},
   runtime::{connected, shard},
   view::{View, component, emit, live, view},
@@ -64,7 +64,7 @@ use crate::{routes::declarative::project_is_mutable, state::AppState};
 const TICK: Duration = Duration::from_secs(1);
 const RELOAD_EVERY: u32 = 3;
 
-path_param!(id: Uuid, error = not_found);
+path_param!(id: Uuid else not_found);
 
 fn short_commit(hash: &str) -> String {
   hash.get(..12).unwrap_or(hash).to_owned()
@@ -72,7 +72,7 @@ fn short_commit(hash: &str) -> String {
 
 /// A view-model timestamp in the viewer's timezone, or `-` when unset.
 #[component]
-async fn when(iso: &str, text: &str, zone: bool) -> Result<impl View> {
+async fn when(cx: &Cx, iso: &str, text: &str, zone: bool) -> Result<impl View> {
   Ok(view! {
     if iso.is_empty() {
       "-"
@@ -91,6 +91,7 @@ fn non_empty(value: &str) -> Option<&str> {
 
 #[component]
 async fn status_badges(
+  cx: &Cx,
   class: &str,
   text: &str,
   hidden: bool,
@@ -105,6 +106,7 @@ async fn status_badges(
 
 #[component]
 async fn commit_cell(
+  cx: &Cx,
   id: Uuid,
   short: &str,
   subject: &str,
@@ -125,6 +127,7 @@ async fn commit_cell(
 
 #[component]
 async fn visibility_form(
+  cx: &Cx,
   id: Uuid,
   hidden: bool,
   return_to: &str,
@@ -148,7 +151,7 @@ async fn visibility_form(
 }
 
 #[component]
-async fn progress_bar(progress: &EvalProgressView) -> Result<impl View> {
+async fn progress_bar(cx: &Cx, progress: &EvalProgressView) -> Result<impl View> {
   Ok(view! {
     <span class="eval-progress">
       <span class="eval-progress-bar">
@@ -227,6 +230,7 @@ async fn still_running(
 
 #[component]
 async fn duration_cell(
+  cx: &Cx,
   running_since: Option<i64>,
   progress: Option<&EvalProgressView>,
   duration: &str,
@@ -400,7 +404,7 @@ async fn evaluations_list(
   offset: Option<i64>,
 ) -> Result<impl View> {
   let mut ctx = shard_viewer(cx, DashboardPage::Evaluations).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let per_page = limit.unwrap_or(50).clamp(1, 200);
   let first = offset.unwrap_or(0).max(0);
 
@@ -608,8 +612,8 @@ async fn load_evaluation(
 #[page("/evaluation/{id}")]
 async fn evaluation_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Evaluation).await?;
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let data = load_evaluation(state, id, viewer.is_admin)
     .await
     .ok_or_else(not_found)?;
@@ -639,7 +643,7 @@ async fn evaluation_page(cx: &Cx) -> Result<impl View> {
 #[shard]
 async fn evaluation_body(cx: &Cx, id: String) -> Result<impl View> {
   let mut ctx = shard_viewer(cx, DashboardPage::Evaluation).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let id = id.parse::<Uuid>().map_err(|_| not_found())?;
   let first = load_evaluation(state, id, ctx.is_admin)
     .await
@@ -679,6 +683,7 @@ async fn evaluation_body(cx: &Cx, id: String) -> Result<impl View> {
 
 #[component]
 async fn evaluation_details(
+  cx: &Cx,
   data: &EvaluationData,
   is_admin: bool,
   csrf_token: &str,
@@ -864,7 +869,7 @@ async fn evaluation_details(
 }
 
 #[component]
-async fn diagnostic_segment(segment: &DiagnosticSegment) -> Result<impl View> {
+async fn diagnostic_segment(cx: &Cx, segment: &DiagnosticSegment) -> Result<impl View> {
   Ok(view! {
     <span class=(segment.class.as_str())>(segment.text.as_str())</span>
   })
@@ -872,6 +877,7 @@ async fn diagnostic_segment(segment: &DiagnosticSegment) -> Result<impl View> {
 
 #[component]
 async fn outcome_card(
+  cx: &Cx,
   class: &str,
   count: usize,
   label: &str,
@@ -987,6 +993,7 @@ fn eval_summaries(
 
 #[component]
 async fn jobset_breadcrumbs(
+  cx: &Cx,
   project: &Project,
   jobset: &Jobset,
   current: Option<&str>,
@@ -1012,7 +1019,7 @@ async fn jobset_breadcrumbs(
 }
 
 #[component]
-async fn jobset_tabs(id: Uuid, jobs: bool) -> Result<impl View> {
+async fn jobset_tabs(cx: &Cx, id: Uuid, jobs: bool) -> Result<impl View> {
   Ok(view! {
     <nav class="tab-nav">
       <a class=(if jobs { "" } else { "active" }) href=(format!("/jobset/{id}"))>"Evaluations"</a>
@@ -1024,8 +1031,8 @@ async fn jobset_tabs(id: Uuid, jobs: bool) -> Result<impl View> {
 #[page("/jobset/{id}")]
 async fn jobset_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Jobset).await?;
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let (jobset, project) =
     jobset_and_project(state, id).await.ok_or_else(not_found)?;
   let mutable = project_is_mutable(state, &project);
@@ -1066,7 +1073,7 @@ async fn jobset_page(cx: &Cx) -> Result<impl View> {
 #[shard]
 async fn jobset_evaluations(cx: &Cx, id: String) -> Result<impl View> {
   let mut ctx = shard_viewer(cx, DashboardPage::Jobset).await?;
-  let state = app_context::<AppState>(cx);
+  let state = context::<AppState>(cx);
   let id = id.parse::<Uuid>().map_err(|_| not_found())?;
   let return_to = format!("/jobset/{id}");
 
@@ -1179,7 +1186,7 @@ async fn jobset_evaluations(cx: &Cx, id: String) -> Result<impl View> {
 }
 
 #[component]
-async fn stat_card(count: i64, label: &str) -> Result<impl View> {
+async fn stat_card(cx: &Cx, count: i64, label: &str) -> Result<impl View> {
   Ok(view! {
     <div class="stat-card">
       <div class="stat-value">(count)</div>
@@ -1189,7 +1196,7 @@ async fn stat_card(count: i64, label: &str) -> Result<impl View> {
 }
 
 #[component]
-async fn jobset_details(jobset: &Jobset) -> Result<impl View> {
+async fn jobset_details(cx: &Cx, jobset: &Jobset) -> Result<impl View> {
   let (state_class, state_text) = match jobset.state {
     JobsetState::Disabled => ("cancelled", "Disabled"),
     JobsetState::Enabled => ("completed", "Enabled"),
@@ -1336,8 +1343,8 @@ fn job_history(
 #[page("/jobset/{id}/jobs")]
 async fn jobset_jobs_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::JobsetJobs).await?;
-  let state = app_context::<AppState>(cx);
-  let id = *path_param::<Id>(cx)?;
+  let state = context::<AppState>(cx);
+  let id = *id(cx)?;
   let query = query_params::<JobsQuery>(cx)?;
   let show_inactive = query.show_inactive();
   let search = query.q.clone().unwrap_or_default();
