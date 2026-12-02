@@ -3,7 +3,7 @@ use circus_config::DeclarativeChannel;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{Channel, CreateChannel},
 };
@@ -16,8 +16,8 @@ impl From<q::ChannelRow> for Channel {
       name:                  r.name,
       jobset_id:             r.jobset_id,
       current_evaluation_id: r.current_evaluation_id,
-      created_at:            r.created_at,
-      updated_at:            r.updated_at,
+      created_at:            from_pg_timestamp(r.created_at),
+      updated_at:            from_pg_timestamp(r.updated_at),
     }
   }
 }

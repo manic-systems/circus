@@ -6,7 +6,7 @@ use circus_codegen::queries::search as q;
 use uuid::Uuid;
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp, to_pg_timestamp},
   error::{CiError, Result},
   models::{Build, BuildStatus, Evaluation, Jobset, Project},
 };
@@ -235,8 +235,8 @@ fn project_from_quick_search_row(
     cache_upstreams:        serde_json::from_value(row.cache_upstreams)?,
     managed_declaratively:  row.managed_declaratively,
     allow_runtime_mutation: row.allow_runtime_mutation,
-    created_at:             row.created_at,
-    updated_at:             row.updated_at,
+    created_at:             from_pg_timestamp(row.created_at),
+    updated_at:             from_pg_timestamp(row.updated_at),
   })
 }
 
@@ -254,10 +254,10 @@ fn jobset_from_search_row(row: q::JobsetSearchRow) -> Result<Jobset> {
     branch_pattern:    row.branch_pattern,
     tag_pattern:       row.tag_pattern,
     scheduling_shares: row.scheduling_shares,
-    created_at:        row.created_at,
-    updated_at:        row.updated_at,
+    created_at:        from_pg_timestamp(row.created_at),
+    updated_at:        from_pg_timestamp(row.updated_at),
     state:             row.state.parse().map_err(CiError::Internal)?,
-    last_checked_at:   row.last_checked_at,
+    last_checked_at:   row.last_checked_at.map(from_pg_timestamp),
     keep_nr:           row.keep_nr,
     systems:           row.systems,
     only_build_latest: row.only_build_latest,
@@ -273,7 +273,7 @@ fn evaluation_from_search_row(
     id:                 row.id,
     jobset_id:          row.jobset_id,
     commit_hash:        row.commit_hash,
-    evaluation_time:    row.evaluation_time,
+    evaluation_time:    from_pg_timestamp(row.evaluation_time),
     status:             row.status.parse().map_err(CiError::Internal)?,
     error_message:      row.error_message,
     inputs_hash:        row.inputs_hash,
@@ -286,8 +286,8 @@ fn evaluation_from_search_row(
     source_scope:       row.source_scope,
     superseded_by:      row.superseded_by,
     source_base_commit: row.source_base_commit,
-    started_at:         row.started_at,
-    finished_at:        row.finished_at,
+    started_at:         row.started_at.map(from_pg_timestamp),
+    finished_at:        row.finished_at.map(from_pg_timestamp),
     commit_subject:     row.commit_subject,
     attrs_done:         row.attrs_done,
     attrs_total:        row.attrs_total,
@@ -301,8 +301,8 @@ fn build_from_quick_search_row(row: q::BuildQuickSearchRow) -> Result<Build> {
     job_name:                   row.job_name,
     drv_path:                   row.drv_path,
     status:                     parse_build_status(&row.status, row.id)?,
-    started_at:                 row.started_at,
-    completed_at:               row.completed_at,
+    started_at:                 row.started_at.map(from_pg_timestamp),
+    completed_at:               row.completed_at.map(from_pg_timestamp),
     log_path:                   row.log_path,
     build_output_path:          row.build_output_path,
     error_message:              row.error_message,
@@ -310,8 +310,10 @@ fn build_from_quick_search_row(row: q::BuildQuickSearchRow) -> Result<Build> {
     priority:                   row.priority,
     retry_count:                row.retry_count,
     max_retries:                row.max_retries,
-    notification_pending_since: row.notification_pending_since,
-    created_at:                 row.created_at,
+    notification_pending_since: row
+      .notification_pending_since
+      .map(from_pg_timestamp),
+    created_at:                 from_pg_timestamp(row.created_at),
     outputs:                    row.outputs,
     is_aggregate:               row.is_aggregate,
     constituents:               row.constituents,
@@ -386,6 +388,8 @@ async fn search_projects(
 ) -> Result<(Vec<Project>, i64)> {
   let pattern = like_pattern(&params.query);
   let f = params.project_filters.clone().unwrap_or_default();
+  let created_after = f.created_after.map(to_pg_timestamp);
+  let created_before = f.created_before.map(to_pg_timestamp);
   let sort = project_sort_key(params.project_sort);
 
   let client = pool.get().await?;
@@ -393,8 +397,8 @@ async fn search_projects(
     .bind(
       &client,
       &pattern,
-      &f.created_after,
-      &f.created_before,
+      &created_after,
+      &created_before,
       &f.has_jobsets,
       &sort,
       &params.limit,
@@ -406,8 +410,8 @@ async fn search_projects(
     .bind(
       &client,
       &pattern,
-      &f.created_after,
-      &f.created_before,
+      &created_after,
+      &created_before,
       &f.has_jobsets,
     )
     .one()
@@ -459,6 +463,8 @@ async fn search_evaluations(
   params: &SearchParams,
 ) -> Result<(Vec<Evaluation>, i64)> {
   let f = params.evaluation_filters.clone().unwrap_or_default();
+  let finished_after = f.finished_after.map(to_pg_timestamp);
+  let finished_before = f.finished_before.map(to_pg_timestamp);
 
   let client = pool.get().await?;
   let rows = q::search_evaluations()
@@ -467,8 +473,8 @@ async fn search_evaluations(
       &f.project_id,
       &f.jobset_id,
       &f.has_builds,
-      &f.finished_after,
-      &f.finished_before,
+      &finished_after,
+      &finished_before,
       &params.limit,
       &params.offset,
     )
@@ -480,8 +486,8 @@ async fn search_evaluations(
       &f.project_id,
       &f.jobset_id,
       &f.has_builds,
-      &f.finished_after,
-      &f.finished_before,
+      &finished_after,
+      &finished_before,
     )
     .one()
     .await?;
@@ -500,6 +506,8 @@ async fn search_builds(
 ) -> Result<(Vec<Build>, i64)> {
   let pattern = like_pattern(&params.query);
   let f = params.build_filters.clone().unwrap_or_default();
+  let created_after = f.created_after.map(to_pg_timestamp);
+  let created_before = f.created_before.map(to_pg_timestamp);
   let status = f.status.map(BuildStatusFilter::as_str);
   let sort = build_sort_key(params.build_sort);
 
@@ -512,8 +520,8 @@ async fn search_builds(
       &f.project_id,
       &f.jobset_id,
       &f.evaluation_id,
-      &f.created_after,
-      &f.created_before,
+      &created_after,
+      &created_before,
       &f.min_priority,
       &f.max_priority,
       &sort,
@@ -530,8 +538,8 @@ async fn search_builds(
       &f.project_id,
       &f.jobset_id,
       &f.evaluation_id,
-      &f.created_after,
-      &f.created_before,
+      &created_after,
+      &created_before,
       &f.min_priority,
       &f.max_priority,
     )

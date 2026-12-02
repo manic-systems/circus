@@ -2,7 +2,7 @@ use circus_codegen::queries::projects as q;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{BinaryCacheUpstreams, CreateProject, Project, UpdateProject},
   validate::Validate,
@@ -22,8 +22,8 @@ impl TryFrom<q::ProjectRow> for Project {
       cache_upstreams:        serde_json::from_value(r.cache_upstreams)?,
       managed_declaratively:  r.managed_declaratively,
       allow_runtime_mutation: r.allow_runtime_mutation,
-      created_at:             r.created_at,
-      updated_at:             r.updated_at,
+      created_at:             from_pg_timestamp(r.created_at),
+      updated_at:             from_pg_timestamp(r.updated_at),
     })
   }
 }

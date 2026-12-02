@@ -5,7 +5,7 @@ use circus_config::DeclarativeProjectMember;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{CreateProjectMember, ProjectMember, UpdateProjectMember},
   roles::ProjectRole,
@@ -20,7 +20,7 @@ impl TryFrom<q::ProjectMemberRow> for ProjectMember {
       project_id: r.project_id,
       user_id:    r.user_id,
       role:       r.role.parse().map_err(CiError::Internal)?,
-      created_at: r.created_at,
+      created_at: from_pg_timestamp(r.created_at),
     })
   }
 }

@@ -2,7 +2,7 @@ use circus_codegen::queries::api_keys as q;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::ApiKey,
   roles::GlobalRole,
@@ -18,8 +18,8 @@ impl TryFrom<q::ApiKeyRow> for ApiKey {
       key_hash:     r.key_hash,
       role:         r.role.parse().map_err(CiError::Internal)?,
       user_id:      r.user_id,
-      created_at:   r.created_at,
-      last_used_at: r.last_used_at,
+      created_at:   from_pg_timestamp(r.created_at),
+      last_used_at: r.last_used_at.map(from_pg_timestamp),
     })
   }
 }

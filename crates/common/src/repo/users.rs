@@ -8,7 +8,7 @@ use regex::Regex;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation, to_pg_timestamp},
   error::{CiError, Result},
   models::{CreateUser, LoginCredentials, UpdateUser, User, UserType},
   roles::GlobalRole,
@@ -47,9 +47,9 @@ impl TryFrom<q::UserRow> for User {
       enabled: r.enabled,
       email_verified: r.email_verified,
       public_dashboard: r.public_dashboard,
-      created_at: r.created_at,
-      updated_at: r.updated_at,
-      last_login_at: r.last_login_at,
+      created_at: from_pg_timestamp(r.created_at),
+      updated_at: from_pg_timestamp(r.updated_at),
+      last_login_at: r.last_login_at.map(from_pg_timestamp),
     })
   }
 }
@@ -673,7 +673,7 @@ pub async fn create_session_for(
   let token = Uuid::new_v4().to_string();
   let token_hash = HEXLOWER.encode(&Sha256::digest(token.as_bytes()));
 
-  let expires_at = jiff::Timestamp::now() + lifetime;
+  let expires_at = to_pg_timestamp(jiff::Timestamp::now() + lifetime);
 
   let client = pool.get().await?;
   let session_id = q::create_session()

@@ -2,7 +2,7 @@ use circus_codegen::queries::news as q;
 use uuid::Uuid;
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp},
   error::{CiError, Result},
   models::{CreateNewsItem, NewsItem},
 };
@@ -14,7 +14,7 @@ impl From<q::NewsRow> for NewsItem {
       title:      r.title,
       content:    r.content,
       created_by: r.created_by,
-      created_at: r.created_at,
+      created_at: from_pg_timestamp(r.created_at),
     }
   }
 }

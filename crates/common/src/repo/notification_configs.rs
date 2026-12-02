@@ -3,7 +3,7 @@ use circus_config::DeclarativeNotification;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{CreateNotificationConfig, NotificationConfig, NotificationType},
 };
@@ -20,7 +20,7 @@ impl TryFrom<q::NotificationConfigRow> for NotificationConfig {
       notification_type,
       config: r.config,
       enabled: r.enabled,
-      created_at: r.created_at,
+      created_at: from_pg_timestamp(r.created_at),
     })
   }
 }

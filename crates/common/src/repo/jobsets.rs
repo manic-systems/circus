@@ -2,7 +2,7 @@ use circus_codegen::queries::jobsets as q;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{
     ActiveJobset,
@@ -32,10 +32,10 @@ impl TryFrom<q::JobsetRow> for Jobset {
       branch_pattern:    r.branch_pattern,
       tag_pattern:       r.tag_pattern,
       scheduling_shares: r.scheduling_shares,
-      created_at:        r.created_at,
-      updated_at:        r.updated_at,
+      created_at:        from_pg_timestamp(r.created_at),
+      updated_at:        from_pg_timestamp(r.updated_at),
       state:             r.state.parse().map_err(CiError::Internal)?,
-      last_checked_at:   r.last_checked_at,
+      last_checked_at:   r.last_checked_at.map(from_pg_timestamp),
       keep_nr:           r.keep_nr,
       systems:           r.systems,
       only_build_latest: r.only_build_latest,
@@ -62,10 +62,10 @@ impl TryFrom<q::ActiveJobsetRow> for ActiveJobset {
       branch_pattern:    r.branch_pattern,
       tag_pattern:       r.tag_pattern,
       scheduling_shares: r.scheduling_shares,
-      created_at:        r.created_at,
-      updated_at:        r.updated_at,
+      created_at:        from_pg_timestamp(r.created_at),
+      updated_at:        from_pg_timestamp(r.updated_at),
       state:             r.state.parse().map_err(CiError::Internal)?,
-      last_checked_at:   r.last_checked_at,
+      last_checked_at:   r.last_checked_at.map(from_pg_timestamp),
       keep_nr:           r.keep_nr,
       project_name:      r.project_name,
       repository_url:    r.repository_url,

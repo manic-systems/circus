@@ -4,7 +4,7 @@ use circus_codegen::queries::notification_tasks as q;
 use uuid::Uuid;
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp},
   error::{CiError, Result},
   models::{NotificationTask, NotificationType},
 };
@@ -23,10 +23,10 @@ impl TryFrom<q::NotificationTaskRow> for NotificationTask {
       status:            r.status.parse().map_err(CiError::Internal)?,
       attempts:          r.attempts,
       max_attempts:      r.max_attempts,
-      next_retry_at:     r.next_retry_at,
+      next_retry_at:     from_pg_timestamp(r.next_retry_at),
       last_error:        r.last_error,
-      created_at:        r.created_at,
-      completed_at:      r.completed_at,
+      created_at:        from_pg_timestamp(r.created_at),
+      completed_at:      r.completed_at.map(from_pg_timestamp),
     })
   }
 }

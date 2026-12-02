@@ -3,7 +3,7 @@ use circus_config::DeclarativeWebhook;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, is_unique_violation},
+  db::{PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::{CreateWebhookConfig, ForgeType, WebhookConfig},
 };
@@ -18,7 +18,7 @@ impl TryFrom<q::WebhookConfigRow> for WebhookConfig {
       forge_type:  r.forge_type.parse().map_err(CiError::Internal)?,
       secret_hash: r.secret_hash,
       enabled:     r.enabled,
-      created_at:  r.created_at,
+      created_at:  from_pg_timestamp(r.created_at),
     })
   }
 }

@@ -4,7 +4,7 @@ use circus_codegen::queries::service_heartbeats as q;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  db::PgPool,
+  db::{PgPool, from_pg_timestamp},
   error::{CiError, Result},
 };
 
@@ -110,11 +110,11 @@ pub async fn status_for(
     };
 
     out.push(ServiceStatus {
-      service: row.service,
-      last_heartbeat_at: Some(row.last_heartbeat_at),
-      seconds_since: Some(row.seconds_since),
-      poll_interval: Some(row.poll_interval_seconds),
-      version: row.version,
+      service:           row.service,
+      last_heartbeat_at: Some(from_pg_timestamp(row.last_heartbeat_at)),
+      seconds_since:     Some(row.seconds_since),
+      poll_interval:     Some(row.poll_interval_seconds),
+      version:           row.version,
       healthy,
       detail,
     });
