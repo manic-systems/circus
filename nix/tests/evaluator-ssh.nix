@@ -34,6 +34,12 @@
     systemd.services.circus-evaluator.wantedBy = lib.mkForce [];
     environment.systemPackages = [pkgs.openssh];
 
+    programs.ssh.extraConfig = ''
+      Host circus-test-forge.invalid
+        HostName 127.0.0.1
+        StrictHostKeyChecking no
+    '';
+
     users = {
       groups.git = {};
       users.git = {
@@ -77,6 +83,7 @@ in
 
       token = "circus_evaluator_ssh_test"
       auth = "-H " + shlex.quote("Authorization: Bearer " + token)
+      forge = "git@circus-test-forge.invalid/srv/git/private.git"
 
       def api(node, path, body=None):
           command = "curl -sS --fail-with-body " + auth
@@ -148,7 +155,7 @@ in
               node.fail("setpriv --reuid=circus-evaluator --regid=circus-evaluator --init-groups git ls-remote /srv/git/private.git")
 
           project = api(node, "projects", {
-              "name": "private-ssh", "repository_url": "ssh://git@127.0.0.1/srv/git/private.git"
+              "name": "private-ssh", "repository_url": "ssh://" + forge
           })
           jobset = api(node, "projects/" + project["id"] + "/jobsets", {
               "name": "packages", "nix_expression": "packages", "flake_mode": True,
@@ -159,7 +166,7 @@ in
               node.succeed("systemctl start circus-evaluator.service")
               node.wait_for_unit("circus-evaluator.service")
               node.wait_until_succeeds(
-                  "journalctl -u circus-evaluator.service --no-pager | grep -E 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED'",
+                  "journalctl -u circus-evaluator.service --no-pager | grep -F 'Host key verification failed'",
                   timeout=60
               )
               evaluations = api(node, "evaluations?jobset_id=" + jobset["id"])
@@ -192,9 +199,9 @@ in
               )
               node.fail(
                   server_ns + "setpriv --reuid=circus-server --regid=circus-server --init-groups "
-                  + "timeout 10 git ls-remote ssh://git@127.0.0.1/srv/git/private.git </dev/null"
+                  + "timeout 10 git ls-remote ssh://" + forge + " </dev/null"
               )
-              node.fail(as_evaluator + "timeout 10 git ls-remote ssh://git@127.0.0.1/srv/git/private.git </dev/null")
+              node.fail(as_evaluator + "timeout 10 git ls-remote ssh://" + forge + " </dev/null")
 
           with subtest(node.name + ": evaluator completes canonical git+ssh evaluation"):
               node.wait_until_succeeds(
@@ -210,7 +217,7 @@ in
               build = builds[0]
               assert build["evaluation_id"] == completed[0]["id"], build
               assert build["system"] == "${system}", build
-              canonical = "git+ssh://git@127.0.0.1/srv/git/private.git?rev=" + revision
+              canonical = "git+ssh://" + forge + "?rev=" + revision
               expected_drv = node.succeed(
                   evaluator_ns + as_evaluator + "env CREDENTIALS_DIRECTORY=" + shlex.quote(credentials)
                   + " nix eval --raw --no-write-lock-file "

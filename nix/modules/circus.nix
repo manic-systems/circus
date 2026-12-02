@@ -409,6 +409,10 @@
       GlobalKnownHostsFile /dev/null
       StrictHostKeyChecking yes
       BatchMode yes
+      KnownHostsCommand none
+      VerifyHostKeyDNS no
+      ControlPath none
+    Include "${config.environment.etc."ssh/ssh_config".source}"
   '';
 in {
   options.services.circus = {
