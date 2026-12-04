@@ -1360,109 +1360,27 @@ async fn export_drv_closure(
   drv_path: &str,
   sink: drv_sink::Client,
 ) -> misstep::Result<()> {
-  let closure = crate::dispatch::drv_requisites(drv_path).await?;
+  let closure = circus_transfer::requisites(
+    &[drv_path.to_owned()],
+    circus_transfer::nix_store,
+  )
+  .await?;
   if closure.is_empty() {
     return Err(misstep::report!(
       "derivation {drv_path} has an empty closure"
     ));
   }
 
-  let chunks = argv_chunks(&closure);
-  let export_res: misstep::Result<()> = async {
-    for (idx, paths) in chunks.iter().enumerate() {
-      export_paths(paths, idx + 1 < chunks.len(), &sink).await?;
-    }
-    Ok(())
-  }
-  .await;
+  let wanted = circus_transfer::wanted_paths(&sink, &closure)
+    .await
+    .map_err(|e| misstep::report!("query agent for missing paths: {e}"))?;
+  let export_res =
+    circus_transfer::export(&wanted, &sink, circus_transfer::nix_store).await;
 
   // Always close so the agent reaps its import child, even on a short read.
   let close_res = sink.close_request().send().promise.await;
   export_res?;
   close_res?;
-  Ok(())
-}
-
-/// Split `paths` into runs whose combined argv stays far below `ARG_MAX`,
-/// keeping order so dependencies still come first.
-fn argv_chunks(paths: &[String]) -> Vec<&[String]> {
-  const MAX_ARGV_BYTES: usize = 512 * 1024;
-
-  let mut chunks = Vec::new();
-  let (mut start, mut bytes) = (0, 0);
-  for (pos, path) in paths.iter().enumerate() {
-    if pos > start && bytes + path.len() + 1 > MAX_ARGV_BYTES {
-      chunks.push(&paths[start..pos]);
-      (start, bytes) = (pos, 0);
-    }
-    bytes += path.len() + 1;
-  }
-  chunks.push(&paths[start..]);
-  chunks
-}
-
-/// `strip_trailer` drops the export's end-of-stream marker so the next
-/// export continues the same `nix-store --import` stream.
-#[expect(clippy::future_not_send, reason = "capnp future")]
-async fn export_paths(
-  paths: &[String],
-  strip_trailer: bool,
-  sink: &drv_sink::Client,
-) -> misstep::Result<()> {
-  use tokio::io::AsyncReadExt as _;
-
-  const TRAILER: [u8; 8] = [0; 8];
-
-  let mut child = tokio::process::Command::new("nix-store")
-    .arg("--export")
-    .args(paths)
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::piped())
-    .kill_on_drop(true)
-    .spawn()?;
-  let mut stdout = child
-    .stdout
-    .take()
-    .ok_or_else(|| misstep::report!("export stdout missing"))?;
-
-  let mut buf = vec![0u8; 1024 * 1024];
-  let mut held = 0;
-  loop {
-    let n = stdout
-      .read(&mut buf[held..])
-      .await
-      .map_err(|e| misstep::report!("read nix-store --export: {e}"))?;
-    if n == 0 {
-      break;
-    }
-    let len = held + n;
-    let send = if strip_trailer {
-      len.saturating_sub(TRAILER.len())
-    } else {
-      len
-    };
-    if send > 0 {
-      let mut req = sink.write_request();
-      req.get().set_chunk(&buf[..send]);
-      req
-        .send()
-        .promise
-        .await
-        .map_err(|e| misstep::report!("stream drv closure: {e}"))?;
-    }
-    buf.copy_within(send..len, 0);
-    held = len - send;
-  }
-  if strip_trailer && buf[..held] != TRAILER {
-    return Err(misstep::report!(
-      "nix-store --export stream lacks its end marker"
-    ));
-  }
-
-  let status = child.wait().await?;
-  if !status.success() {
-    return Err(misstep::report!("nix-store --export exited with {status}"));
-  }
   Ok(())
 }
 

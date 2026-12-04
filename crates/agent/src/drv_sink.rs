@@ -148,4 +148,39 @@ impl drv_sink::Server for DrvSinkImpl {
       Ok(())
     })
   }
+
+  fn missing(
+    self: capnp::capability::Rc<Self>,
+    params: drv_sink::MissingParams,
+    mut results: drv_sink::MissingResults,
+  ) -> Promise<(), capnp::Error> {
+    let inner = Arc::clone(&self.inner);
+    Promise::from_future(async move {
+      let paths =
+        circus_transfer::read_store_paths(params.get()?.get_paths()?)?;
+      // Over-sending is harmless since import skips valid paths.
+      let missing = match circus_transfer::invalid_paths(
+        &paths,
+        crate::sandbox::nix_store(inner.rootless),
+      )
+      .await
+      {
+        Ok(missing) => missing,
+        Err(e) => {
+          tracing::warn!(
+            drv = %inner.drv_path,
+            error = %e,
+            "validity check failed, asking for every queried path"
+          );
+          paths
+        },
+      };
+
+      let mut out = results.get().init_missing(missing.len() as u32);
+      for (idx, path) in missing.iter().enumerate() {
+        out.set(idx as u32, path);
+      }
+      Ok(())
+    })
+  }
 }

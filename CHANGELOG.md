@@ -31,6 +31,9 @@ correct existing behaviour, "Changed" for updates to existing behaviour, and
 - The queue runner now mints the machine ID of OIDC agents. Ephemeral agents and
   the runner must be upgraded together, since each rejects the other's older
   version at registration.
+- The queue runner now sends an agent only the part of a derivation closure it
+  lacks, instead of the whole closure for every build. Older agents still
+  receive the whole closure.
 
 ### Fixed
 
