@@ -843,7 +843,7 @@ POST /api/v1/admin/notification-tasks/{id}/retry
 ### Webhooks
 
 Webhooks let forges trigger evaluations without waiting for polling. Supported
-receivers are GitHub, GitLab, Gitea, Forgejo, and Brewery:
+receivers are GitHub, GitLab, Gitea, Forgejo, Brewery, and Gerrit:
 
 ```text
 POST /api/v1/webhooks/{project_id}/github
@@ -851,6 +851,7 @@ POST /api/v1/webhooks/{project_id}/gitlab
 POST /api/v1/webhooks/{project_id}/gitea
 POST /api/v1/webhooks/{project_id}/forgejo
 POST /api/v1/webhooks/{project_id}/brewery
+POST /api/v1/webhooks/{project_id}/gerrit?secret=<secret>
 ```
 
 Webhook configs are managed per project:
@@ -955,6 +956,57 @@ secret and the integration's `callback_url` joined to the Brewery base URL:
 
 Each build reports as the `circus/<job>` context. Restarting a finished build
 reports under a new run ID, so Brewery's merge gate sees the newest attempt.
+
+#### Gerrit
+
+Gerrit has no outgoing webhooks of its own. Its bundled `webhooks` plugin posts
+`patchset-created` and `comment-added` events, but cannot sign them or add
+headers, so the secret goes in the URL. In the Gerrit project's
+`refs/meta/config`, `webhooks.config` looks like:
+
+```ini
+[remote "circus"]
+  url = https://ci.example.org/api/v1/webhooks/<project_id>/gerrit?secret=<secret>
+  event = patchset-created
+  event = comment-added
+```
+
+The project also needs a `gerrit_review` notification. Its account reads changes
+and group members for the trust check and votes Verified:
+
+```json
+{
+  "base_url": "https://review.example.org",
+  "project": "myproject",
+  "username": "circus",
+  "http_password": "<Gerrit HTTP password>",
+  "trusted_group": "ci-trusted",
+  "circus_url": "https://ci.example.org"
+}
+```
+
+`project` is the full Gerrit project name, such as `org/repo`. The account needs
+Read on the project's changes and `label-Verified` -1..+1 on its branches. It
+must also see `trusted_group`'s members, so either tick "Make group visible to
+all registered users" on that group or make the account one of its owners.
+Otherwise every event fails with a 500.
+
+A patchset runs when its owner is in `trusted_group`, or when a member of that
+group votes Code-Review +1 or higher on it. Owner, votes, and membership come
+from the Gerrit REST API, never from the event. WIP and private changes never
+run. A `TRIVIAL_REBASE` or `NO_CODE_CHANGE` patchset does not run when the
+previous patchset has a verdict. Circus votes that verdict on it again. Once
+every evaluation of a patchset finishes, circus posts Verified +1 or -1 with
+links to the evaluations, at most once per patchset and verdict.
+
+A comment whose own line reads `recheck`, from a member of `trusted_group`,
+runs the current patchset again. Circus requeues its failed evaluations and its
+failed, cached-failure and cancelled builds, evaluates it if it never ran, and
+posts the next verdict even if it matches the last one. The recheck counts only
+while it is the latest message on the change.
+
+Builds of `unsupported_system` do not count toward the vote. A patchset where no
+build ran and evaluation succeeded gets no vote.
 
 ### Channels and Releases
 
