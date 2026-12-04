@@ -7,6 +7,7 @@ use std::{
 
 use circus_common::{
   error::{CiError, Result},
+  gerrit::ChangeRef,
   glob::glob_matches,
 };
 use gix::{
@@ -159,6 +160,10 @@ impl FromStr for BreweryPullRef {
   }
 }
 
+/// Holds the last fetched Gerrit patchset. Gerrit advertises patchsets only
+/// under `refs/changes/`, and mirroring all of them would fetch every upload.
+const GERRIT_CHANGE_REF: &str = "refs/circus/gerrit-change";
+
 /// Reflog entries need a committer, which the evaluator's service user rarely
 /// configures.
 const CONFIG_OVERRIDES: &[&str] = &[
@@ -178,10 +183,17 @@ fn fetch(
   repo: &Repository,
   url: &str,
   pull: Option<&BreweryPullRef>,
+  change_ref: Option<ChangeRef>,
   interrupt: &AtomicBool,
 ) -> Result<()> {
   let pull_spec = pull.map(|pull| format!("+{}:{BREWERY_PULL_REF}", pull.0));
-  let refspecs = FETCH_REFSPECS.iter().copied().chain(pull_spec.as_deref());
+  let change_spec =
+    change_ref.map(|change_ref| format!("+{change_ref}:{GERRIT_CHANGE_REF}"));
+  let refspecs = FETCH_REFSPECS
+    .iter()
+    .copied()
+    .chain(pull_spec.as_deref())
+    .chain(change_spec.as_deref());
   let outcome = repo
     .remote_at(url)?
     .with_refspecs(refspecs, Direction::Fetch)?
@@ -340,6 +352,7 @@ fn clone_or_open_and_fetch(
   work_dir: &Path,
   project_name: &str,
   pull: Option<&BreweryPullRef>,
+  change_ref: Option<ChangeRef>,
   interrupt: &AtomicBool,
 ) -> Result<(PathBuf, Repository)> {
   let repo_path = work_dir.join(project_name);
@@ -347,7 +360,7 @@ fn clone_or_open_and_fetch(
     gix::init(&repo_path)?;
   }
   let repo = open(&repo_path)?;
-  fetch(&repo, &clone_url(url), pull, interrupt)?;
+  fetch(&repo, &clone_url(url), pull, change_ref, interrupt)?;
   Ok((repo_path, repo))
 }
 
@@ -369,6 +382,7 @@ pub fn list_matching_refs(
     url,
     work_dir,
     project_name,
+    None,
     None,
     &AtomicBool::new(false),
   )?;
@@ -529,8 +543,14 @@ pub fn source_contains_commit(
   commit: &str,
   interrupt: &AtomicBool,
 ) -> Result<bool> {
-  let (_repo_path, repo) =
-    clone_or_open_and_fetch(url, work_dir, project_name, None, interrupt)?;
+  let (_repo_path, repo) = clone_or_open_and_fetch(
+    url,
+    work_dir,
+    project_name,
+    None,
+    None,
+    interrupt,
+  )?;
   let tip = match branch {
     Some(branch) => {
       let git_ref = format!("refs/remotes/origin/{branch}");
@@ -562,6 +582,7 @@ pub fn clone_or_fetch(
     url,
     work_dir,
     project_name,
+    None,
     None,
     &AtomicBool::new(false),
   )?;
@@ -596,6 +617,7 @@ pub fn checkout_named_ref(
     work_dir,
     project_name,
     None,
+    None,
     &AtomicBool::new(false),
   )?;
   let (hash, oid) = resolve_ref(&repo, &git_ref).map_err(|e| {
@@ -606,7 +628,8 @@ pub fn checkout_named_ref(
 }
 
 /// Fetch from origin and check out a specific commit SHA. Used to
-/// evaluate a pushed PR head commit that may not be a branch tip.
+/// evaluate a pushed PR head commit that may not be a branch tip, or a Gerrit
+/// patchset, which only `change_ref` reaches.
 ///
 /// The repo must already exist (callers invoke `clone_or_fetch` first to
 /// establish the working tree). After this returns, `repo_path` has the
@@ -622,12 +645,14 @@ pub fn fetch_and_checkout_commit(
   project_name: &str,
   commit_sha: &str,
   pull: Option<&BreweryPullRef>,
+  change_ref: Option<ChangeRef>,
 ) -> Result<PathBuf> {
   let (repo_path, repo) = clone_or_open_and_fetch(
     url,
     work_dir,
     project_name,
     pull,
+    change_ref,
     &AtomicBool::new(false),
   )?;
   checkout(&repo, parse_commit(&repo, commit_sha)?)?;
