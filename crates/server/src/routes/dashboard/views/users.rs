@@ -484,7 +484,7 @@ async fn notification_form(
         <div class="form-group">
           <label for="notification_type">"Type"</label>
           <select id="notification_type" name="notification_type" required=(true)>
-            for kind in ["webhook", "github_status", "gitea_status", "gitlab_status", "email", "slack"] {
+            for kind in ["webhook", "github_status", "gitea_status", "gitlab_status", "email", "slack", "gerrit_review"] {
               <option value=(kind)>(kind)</option>
             }
           </select>

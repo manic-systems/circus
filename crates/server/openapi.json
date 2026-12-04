@@ -2299,6 +2299,37 @@
         }
       }
     },
+    "/webhooks/{project_id}/gerrit": {
+      "post": {
+        "summary": "Gerrit webhook receiver",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "secret",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Webhook accepted"
+          },
+          "401": {
+            "description": "Invalid secret"
+          }
+        }
+      }
+    },
     "/webhooks/{project_id}/gitea": {
       "post": {
         "summary": "Gitea webhook receiver",

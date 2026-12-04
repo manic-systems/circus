@@ -15,17 +15,31 @@ use std::{
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub use channel::{NotificationChannel, Origin};
+pub use channel::{
+  GerritAccount,
+  GerritChange,
+  GerritChangeKind,
+  GerritChangeStatus,
+  GerritLabel,
+  GerritMessage,
+  GerritReviewChannel,
+  GerritRevision,
+  GerritVote,
+  NotificationChannel,
+  Origin,
+};
 use circus_common::{
   PgPool,
   models::{Build, BuildStatus, NotificationType, Project},
   repo,
 };
 use circus_config::NotificationsConfig;
+use circus_logs::ErrorChain;
 pub use event::BuildEvent;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use url::Url;
+use uuid::Uuid;
 
 static INSTANCE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
   circus_http::api()
@@ -544,6 +558,147 @@ async fn stale_commit_status_event(
     return Ok(true);
   }
   Ok(event.status.is_finished() && !build.status.is_finished())
+}
+
+/// The project's Gerrit review channel, if one is configured and enabled.
+///
+/// # Errors
+///
+/// Returns an error if the configs cannot be loaded or the stored channel is
+/// invalid.
+pub async fn gerrit_review_channel(
+  pool: &PgPool,
+  project_id: Uuid,
+  encryption_key: Option<&str>,
+) -> circus_common::error::Result<Option<GerritReviewChannel>> {
+  let rows =
+    repo::notification_configs::list_for_project(pool, project_id).await?;
+  let Some(row) = rows
+    .into_iter()
+    .find(|row| row.notification_type == NotificationType::GerritReview)
+  else {
+    return Ok(None);
+  };
+
+  match NotificationChannel::from_stored(
+    row.notification_type,
+    &row.config,
+    encryption_key,
+    Origin::Project,
+  )? {
+    NotificationChannel::GerritReview(channel) => Ok(Some(channel)),
+    other => {
+      Err(circus_common::error::CiError::Internal(format!(
+        "gerrit_review config parsed as {}",
+        other.notification_type()
+      )))
+    },
+  }
+}
+
+/// Whether Gerrit cannot have recorded a review that failed this way, so
+/// posting it again cannot add a second change log entry.
+fn review_not_recorded(error: &circus_http::Error) -> bool {
+  match error {
+    circus_http::Error::Status { status, .. } => {
+      matches!(status.as_u16(), 429 | 502 | 503 | 504)
+    },
+    circus_http::Error::Request { source, .. } => source.is_connect(),
+    _ => false,
+  }
+}
+
+/// Vote Verified once on every patchset whose evaluations all finished.
+///
+/// A verdict is claimed in the database before it is posted. A failure that
+/// Gerrit may have recorded keeps the claim, so that verdict is never posted
+/// again.
+pub async fn post_gerrit_verdicts(pool: &PgPool, encryption_key: Option<&str>) {
+  let due = match repo::gerrit_reviews::list_due(pool).await {
+    Ok(due) => due,
+    Err(e) => {
+      warn!("Failed to list due Gerrit verdicts: {e}");
+      return;
+    },
+  };
+
+  for verdict in due {
+    let channel = match gerrit_review_channel(
+      pool,
+      verdict.project_id,
+      encryption_key,
+    )
+    .await
+    {
+      Ok(Some(channel)) => channel,
+      Ok(None) => continue,
+      Err(e) => {
+        warn!(project_id = %verdict.project_id, "Skipping Gerrit verdict: {e}");
+        continue;
+      },
+    };
+
+    let outcome = if verdict.passed { "passed" } else { "failed" };
+    let links = verdict
+      .evaluation_ids
+      .iter()
+      .map(|id| {
+        format!(
+          "{}/evaluation/{id}",
+          channel.circus_url.trim_end_matches('/')
+        )
+      })
+      .collect::<Vec<_>>()
+      .join("\n");
+    let message = format!("circus {outcome}\n\n{links}");
+    post_gerrit_verdict(pool, &channel, &verdict, &message).await;
+  }
+}
+
+/// Claim `verdict` and vote it with `message` as the change log entry.
+///
+/// A failure that Gerrit may have recorded keeps the claim, so that verdict is
+/// never posted again.
+pub async fn post_gerrit_verdict(
+  pool: &PgPool,
+  channel: &GerritReviewChannel,
+  verdict: &repo::gerrit_reviews::DueVerdict,
+  message: &str,
+) {
+  match repo::gerrit_reviews::claim(pool, verdict).await {
+    Ok(true) => {},
+    Ok(false) => return,
+    Err(e) => {
+      warn!(change_ref = %verdict.change_ref, "Failed to claim Gerrit verdict: {e}");
+      return;
+    },
+  }
+
+  let posted = channel
+    .post_review(
+      Origin::Project,
+      verdict.change_ref,
+      &verdict.commit_hash,
+      verdict.passed,
+      message,
+    )
+    .await;
+  let recorded = match posted {
+    Ok(()) => repo::gerrit_reviews::mark_posted(pool, verdict).await,
+    Err(e) if review_not_recorded(&e) => {
+      warn!(change_ref = %verdict.change_ref, "Gerrit review failed, retrying later: {}", ErrorChain(&e));
+      repo::gerrit_reviews::release(pool, verdict).await
+    },
+    Err(e) => {
+      let reason = ErrorChain(&e).to_string();
+      error!(change_ref = %verdict.change_ref, "Gerrit review failed, not retrying: {reason}");
+      repo::gerrit_reviews::mark_failed(pool, verdict, &reason).await
+    },
+  };
+
+  if let Err(e) = recorded {
+    error!(change_ref = %verdict.change_ref, "Failed to record Gerrit verdict: {e}");
+  }
 }
 
 /// Validate and encrypt the secret fields of every declarative notification

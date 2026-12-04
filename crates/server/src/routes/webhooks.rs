@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::{error::ApiError, state::AppState};
 
 mod forgejo;
+mod gerrit;
 mod gitea;
 mod gitea_compatible;
 mod github;
@@ -52,6 +53,10 @@ pub fn router() -> Router<AppState> {
     .route(
       "/api/v1/webhooks/{project_id}/gitlab",
       post(gitlab::handle_webhook),
+    )
+    .route(
+      "/api/v1/webhooks/{project_id}/gerrit",
+      post(gerrit::handle_webhook),
     )
     .route_layer(middleware::from_fn(rate_limit::middleware))
     .layer(Extension(Arc::new(rate_limit::WebhookRateLimiter::new())))

@@ -418,7 +418,15 @@ pub fn router(state: AppState, config: &Config) -> std::io::Result<Router> {
   }
 
   app = app
-        .layer(TraceLayer::new_for_http())
+        // Query strings carry secrets, such as the Gerrit webhook secret.
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+            tracing::debug_span!(
+                "request",
+                method = %request.method(),
+                path = request.uri().path(),
+                version = ?request.version(),
+            )
+        }))
         .layer(cors_layer)
         .layer(RequestBodyLimitLayer::new(server_config.max_body_size))
         // Security headers

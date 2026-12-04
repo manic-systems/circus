@@ -33,6 +33,18 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::BuildEvent;
 
 mod delivery;
+mod gerrit;
+
+pub use gerrit::{
+  GerritAccount,
+  GerritChange,
+  GerritChangeKind,
+  GerritChangeStatus,
+  GerritLabel,
+  GerritMessage,
+  GerritRevision,
+  GerritVote,
+};
 
 /// HTTP header carrying the HMAC-SHA256 signature of a webhook body.
 const SIGNATURE_HEADER: &str = "X-Circus-Signature";
@@ -93,6 +105,37 @@ pub struct SlackChannel {
   pub on_failure_only: bool,
 }
 
+/// Gerrit Verified voter. Posts one review per patchset after all of its
+/// evaluations finish, and its account answers the webhook's trust checks.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GerritReviewChannel {
+  /// Gerrit web URL, e.g. `https://review.example.org`.
+  pub base_url:      String,
+  /// Gerrit project whose changes this circus project gates.
+  pub project:       String,
+  pub username:      String,
+  /// Gerrit HTTP password. Plaintext in memory, encrypted at rest.
+  pub http_password: String,
+  /// Group whose members' changes run, and whose Code-Review +1 lets other
+  /// changes run.
+  pub trusted_group: String,
+  /// Base URL of this circus instance, for the evaluation link.
+  pub circus_url:    String,
+}
+
+impl Debug for GerritReviewChannel {
+  fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+    f.debug_struct("GerritReviewChannel")
+      .field("base_url", &self.base_url)
+      .field("project", &self.project)
+      .field("username", &self.username)
+      .field("http_password", &"[REDACTED]")
+      .field("trusted_group", &self.trusted_group)
+      .field("circus_url", &self.circus_url)
+      .finish()
+  }
+}
+
 /// A resolved notification channel for a project.
 #[derive(Debug, Clone)]
 pub enum NotificationChannel {
@@ -102,6 +145,7 @@ pub enum NotificationChannel {
   GitlabStatus(GitlabStatusChannel),
   Slack(SlackChannel),
   Email(EmailConfig),
+  GerritReview(GerritReviewChannel),
 }
 
 impl Debug for GithubStatusChannel {
@@ -216,6 +260,7 @@ impl NotificationChannel {
       Self::GitlabStatus(_) => NotificationType::GitlabStatus,
       Self::Slack(_) => NotificationType::Slack,
       Self::Email(_) => NotificationType::Email,
+      Self::GerritReview(_) => NotificationType::GerritReview,
     }
   }
 
@@ -239,6 +284,7 @@ impl NotificationChannel {
       Self::GitlabStatus(c) => c.applies_to(event),
       Self::Slack(c) => c.applies_to(event),
       Self::Email(c) => c.applies_to(event),
+      Self::GerritReview(c) => c.applies_to(event),
     }
   }
 
@@ -259,6 +305,7 @@ impl NotificationChannel {
       Self::GitlabStatus(c) => c.deliver(event, origin).await,
       Self::Slack(c) => c.deliver(event, origin).await,
       Self::Email(c) => c.deliver(event, origin).await,
+      Self::GerritReview(c) => c.deliver(event, origin).await,
     }
   }
 
@@ -324,6 +371,14 @@ impl NotificationChannel {
           origin,
         )?))
       },
+      NotificationType::GerritReview => {
+        Ok(Self::GerritReview(from_stored_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+        )?))
+      },
     }
   }
 
@@ -344,6 +399,7 @@ impl NotificationChannel {
       Self::GitlabStatus(c) => to_stored_value(c, key)?,
       Self::Slack(c) => to_stored_value(c, key)?,
       Self::Email(c) => to_stored_value(c, key)?,
+      Self::GerritReview(c) => to_stored_value(c, key)?,
     };
     Ok((self.notification_type(), value))
   }
@@ -489,6 +545,37 @@ impl StoredChannel for EmailConfig {
       .take()
       .map(|s| decrypt_secret(&s, key))
       .transpose()?;
+    Ok(())
+  }
+}
+
+impl StoredChannel for GerritReviewChannel {
+  fn validate_stored(&self, origin: Origin) -> CiResult<()> {
+    let required = [
+      ("project", &self.project),
+      ("username", &self.username),
+      ("http_password", &self.http_password),
+      ("trusted_group", &self.trusted_group),
+    ];
+    if let Some((field, _)) =
+      required.iter().find(|(_, value)| value.trim().is_empty())
+    {
+      return Err(CiError::Validation(format!(
+        "gerrit_review notification needs a non-empty {field}"
+      )));
+    }
+
+    validate_url(&self.base_url, origin, validate_https_webhook_url)?;
+    validate_http_url(&self.circus_url).map_err(CiError::Validation)
+  }
+
+  fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.http_password = encrypt_secret(&self.http_password, key)?;
+    Ok(())
+  }
+
+  fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.http_password = decrypt_secret(&self.http_password, key)?;
     Ok(())
   }
 }

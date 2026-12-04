@@ -169,6 +169,7 @@ pub enum ForgeType {
   Gitea,
   Forgejo,
   Gitlab,
+  Gerrit,
 }
 
 impl ForgeType {
@@ -179,6 +180,7 @@ impl ForgeType {
       Self::Gitea => "gitea",
       Self::Forgejo => "forgejo",
       Self::Gitlab => "gitlab",
+      Self::Gerrit => "gerrit",
     }
   }
 }
@@ -198,6 +200,7 @@ impl FromStr for ForgeType {
       "gitea" => Ok(Self::Gitea),
       "forgejo" => Ok(Self::Forgejo),
       "gitlab" => Ok(Self::Gitlab),
+      "gerrit" => Ok(Self::Gerrit),
       _ => Err(format!("invalid forge type '{s}'")),
     }
   }
@@ -213,6 +216,7 @@ pub enum NotificationType {
   Webhook,
   Slack,
   Email,
+  GerritReview,
 }
 
 impl NotificationType {
@@ -226,6 +230,7 @@ impl NotificationType {
       Self::Webhook => "webhook",
       Self::Slack => "slack",
       Self::Email => "email",
+      Self::GerritReview => "gerrit_review",
     }
   }
 
@@ -239,6 +244,7 @@ impl NotificationType {
       NotificationType::Webhook,
       NotificationType::Slack,
       NotificationType::Email,
+      NotificationType::GerritReview,
     ];
     TYPES
   }
@@ -262,6 +268,7 @@ impl FromStr for NotificationType {
       "webhook" => Ok(Self::Webhook),
       "slack" => Ok(Self::Slack),
       "email" => Ok(Self::Email),
+      "gerrit_review" => Ok(Self::GerritReview),
       _ => Err(format!("invalid notification type '{s}'")),
     }
   }

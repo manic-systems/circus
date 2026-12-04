@@ -125,6 +125,7 @@ webhooks, health, metrics, and cache routes live outside that API key gate.
 | PUT | `/api/v1/users/{id}` | Update a user | 200 |
 | DELETE | `/api/v1/users/{id}` | Delete a user | 204 |
 | POST | `/api/v1/webhooks/{project_id}/forgejo` | Forgejo webhook receiver | 200, 401 |
+| POST | `/api/v1/webhooks/{project_id}/gerrit` | Gerrit webhook receiver | 200, 401 |
 | POST | `/api/v1/webhooks/{project_id}/gitea` | Gitea webhook receiver | 200, 401 |
 | POST | `/api/v1/webhooks/{project_id}/github` | GitHub webhook receiver | 200, 401 |
 | POST | `/api/v1/webhooks/{project_id}/gitlab` | GitLab webhook receiver | 200, 401 |

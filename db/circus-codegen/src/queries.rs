@@ -15,6 +15,7 @@ pub mod channels;
 pub mod database;
 pub mod evaluations;
 pub mod failed_paths_cache;
+pub mod gerrit_reviews;
 pub mod health;
 pub mod jobset_inputs;
 pub mod jobsets;
