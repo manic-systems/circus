@@ -261,6 +261,7 @@ where
       () = failed_paths_cleanup_loop(db.pool().clone(), Arc::clone(&hot_config), failed_paths_cache) => {}
       () = cancel_checker_loop(db.pool().clone(), active_builds) => {}
       () = notification_retry_loop(db.pool().clone(), Arc::clone(&hot_config)) => {}
+      () = gerrit_verdict_loop(db.pool().clone(), Arc::clone(&hot_config)) => {}
       () = sighup_loop(Arc::clone(&hot_config), config_path) => {}
       () = heartbeat_loop(db.pool().clone(), qr_config.poll_interval) => {}
       () = revoked_agents_loop(&database_url, db.pool().clone(), Arc::clone(&agent_pool)) => {}
@@ -765,6 +766,22 @@ async fn sighup_loop(
   }
   #[cfg(not(unix))]
   pending().await
+}
+
+const GERRIT_VERDICT_INTERVAL: Duration = Duration::from_secs(30);
+
+async fn gerrit_verdict_loop(
+  pool: circus_common::PgPool,
+  hot_config: Arc<RwLock<HotConfig>>,
+) {
+  #![expect(clippy::infinite_loop, reason = "runs for the runner's lifetime")]
+  let mut ticker = tokio::time::interval(GERRIT_VERDICT_INTERVAL);
+  loop {
+    ticker.tick().await;
+    let secret_key = hot_config.read().await.notification_secret_key.clone();
+    circus_notification::post_gerrit_verdicts(&pool, secret_key.as_deref())
+      .await;
+  }
 }
 
 async fn notification_retry_loop(

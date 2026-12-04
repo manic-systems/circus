@@ -10,6 +10,7 @@ use std::{
 use circus_common::{
   PgPool,
   error::{CiError, check_disk_space},
+  gerrit::ChangeRef,
   models::{
     ActiveJobset,
     Build,
@@ -363,6 +364,10 @@ async fn evaluate_pending_eval(
   let work_dir = config.work_dir.clone();
   let project_name = jobset.project_name.clone();
   let target_commit = claimed.commit_hash.clone();
+  let change_ref = claimed
+    .pr_head_branch
+    .as_deref()
+    .and_then(|branch| branch.parse::<ChangeRef>().ok());
 
   let repo_path = tokio::time::timeout(
     git_timeout,
@@ -372,6 +377,7 @@ async fn evaluate_pending_eval(
         &work_dir,
         &project_name,
         &target_commit,
+        change_ref,
       )
     }),
   )

@@ -7,6 +7,7 @@ pub mod database;
 pub mod db;
 pub mod error;
 pub mod gc_roots;
+pub mod gerrit;
 pub mod glob;
 pub mod jwt;
 pub mod log_storage;

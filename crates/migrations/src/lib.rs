@@ -77,6 +77,7 @@ const MIGRATIONS: &[Migration] = migrations![
   (55, "0055_agent_join_tokens"),
   (56, "0056_jobset_build_timeout"),
   (57, "0057_evaluation_jobset_time_index"),
+  (58, "0058_gerrit"),
 ];
 
 /// Runs all migrations, creating the database first if it doesn't exist.

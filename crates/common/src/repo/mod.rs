@@ -11,6 +11,7 @@ pub mod cache_traffic;
 pub mod channels;
 pub mod evaluations;
 pub mod failed_paths_cache;
+pub mod gerrit_reviews;
 pub mod jobset_inputs;
 pub mod jobsets;
 pub mod narinfo_cache;
