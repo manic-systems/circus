@@ -15,7 +15,8 @@ ADD CONSTRAINT notification_configs_notification_type_check CHECK (
     'email',
     'slack',
     'brewery_check',
-    'discord'
+    'discord',
+    'gerrit_review'
   )
 );
 
@@ -33,6 +34,7 @@ ADD CONSTRAINT notification_tasks_notification_type_check CHECK (
     'email',
     'slack',
     'brewery_check',
-    'discord'
+    'discord',
+    'gerrit_review'
   )
 );

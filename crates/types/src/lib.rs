@@ -170,6 +170,7 @@ pub enum ForgeType {
   Forgejo,
   Gitlab,
   Brewery,
+  Gerrit,
 }
 
 impl ForgeType {
@@ -181,6 +182,7 @@ impl ForgeType {
       Self::Forgejo => "forgejo",
       Self::Gitlab => "gitlab",
       Self::Brewery => "brewery",
+      Self::Gerrit => "gerrit",
     }
   }
 }
@@ -201,6 +203,7 @@ impl FromStr for ForgeType {
       "forgejo" => Ok(Self::Forgejo),
       "gitlab" => Ok(Self::Gitlab),
       "brewery" => Ok(Self::Brewery),
+      "gerrit" => Ok(Self::Gerrit),
       _ => Err(format!("invalid forge type '{s}'")),
     }
   }
@@ -218,6 +221,7 @@ pub enum NotificationType {
   Email,
   BreweryCheck,
   Discord,
+  GerritReview,
 }
 
 impl NotificationType {
@@ -233,6 +237,7 @@ impl NotificationType {
       Self::Email => "email",
       Self::BreweryCheck => "brewery_check",
       Self::Discord => "discord",
+      Self::GerritReview => "gerrit_review",
     }
   }
 
@@ -248,6 +253,7 @@ impl NotificationType {
       NotificationType::Email,
       NotificationType::BreweryCheck,
       NotificationType::Discord,
+      NotificationType::GerritReview,
     ];
     TYPES
   }
@@ -273,6 +279,7 @@ impl FromStr for NotificationType {
       "email" => Ok(Self::Email),
       "brewery_check" => Ok(Self::BreweryCheck),
       "discord" => Ok(Self::Discord),
+      "gerrit_review" => Ok(Self::GerritReview),
       _ => Err(format!("invalid notification type '{s}'")),
     }
   }

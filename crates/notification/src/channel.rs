@@ -34,6 +34,18 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::BuildEvent;
 
 mod delivery;
+mod gerrit;
+
+pub use gerrit::{
+  GerritAccount,
+  GerritChange,
+  GerritChangeKind,
+  GerritChangeStatus,
+  GerritLabel,
+  GerritMessage,
+  GerritRevision,
+  GerritVote,
+};
 
 /// HTTP header carrying the HMAC-SHA256 signature of a webhook body.
 const SIGNATURE_HEADER: &str = "X-Circus-Signature";
@@ -153,6 +165,41 @@ impl Debug for BreweryCheckChannel {
   }
 }
 
+/// Gerrit Verified voter. Posts one review per patchset after all of its
+/// evaluations finish, and its account answers the webhook's trust checks.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GerritReviewChannel {
+  /// Gerrit web URL, e.g. `https://review.example.org`.
+  pub base_url:      String,
+  /// Gerrit project whose changes this circus project gates.
+  pub project:       String,
+  pub username:      String,
+  /// Gerrit HTTP password. Plaintext in memory, encrypted at rest.
+  #[serde(default)]
+  pub http_password:      String,
+  #[serde(default, skip_serializing)]
+  pub http_password_file: Option<PathBuf>,
+  /// Group whose members' changes run, and whose Code-Review +1 lets other
+  /// changes run.
+  pub trusted_group: String,
+  /// Base URL of this circus instance, for the evaluation link.
+  pub circus_url:    String,
+}
+
+impl Debug for GerritReviewChannel {
+  fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+    f.debug_struct("GerritReviewChannel")
+      .field("base_url", &self.base_url)
+      .field("project", &self.project)
+      .field("username", &self.username)
+      .field("http_password", &"[REDACTED]")
+      .field("http_password_file", &self.http_password_file)
+      .field("trusted_group", &self.trusted_group)
+      .field("circus_url", &self.circus_url)
+      .finish()
+  }
+}
+
 /// A resolved notification channel for a project.
 #[derive(Debug, Clone)]
 pub enum NotificationChannel {
@@ -164,6 +211,7 @@ pub enum NotificationChannel {
   Email(EmailConfig),
   BreweryCheck(BreweryCheckChannel),
   Discord(DiscordChannel),
+  GerritReview(GerritReviewChannel),
 }
 
 impl Debug for GithubStatusChannel {
@@ -384,6 +432,7 @@ impl NotificationChannel {
       Self::Email(_) => NotificationType::Email,
       Self::BreweryCheck(_) => NotificationType::BreweryCheck,
       Self::Discord(_) => NotificationType::Discord,
+      Self::GerritReview(_) => NotificationType::GerritReview,
     }
   }
 
@@ -413,6 +462,7 @@ impl NotificationChannel {
       Self::Email(c) => c.applies_to(event),
       Self::BreweryCheck(c) => c.applies_to(event),
       Self::Discord(c) => c.applies_to(event),
+      Self::GerritReview(c) => c.applies_to(event),
     }
   }
 
@@ -435,6 +485,7 @@ impl NotificationChannel {
       Self::Email(c) => c.deliver(event, origin).await,
       Self::BreweryCheck(c) => c.deliver(event, origin).await,
       Self::Discord(c) => c.deliver(event, origin).await,
+      Self::GerritReview(c) => c.deliver(event, origin).await,
     }
   }
 
@@ -518,6 +569,15 @@ impl NotificationChannel {
           secret_files,
         )?))
       },
+      NotificationType::GerritReview => {
+        Ok(Self::GerritReview(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
     }
   }
 
@@ -556,6 +616,7 @@ impl NotificationChannel {
       Self::Email(c) => to_stored_value(c, key)?,
       Self::BreweryCheck(c) => to_stored_value(c, key)?,
       Self::Discord(c) => to_stored_value(c, key)?,
+      Self::GerritReview(c) => to_stored_value(c, key)?,
     };
     Ok((self.notification_type(), value))
   }
@@ -858,6 +919,49 @@ impl StoredChannel for DiscordChannel {
 
   fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.webhook_url = decrypt_secret(&self.webhook_url, key)?;
+    Ok(())
+  }
+}
+
+impl StoredChannel for GerritReviewChannel {
+  fn validate_stored(&self, origin: Origin) -> CiResult<()> {
+    let required = [
+      ("project", &self.project),
+      ("username", &self.username),
+      ("http_password", &self.http_password),
+      ("trusted_group", &self.trusted_group),
+    ];
+    if let Some((field, _)) =
+      required.iter().find(|(_, value)| value.trim().is_empty())
+    {
+      return Err(CiError::Validation(format!(
+        "gerrit_review notification needs a non-empty {field}"
+      )));
+    }
+
+    validate_url(&self.base_url, origin, validate_https_webhook_url)?;
+    validate_http_url(&self.circus_url).map_err(CiError::Validation)
+  }
+
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "http_password",
+      &mut self.http_password,
+      &mut self.http_password_file,
+      secret_files,
+    )
+  }
+
+  fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.http_password = encrypt_secret(&self.http_password, key)?;
+    Ok(())
+  }
+
+  fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.http_password = decrypt_secret(&self.http_password, key)?;
     Ok(())
   }
 }

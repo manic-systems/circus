@@ -3,7 +3,7 @@ DROP CONSTRAINT IF EXISTS webhook_configs_forge_type_check;
 
 ALTER TABLE webhook_configs
 ADD CONSTRAINT webhook_configs_forge_type_check CHECK (
-  forge_type IN ('github', 'gitea', 'forgejo', 'gitlab', 'brewery')
+  forge_type IN ('github', 'gitea', 'forgejo', 'gitlab', 'brewery', 'gerrit')
 );
 
 ALTER TABLE notification_configs
@@ -19,7 +19,8 @@ ADD CONSTRAINT notification_configs_notification_type_check CHECK (
     'webhook',
     'email',
     'slack',
-    'brewery_check'
+    'brewery_check',
+    'gerrit_review'
   )
 );
 
@@ -36,7 +37,8 @@ ADD CONSTRAINT notification_tasks_notification_type_check CHECK (
     'gitlab_status',
     'email',
     'slack',
-    'brewery_check'
+    'brewery_check',
+    'gerrit_review'
   )
 );
 
