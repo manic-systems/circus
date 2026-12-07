@@ -9,11 +9,11 @@ use capnp::capability::Promise;
 use circus_proto::{drv_sink, limits};
 use tokio::{
   io::AsyncWriteExt as _,
-  process::{Child, ChildStdin},
-  sync::Mutex,
+  process::{Child, ChildStdin, ChildStdout},
+  sync::{Mutex, mpsc},
 };
 
-use crate::sandbox::NixTool;
+use crate::{daemon::Connection, sandbox::NixTool};
 
 pub struct DrvSinkImpl {
   inner: Arc<Inner>,
@@ -28,8 +28,57 @@ struct Inner {
 struct State {
   child:  Option<Child>,
   stdin:  Option<ChildStdin>,
+  roots:  Option<TempRoots>,
   closed: bool,
   total:  u64,
+}
+
+/// Its temp roots live as long as the daemon connection.
+struct TempRoots {
+  conn:   Connection<ChildStdout, ChildStdin>,
+  _child: Child,
+}
+
+impl TempRoots {
+  async fn open(rootless: bool) -> misstep::Result<Self> {
+    let mut cmd = crate::sandbox::nix_command(rootless, NixTool::NixDaemon)?;
+    cmd.arg("--stdio");
+    let mut cmd = crate::sandbox::wrap_command(rootless, cmd)?;
+    let mut child = cmd
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::null())
+      .kill_on_drop(true)
+      .spawn()?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take())
+    else {
+      return Err(misstep::report!("nix-daemon produced no stdio"));
+    };
+    let (log, _) = mpsc::channel(1);
+    let conn = Connection::handshake(stdout, stdin, log).await?;
+    Ok(Self {
+      conn,
+      _child: child,
+    })
+  }
+}
+
+#[expect(
+  clippy::significant_drop_tightening,
+  reason = "sink lock held across the daemon round trip"
+)]
+async fn add_temp_roots(
+  inner: &Inner,
+  paths: &[String],
+) -> misstep::Result<()> {
+  let mut state = inner.state.lock().await;
+  let mut roots = match state.roots.take() {
+    Some(roots) => roots,
+    None => TempRoots::open(inner.rootless).await?,
+  };
+  roots.conn.add_temp_roots(paths).await?;
+  state.roots = Some(roots);
+  Ok(())
 }
 
 impl DrvSinkImpl {
@@ -42,6 +91,7 @@ impl DrvSinkImpl {
         state: Mutex::new(State {
           child:  None,
           stdin:  None,
+          roots:  None,
           closed: false,
           total:  0,
         }),
@@ -124,10 +174,10 @@ impl drv_sink::Server for DrvSinkImpl {
   ) -> Promise<(), capnp::Error> {
     let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
-      let (child, stdin) = {
+      let (child, stdin, _roots) = {
         let mut state = inner.state.lock().await;
         state.closed = true;
-        (state.child.take(), state.stdin.take())
+        (state.child.take(), state.stdin.take(), state.roots.take())
       };
       // No chunk ever arrived
       let Some(mut child) = child else {
@@ -158,13 +208,20 @@ impl drv_sink::Server for DrvSinkImpl {
     Promise::from_future(async move {
       let paths =
         circus_transfer::read_store_paths(params.get()?.get_paths()?)?;
+      // Rooted before the check so GC cannot take a path reported as present.
+      let rooted = add_temp_roots(&inner, &paths).await;
+      let invalid = match rooted {
+        Ok(()) => {
+          circus_transfer::invalid_paths(
+            &paths,
+            crate::sandbox::nix_store(inner.rootless),
+          )
+          .await
+        },
+        Err(e) => Err(e),
+      };
       // Over-sending is harmless since import skips valid paths.
-      let missing = match circus_transfer::invalid_paths(
-        &paths,
-        crate::sandbox::nix_store(inner.rootless),
-      )
-      .await
-      {
+      let missing = match invalid {
         Ok(missing) => missing,
         Err(e) => {
           tracing::warn!(
