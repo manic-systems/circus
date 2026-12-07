@@ -66,6 +66,7 @@ async fn home_page(cx: &Cx) -> Result<impl View> {
       &state.pool,
       None,
       None,
+      None,
       5,
       0,
       include_hidden,

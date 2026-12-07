@@ -135,6 +135,7 @@ impl OperatorProject {
             &state.pool,
             Some(js.id),
             None,
+            None,
             1,
             0,
             include_hidden,
