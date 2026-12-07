@@ -46,6 +46,7 @@
       change: change.changeNumber,
       patchset: change.patchsetNumber,
       checkName: run.name,
+      checkDescription: run.description,
       labelName: run.label,
       status: STATUSES[run.status] ?? 'RUNNABLE',
       statusLink: run.url,
@@ -56,11 +57,20 @@
             {
               category: CATEGORIES[run.conclusion ?? ''] ?? 'ERROR',
               summary: (run.conclusion ?? 'completed').replaceAll('_', ' '),
-              links: run.url ? [{url: run.url, primary: true, icon: 'external'}] : [],
+              message: run.log ? '```\n' + run.log.replaceAll('```', "'''") + '\n```' : undefined,
+              tags: (run.tags ?? []).map(name => ({name})),
+              links: linksOf(run),
             },
           ]
         : [],
     };
+  }
+
+  function linksOf(run) {
+    const links = [];
+    if (run.url) links.push({url: run.url, primary: true, icon: 'external'});
+    if (run.log_url) links.push({url: run.log_url, tooltip: 'Log', primary: true, icon: 'code'});
+    return links;
   }
 
   const STYLE = `

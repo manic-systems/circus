@@ -8,13 +8,19 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /** Reads circus's REST API at {@code plugin.circus-checks.url}. */
 @Singleton
@@ -34,6 +40,8 @@ public class CircusApi {
   }
 
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
+  private static final int MAX_LINE_CHARS = 500;
+  private static final Pattern ANSI_ESCAPE = Pattern.compile("\u001b\\[[0-9;?]*[ -/]*[@-~]");
 
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
   private final Optional<String> url;
@@ -54,16 +62,49 @@ public class CircusApi {
 
   /** Returns the JSON that circus answers to a GET of a path under {@code /api/v1}. */
   public JsonElement get(String path) throws IOException, InterruptedException {
-    HttpRequest.Builder request =
-        HttpRequest.newBuilder(URI.create(url.orElseThrow() + "/api/v1" + path))
-            .timeout(TIMEOUT)
-            .header("Accept", "application/json");
-    token.ifPresent(t -> request.header("Authorization", "Bearer " + t));
     HttpResponse<String> response =
-        http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        http.send(request(path, "application/json"), HttpResponse.BodyHandlers.ofString());
     if (response.statusCode() != 200) {
       throw new CircusApiException(path, response.statusCode());
     }
     return JsonParser.parseString(response.body());
+  }
+
+  /**
+   * Returns the last lines of the text that circus answers to a GET of a path under {@code
+   * /api/v1}, or none if circus has none.
+   */
+  public Optional<String> tail(String path, int lines) throws IOException, InterruptedException {
+    HttpResponse<InputStream> response =
+        http.send(request(path, "text/plain"), HttpResponse.BodyHandlers.ofInputStream());
+    try (InputStream body = response.body()) {
+      if (response.statusCode() == 404) {
+        return Optional.empty();
+      }
+      if (response.statusCode() != 200) {
+        throw new CircusApiException(path, response.statusCode());
+      }
+      // circus sends the whole log, so only the last lines are kept while it is read.
+      BufferedReader reader =
+          new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8));
+      ArrayDeque<String> tail = new ArrayDeque<>(lines);
+      for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+        if (tail.size() == lines) {
+          tail.removeFirst();
+        }
+        String plain = ANSI_ESCAPE.matcher(line).replaceAll("");
+        tail.addLast(plain.length() > MAX_LINE_CHARS ? plain.substring(0, MAX_LINE_CHARS) : plain);
+      }
+      return Optional.of(String.join("\n", tail));
+    }
+  }
+
+  private HttpRequest request(String path, String accept) {
+    HttpRequest.Builder request =
+        HttpRequest.newBuilder(URI.create(url.orElseThrow() + "/api/v1" + path))
+            .timeout(TIMEOUT)
+            .header("Accept", accept);
+    token.ifPresent(t -> request.header("Authorization", "Bearer " + t));
+    return request.build();
   }
 }
