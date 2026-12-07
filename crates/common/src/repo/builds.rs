@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+  collections::{HashMap, HashSet},
+  time::Duration,
+};
 
 use circus_codegen::queries::builds as q;
 use jiff::Timestamp;
@@ -1084,14 +1087,22 @@ pub async fn list_pinned_ids(pool: &PgPool) -> Result<HashSet<Uuid>> {
   Ok(rows.into_iter().collect())
 }
 
-/// Derivations of builds that are still pending or running.
+/// Derivations of builds that are still pending or running, or that finished
+/// unsuccessfully within `max_age` and may be restarted.
 ///
 /// # Errors
 ///
 /// Returns error if database query fails.
-pub async fn list_active_drv_paths(pool: &PgPool) -> Result<HashSet<String>> {
+pub async fn list_rooted_drv_paths(
+  pool: &PgPool,
+  max_age: Duration,
+) -> Result<HashSet<String>> {
+  let max_age_secs = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
   let client = pool.get().await?;
-  let rows = q::list_active_drv_paths().bind(&client).all().await?;
+  let rows = q::list_rooted_drv_paths()
+    .bind(&client, &max_age_secs)
+    .all()
+    .await?;
   Ok(rows.into_iter().collect())
 }
 

@@ -3694,14 +3694,14 @@ impl ListPinnedIdsStmt {
         }
     }
 }
-pub struct ListActiveDrvPathsStmt(&'static str, Option<tokio_postgres::Statement>);
-pub fn list_active_drv_paths() -> ListActiveDrvPathsStmt {
-    ListActiveDrvPathsStmt(
-        "SELECT DISTINCT drv_path FROM builds WHERE status IN ('pending', 'running')",
+pub struct ListRootedDrvPathsStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn list_rooted_drv_paths() -> ListRootedDrvPathsStmt {
+    ListRootedDrvPathsStmt(
+        "SELECT DISTINCT drv_path FROM builds WHERE status IN ('pending', 'running') OR (status != 'succeeded' AND completed_at > NOW() - make_interval(secs => $1::bigint))",
         None,
     )
 }
-impl ListActiveDrvPathsStmt {
+impl ListRootedDrvPathsStmt {
     pub async fn prepare<'a, C: GenericClient>(
         mut self,
         client: &'a C,
@@ -3712,10 +3712,11 @@ impl ListActiveDrvPathsStmt {
     pub fn bind<'c, 'a, 's, C: GenericClient>(
         &'s self,
         client: &'c C,
-    ) -> StringQuery<'c, 'a, 's, C, String, 0> {
+        max_age_secs: &'a i64,
+    ) -> StringQuery<'c, 'a, 's, C, String, 1> {
         StringQuery {
             client,
-            params: [],
+            params: [max_age_secs],
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
