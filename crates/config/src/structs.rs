@@ -753,6 +753,9 @@ pub struct DeclarativeNotification {
   pub notification_type: NotificationType,
   /// Type-specific configuration (JSON object)
   pub config:            serde_json::Value,
+  /// Config fields read from files at startup, keyed by field name
+  #[serde(default)]
+  pub secret_files:      BTreeMap<String, PathBuf>,
   #[serde(default = "default_true")]
   pub enabled:           bool,
 }
