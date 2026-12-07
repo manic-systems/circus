@@ -382,8 +382,10 @@ pub async fn list_filtered(
   limit: i64,
   offset: i64,
 ) -> Result<Vec<Evaluation>> {
-  list_filtered_with_visibility(pool, jobset_id, status, limit, offset, false)
-    .await
+  list_filtered_with_visibility(
+    pool, jobset_id, status, None, limit, offset, false,
+  )
+  .await
 }
 
 /// List evaluations with optional filters, optionally including hidden rows.
@@ -395,6 +397,7 @@ pub async fn list_filtered_with_visibility(
   pool: &PgPool,
   jobset_id: Option<Uuid>,
   status: Option<&str>,
+  commit_hash: Option<&str>,
   limit: i64,
   offset: i64,
   include_hidden: bool,
@@ -405,6 +408,7 @@ pub async fn list_filtered_with_visibility(
       &client,
       &jobset_id,
       &status,
+      &commit_hash,
       &include_hidden,
       &limit,
       &offset,
@@ -424,7 +428,7 @@ pub async fn count_filtered(
   jobset_id: Option<Uuid>,
   status: Option<&str>,
 ) -> Result<i64> {
-  count_filtered_with_visibility(pool, jobset_id, status, false).await
+  count_filtered_with_visibility(pool, jobset_id, status, None, false).await
 }
 
 /// Count evaluations matching filter criteria, optionally including hidden
@@ -437,12 +441,13 @@ pub async fn count_filtered_with_visibility(
   pool: &PgPool,
   jobset_id: Option<Uuid>,
   status: Option<&str>,
+  commit_hash: Option<&str>,
   include_hidden: bool,
 ) -> Result<i64> {
   let client = pool.get().await?;
   Ok(
     q::count_filtered_with_visibility()
-      .bind(&client, &jobset_id, &status, &include_hidden)
+      .bind(&client, &jobset_id, &status, &commit_hash, &include_hidden)
       .one()
       .await?,
   )
