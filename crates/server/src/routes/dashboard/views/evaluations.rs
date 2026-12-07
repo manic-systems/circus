@@ -696,7 +696,8 @@ async fn evaluation_details(
   let can_restart = matches!(
     eval.status_class.as_str(),
     "failed" | "cancelled" | "timed-out"
-  );
+  ) || (data.status == EvaluationStatus::Completed
+    && data.failed > 0);
   let return_to = format!("/evaluation/{}", eval.id);
 
   Ok(view! {

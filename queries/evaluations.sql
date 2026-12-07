@@ -200,10 +200,21 @@ SET status = 'pending', evaluation_time = NOW(),
     source_scope = NULL, source_base_commit = NULL
 FROM jobsets j
 WHERE e.id = :id AND e.jobset_id = j.id
-  AND e.status IN ('cancelled', 'failed', 'timed_out')
+  AND (e.status IN ('cancelled', 'failed', 'timed_out')
+    OR (e.status = 'completed' AND EXISTS (
+      SELECT 1 FROM builds b
+      WHERE b.evaluation_id = e.id
+        AND b.status NOT IN ('pending', 'running', 'succeeded'))))
   AND (j.state = 'one_shot'
     OR (j.enabled AND j.state IN ('enabled', 'one_at_a_time')))
 RETURNING e.*;
+
+--! restart_forget_failed_paths
+DELETE FROM failed_paths_cache
+WHERE drv_path IN (
+  SELECT drv_path FROM builds
+  WHERE evaluation_id = :id AND status NOT IN ('running', 'succeeded')
+);
 
 --! restart_delete_builds
 DELETE FROM builds

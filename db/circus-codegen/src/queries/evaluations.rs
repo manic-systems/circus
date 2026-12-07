@@ -2364,7 +2364,7 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql>
 pub struct RestartRequeueStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn restart_requeue() -> RestartRequeueStmt {
     RestartRequeueStmt(
-        "UPDATE evaluations e SET status = 'pending', evaluation_time = NOW(), error_message = NULL, inputs_hash = NULL, started_at = NULL, orphaned_count = 0, superseded_by = NULL, trigger_kind = CASE WHEN e.trigger_kind = 'source_change' THEN 'manual' ELSE e.trigger_kind END, source_scope = NULL, source_base_commit = NULL FROM jobsets j WHERE e.id = $1 AND e.jobset_id = j.id AND e.status IN ('cancelled', 'failed', 'timed_out') AND (j.state = 'one_shot' OR (j.enabled AND j.state IN ('enabled', 'one_at_a_time'))) RETURNING e.*",
+        "UPDATE evaluations e SET status = 'pending', evaluation_time = NOW(), error_message = NULL, inputs_hash = NULL, started_at = NULL, orphaned_count = 0, superseded_by = NULL, trigger_kind = CASE WHEN e.trigger_kind = 'source_change' THEN 'manual' ELSE e.trigger_kind END, source_scope = NULL, source_base_commit = NULL FROM jobsets j WHERE e.id = $1 AND e.jobset_id = j.id AND (e.status IN ('cancelled', 'failed', 'timed_out') OR (e.status = 'completed' AND EXISTS ( SELECT 1 FROM builds b WHERE b.evaluation_id = e.id AND b.status NOT IN ('pending', 'running', 'succeeded')))) AND (j.state = 'one_shot' OR (j.enabled AND j.state IN ('enabled', 'one_at_a_time'))) RETURNING e.*",
         None,
     )
 }
@@ -2415,6 +2415,29 @@ impl RestartRequeueStmt {
                 },
             mapper: |it| EvaluationRow::from(it),
         }
+    }
+}
+pub struct RestartForgetFailedPathsStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn restart_forget_failed_paths() -> RestartForgetFailedPathsStmt {
+    RestartForgetFailedPathsStmt(
+        "DELETE FROM failed_paths_cache WHERE drv_path IN ( SELECT drv_path FROM builds WHERE evaluation_id = $1 AND status NOT IN ('running', 'succeeded') )",
+        None,
+    )
+}
+impl RestartForgetFailedPathsStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        id: &'a uuid::Uuid,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(self.0, &[id]).await
     }
 }
 pub struct RestartDeleteBuildsStmt(&'static str, Option<tokio_postgres::Statement>);

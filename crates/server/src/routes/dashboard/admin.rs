@@ -1164,8 +1164,8 @@ pub(super) async fn evaluation_restart(
     .ok_or_else(|| {
       (
         StatusCode::CONFLICT,
-        "Only failed, cancelled, or timed-out evaluations with active jobsets \
-         can be restarted",
+        "Only failed, cancelled, or timed-out evaluations, or completed ones \
+         with failed builds, can be restarted when their jobset is active",
       )
         .into_response()
     })?;
