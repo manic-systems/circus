@@ -2,9 +2,13 @@ package systems.manic.circus.gerrit;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
+import com.google.gerrit.common.Nullable;
+import com.google.gerrit.extensions.annotations.PluginName;
 import com.google.gerrit.extensions.restapi.Response;
 import com.google.gerrit.extensions.restapi.RestReadView;
+import com.google.gerrit.extensions.restapi.Url;
 import com.google.gerrit.server.change.RevisionResource;
+import com.google.gerrit.server.config.CanonicalWebUrl;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.inject.Inject;
@@ -44,10 +48,31 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     public String description;
 
     public List<String> tags;
+
+    /** The Gerrit URL of the full log of a build, which differs between changes. */
     public String logUrl;
 
     /** The end of the log of a build that failed. */
     public String log;
+
+    /** The circus id of a build. */
+    transient String build;
+
+    CiRunInfo() {}
+
+    private CiRunInfo(CiRunInfo run) {
+      name = run.name;
+      status = run.status;
+      conclusion = run.conclusion;
+      url = run.url;
+      startedAt = run.startedAt;
+      completedAt = run.completedAt;
+      label = run.label;
+      description = run.description;
+      tags = run.tags;
+      log = run.log;
+      build = run.build;
+    }
   }
 
   // The Checks tab and the CI page poll, so circus is asked at most this often per commit.
@@ -65,6 +90,8 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
 
   private final CiConfig.Loader ciConfigs;
   private final CircusApi circus;
+  private final String webUrl;
+  private final String pluginName;
   private final Cache<String, List<CiRunInfo>> runsBySha =
       CacheBuilder.newBuilder().expireAfterWrite(CACHE_EXPIRY).maximumSize(1000).build();
   private final Cache<String, Map<String, String>> jobsetsByProject =
@@ -73,9 +100,15 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       CacheBuilder.newBuilder().expireAfterWrite(LOG_EXPIRY).maximumSize(500).build();
 
   @Inject
-  GetCiRuns(CiConfig.Loader ciConfigs, CircusApi circus) {
+  GetCiRuns(
+      CiConfig.Loader ciConfigs,
+      CircusApi circus,
+      @CanonicalWebUrl @Nullable String webUrl,
+      @PluginName String pluginName) {
     this.ciConfigs = ciConfigs;
     this.circus = circus;
+    this.webUrl = webUrl;
+    this.pluginName = pluginName;
   }
 
   @Override
@@ -84,7 +117,27 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     if (ci.isEmpty()) {
       return Response.ok(List.of());
     }
-    return Response.ok(runsOf(ci.get(), revision.getPatchSet().commitId().name()));
+    List<CiRunInfo> runs = runsOf(ci.get(), revision.getPatchSet().commitId().name());
+    if (webUrl == null) {
+      return Response.ok(runs);
+    }
+    String logs =
+        String.format(
+            "%schanges/%s~%d/revisions/%d/%s~log?build=",
+            webUrl,
+            Url.encode(revision.getProject().get()),
+            revision.getChange().getChangeId(),
+            revision.getPatchSet().number(),
+            pluginName);
+    List<CiRunInfo> linked = new ArrayList<>();
+    for (CiRunInfo run : runs) {
+      CiRunInfo copy = new CiRunInfo(run);
+      if (run.build != null) {
+        copy.logUrl = logs + run.build;
+      }
+      linked.add(copy);
+    }
+    return Response.ok(linked);
   }
 
   /** Returns the latest evaluation of each jobset of a commit, each followed by its builds. */
@@ -228,7 +281,7 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       run.tags.add(system);
     }
     run.url = circus.url().orElseThrow() + "/build/" + id;
-    run.logUrl = run.url + "/log";
+    run.build = id;
     run.startedAt = stringOf(build, "started_at");
     String status = build.get("status").getAsString();
     switch (status) {

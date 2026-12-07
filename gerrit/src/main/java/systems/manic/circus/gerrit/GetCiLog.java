@@ -1,0 +1,81 @@
+package systems.manic.circus.gerrit;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+import com.google.gerrit.extensions.restapi.BadRequestException;
+import com.google.gerrit.extensions.restapi.BinaryResult;
+import com.google.gerrit.extensions.restapi.ResourceNotFoundException;
+import com.google.gerrit.extensions.restapi.Response;
+import com.google.gerrit.extensions.restapi.RestReadView;
+import com.google.gerrit.server.change.RevisionResource;
+import com.google.inject.Inject;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.UUID;
+import org.kohsuke.args4j.Option;
+
+/**
+ * Streams the full log of a build of a patch set from circus, which only its own sessions can read
+ * there.
+ */
+public class GetCiLog implements RestReadView<RevisionResource> {
+  private final CiConfig.Loader ciConfigs;
+  private final GetCiRuns ciRuns;
+  private final CircusApi circus;
+  private String build;
+
+  @Option(name = "--build", metaVar = "UUID", usage = "circus build of the patch set")
+  public void setBuild(String build) {
+    this.build = build;
+  }
+
+  @Inject
+  GetCiLog(CiConfig.Loader ciConfigs, GetCiRuns ciRuns, CircusApi circus) {
+    this.ciConfigs = ciConfigs;
+    this.ciRuns = ciRuns;
+    this.circus = circus;
+  }
+
+  @Override
+  public Response<BinaryResult> apply(RevisionResource revision) throws Exception {
+    if (build == null) {
+      throw new BadRequestException("build is required");
+    }
+    String id;
+    try {
+      id = UUID.fromString(build).toString();
+    } catch (IllegalArgumentException e) {
+      throw new BadRequestException("build is not a uuid");
+    }
+    CiConfig ci =
+        ciConfigs
+            .of(revision.getProject())
+            .orElseThrow(() -> new ResourceNotFoundException("circus does not run this project"));
+    // Only the builds of this patch set are served, so the plugin's token reads nothing else.
+    boolean ofPatchSet =
+        ciRuns.runsOf(ci, revision.getPatchSet().commitId().name()).stream()
+            .anyMatch(run -> id.equals(run.build));
+    if (!ofPatchSet) {
+      throw new ResourceNotFoundException("no build " + id + " of this patch set");
+    }
+    InputStream log =
+        circus
+            .stream("/builds/" + id + "/log")
+            .orElseThrow(() -> new ResourceNotFoundException("circus has no log of " + id));
+    return Response.ok(
+        new BinaryResult() {
+              @Override
+              public void writeTo(OutputStream os) throws IOException {
+                log.transferTo(os);
+              }
+
+              @Override
+              public void close() throws IOException {
+                log.close();
+              }
+            }
+            .setContentType("text/plain")
+            .setCharacterEncoding(UTF_8));
+  }
+}
