@@ -562,8 +562,7 @@ pub async fn run_on_agent(
         match invalid_store_paths(&outputs).await {
           Ok(missing) if missing.is_empty() => {},
           Ok(missing) => {
-            return Some(result(
-              false,
+            return Some(transient(
               1,
               format!(
                 "build succeeded on {} but its outputs never reached the \
@@ -571,15 +570,12 @@ pub async fn run_on_agent(
                 snap.name,
                 missing.join(" ")
               ),
-              Vec::new(),
             ));
           },
           Err(e) => {
-            return Some(result(
-              false,
+            return Some(transient(
               1,
               format!("could not verify the outputs on the runner: {e}"),
-              Vec::new(),
             ));
           },
         }
