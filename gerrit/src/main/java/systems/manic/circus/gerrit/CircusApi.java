@@ -106,11 +106,14 @@ public class CircusApi {
           new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8));
       ArrayDeque<String> tail = new ArrayDeque<>(lines);
       for (String line = reader.readLine(); line != null; line = reader.readLine()) {
-        if (tail.size() == lines) {
-          tail.removeFirst();
+        for (String text : NixLog.render(line)) {
+          if (tail.size() == lines) {
+            tail.removeFirst();
+          }
+          String plain = ANSI_ESCAPE.matcher(text).replaceAll("");
+          tail.addLast(
+              plain.length() > MAX_LINE_CHARS ? plain.substring(0, MAX_LINE_CHARS) : plain);
         }
-        String plain = ANSI_ESCAPE.matcher(line).replaceAll("");
-        tail.addLast(plain.length() > MAX_LINE_CHARS ? plain.substring(0, MAX_LINE_CHARS) : plain);
       }
       return Optional.of(String.join("\n", tail));
     }
