@@ -47,6 +47,7 @@
       patchset: change.patchsetNumber,
       checkName: run.name,
       checkDescription: run.description,
+      checkLink: run.url,
       labelName: run.label,
       status: STATUSES[run.status] ?? 'RUNNABLE',
       statusLink: run.url,
@@ -68,8 +69,10 @@
 
   function linksOf(run) {
     const links = [];
-    if (run.url) links.push({url: run.url, primary: true, icon: 'external'});
     if (run.log_url) links.push({url: run.log_url, tooltip: 'Log', primary: true, icon: 'code'});
+    if (run.url) {
+      links.push({url: run.url, tooltip: 'circus', primary: !run.log_url, icon: 'external'});
+    }
     return links;
   }
 
