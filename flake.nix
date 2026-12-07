@@ -196,6 +196,7 @@
       packageSet.packages
       // {
         demo-vm = pkgs.callPackage ./nix/demo-vm.nix {inherit self;};
+        gerrit-circus-checks = pkgs.callPackage ./gerrit/package.nix {jdk = pkgs.jdk25_headless;};
 
         ci-cargo-artifacts = pkgs.linkFarm "ci-cargo-artifacts" ([
             {

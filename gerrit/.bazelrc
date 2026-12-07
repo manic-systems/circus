@@ -1,0 +1,9 @@
+common --lockfile_mode=error
+common --java_language_version=21
+common --java_runtime_version=remotejdk_25
+common --tool_java_language_version=25
+common --tool_java_runtime_version=remotejdk_25
+build --workspace_status_command=./tools/workspace_status.sh
+# NixOS has no /bin/awk or /usr/bin/gcc, so actions take them from the dev shell.
+build --action_env=PATH
+build --host_action_env=PATH
