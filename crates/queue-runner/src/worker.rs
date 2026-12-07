@@ -1055,6 +1055,36 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
     &normalized_drv_path
   };
 
+  // Agents fetch the derivation from this store, so without it every agent
+  // fails the build and the retry hides why.
+  if matches!(fs::try_exists(drv_path).await, Ok(false)) {
+    let msg = format!(
+      "{drv_path} is no longer in the store. Restart the evaluation to \
+       instantiate it again."
+    );
+    tracing::warn!(build_id = %build.id, "{msg}");
+    let Some(aborted) = repo::builds::complete(
+      pool,
+      build.id,
+      BuildStatus::Aborted,
+      None,
+      None,
+      Some(&msg),
+    )
+    .await?
+    else {
+      return Ok(());
+    };
+    dispatch_build_finished_notification(
+      pool,
+      &aborted,
+      notifications_config,
+      notification_secret_key.as_deref(),
+    )
+    .await;
+    return Ok(());
+  }
+
   let project_context = get_project_for_build(pool, &claimed_build).await;
   let interval_rebuild = is_interval_rebuild(pool, build).await;
   let build_extra_nix_args = nix_args_for_build(

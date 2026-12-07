@@ -379,7 +379,7 @@ in {
         machine.succeed(f"nix-store --dump {output_path} > /tmp/local-store.nar")
         machine.succeed("cmp /tmp/circus-cache.nar /tmp/local-store.nar")
 
-    with subtest("Build with invalid drv_path fails and retries"):
+    with subtest("Build whose drv is missing from the store is aborted"):
         # Insert a build with an invalid drv_path via SQL
         machine.succeed(
             "setpriv --reuid=postgres --regid=postgres --init-groups psql -d circus -c \""
@@ -387,18 +387,21 @@ in {
             f"VALUES (gen_random_uuid(), '{e2e_eval_id}', 'bad-build', '/nix/store/invalid-does-not-exist.drv', 'pending', 0, 0, 3, false, false);\""
         )
 
-        # Wait for queue-runner to attempt the build and fail it
+        # Wait for queue-runner to pick up the build and abort it
         machine.wait_until_succeeds(
             "curl -sf 'http://127.0.0.1:3000/api/v1/builds?job_name=bad-build' "
-            "| jq -e '.items[] | select(.status==\"failed\")'",
+            "| jq -e '.items[] | select(.status==\"aborted\")'",
             timeout=60
         )
 
-        # Verify status is failed
-        result = machine.succeed(
-            "curl -sf 'http://127.0.0.1:3000/api/v1/builds?job_name=bad-build' | jq -r '.items[0].status'"
-        ).strip()
-        assert result == "failed", f"Expected failed for bad build, got '{result}'"
+        # Verify status is aborted
+        build = json.loads(machine.succeed(
+            "curl -sf 'http://127.0.0.1:3000/api/v1/builds?job_name=bad-build' | jq '.items[0]'"
+        ))
+        assert build["status"] == "aborted", f"Expected aborted for bad build, got '{build['status']}'"
+        assert build["retry_count"] == 0, f"Expected no retries, got {build['retry_count']}"
+        assert "no longer in the store" in (build["error_message"] or ""), \
+            f"Unexpected error message: {build['error_message']!r}"
 
     with subtest("LISTEN/NOTIFY: queue-runner reacts to new builds"):
         # Insert a build directly via SQL and verify the queue-runner picks it up

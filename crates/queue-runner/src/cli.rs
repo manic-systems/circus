@@ -390,8 +390,9 @@ async fn gc_loops(
   pool: circus_common::PgPool,
 ) {
   let drv_roots = drv_roots_dir(&roots);
+  let max_age = Duration::from_secs(roots.max_age_days * 86400);
   tokio::join!(
-    drv_roots_loop(pool.clone(), drv_roots.clone(), store_dir.clone()),
+    drv_roots_loop(pool.clone(), drv_roots.clone(), store_dir.clone(), max_age),
     gc_loop(roots, drv_roots, store_dir, database_url, pool.clone()),
     crate::cache_gc::run(cache, upload, pool),
   );
@@ -405,19 +406,20 @@ fn drv_roots_dir(gc: &GcConfig) -> PathBuf {
   gc.gc_roots_dir.with_file_name("circus-pending-drvs")
 }
 
-/// Root the derivations of pending and running builds so a GC between
-/// evaluation and dispatch cannot delete them, whether or not circus GC is
-/// enabled.
+/// Root the derivations of pending and running builds, and of builds that
+/// can still be restarted, so a GC before dispatch or restart cannot delete
+/// them, whether or not circus GC is enabled.
 async fn drv_roots_loop(
   pool: circus_common::PgPool,
   roots_dir: PathBuf,
   store_dir: PathBuf,
+  max_age: Duration,
 ) {
   #![expect(clippy::infinite_loop, reason = "runs for the runner's lifetime")]
   let mut ticker = tokio::time::interval(DRV_ROOTS_INTERVAL);
   loop {
     ticker.tick().await;
-    reconcile_drv_roots(&pool, &roots_dir, &store_dir).await;
+    reconcile_drv_roots(&pool, &roots_dir, &store_dir, max_age).await;
   }
 }
 
@@ -427,10 +429,11 @@ async fn reconcile_drv_roots(
   pool: &circus_common::PgPool,
   roots_dir: &Path,
   store_dir: &Path,
+  max_age: Duration,
 ) {
   static RECONCILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
   let _guard = RECONCILE.lock().await;
-  let active = match repo::builds::list_active_drv_paths(pool).await {
+  let active = match repo::builds::list_rooted_drv_paths(pool, max_age).await {
     Ok(active) => active,
     Err(e) => {
       tracing::warn!("Failed to list pending derivations for GC roots: {e}");
@@ -602,7 +605,7 @@ async fn gc_loop(
     // A scheduled cycle only pays for nix-collect-garbage when roots aged
     // out; a manual request always runs it.
     if removed_roots > 0 || forced {
-      reconcile_drv_roots(&pool, &drv_roots, &store_dir).await;
+      reconcile_drv_roots(&pool, &drv_roots, &store_dir, max_age).await;
       match tokio::process::Command::new("nix-collect-garbage")
         .output()
         .await
