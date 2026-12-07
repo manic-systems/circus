@@ -1,5 +1,6 @@
 use std::{
   collections::{BTreeMap, BTreeSet},
+  ffi::OsStr,
   io::ErrorKind,
   path::{Path, PathBuf},
   process::Stdio,
@@ -30,13 +31,64 @@ const MAX_STDERR_BYTES: u64 = 16 * 1024;
 const ARGV_PATHS: usize = 256;
 const STAGING_PREFIX: &str = "output-import-";
 
+pub struct OutputGraph {
+  pub outputs: Vec<String>,
+  /// Outputs of every derivation in the build graph.
+  pub allowed: BTreeSet<String>,
+  /// Non-derivation inputs of the build graph, which outputs may reference.
+  pub sources: BTreeSet<String>,
+}
+
+impl OutputGraph {
+  pub(crate) async fn query(
+    nix_store: impl AsRef<OsStr>,
+    drv_path: &str,
+    cancel: &CancellationToken,
+  ) -> misstep::Result<Self> {
+    let nix_store = nix_store.as_ref();
+    let outputs = query_paths(
+      Command::new(nix_store).args(["--query", "--outputs", drv_path]),
+      cancel,
+    )
+    .await?;
+    ensure!(
+      !outputs.is_empty(),
+      "derivation has no resolved output paths"
+    );
+
+    let (derivations, sources): (Vec<String>, Vec<String>) = query_paths(
+      Command::new(nix_store).args(["--query", "--requisites", drv_path]),
+      cancel,
+    )
+    .await?
+    .into_iter()
+    .filter(|path| path != drv_path)
+    .partition(|path| is_derivation(path));
+    let mut allowed: BTreeSet<String> = outputs.iter().cloned().collect();
+    for paths in derivations.chunks(ARGV_PATHS) {
+      allowed.extend(
+        query_paths(
+          Command::new(nix_store)
+            .args(["--query", "--outputs"])
+            .args(paths),
+          cancel,
+        )
+        .await?,
+      );
+    }
+    Ok(Self {
+      outputs,
+      allowed,
+      sources: sources.into_iter().collect(),
+    })
+  }
+}
+
 pub struct ImportStore {
   directory: PathBuf,
   sandbox:   Arc<ImportSandbox>,
   drv_path:  String,
-  outputs:   Vec<String>,
-  /// Outputs of every derivation in the build graph.
-  allowed:   BTreeSet<String>,
+  graph:     OutputGraph,
   cancel:    CancellationToken,
 }
 
@@ -47,37 +99,8 @@ impl ImportStore {
     drv_path: &str,
     cancel: CancellationToken,
   ) -> misstep::Result<Self> {
-    let nix_store = sandbox.nix_store();
-    let outputs = query_paths(
-      Command::new(&nix_store).args(["--query", "--outputs", drv_path]),
-      &cancel,
-    )
-    .await?;
-    ensure!(
-      !outputs.is_empty(),
-      "derivation has no resolved output paths"
-    );
-
-    let derivations: Vec<String> = query_paths(
-      Command::new(&nix_store).args(["--query", "--requisites", drv_path]),
-      &cancel,
-    )
-    .await?
-    .into_iter()
-    .filter(|path| path != drv_path && is_derivation(path))
-    .collect();
-    let mut allowed: BTreeSet<String> = outputs.iter().cloned().collect();
-    for paths in derivations.chunks(ARGV_PATHS) {
-      allowed.extend(
-        query_paths(
-          Command::new(&nix_store)
-            .args(["--query", "--outputs"])
-            .args(paths),
-          &cancel,
-        )
-        .await?,
-      );
-    }
+    let graph =
+      OutputGraph::query(sandbox.nix_store(), drv_path, &cancel).await?;
 
     fs::create_dir_all(import_dir).await?;
     let absolute_dir = fs::canonicalize(import_dir).await?;
@@ -91,8 +114,7 @@ impl ImportStore {
       directory: directory.keep(),
       sandbox,
       drv_path: drv_path.to_owned(),
-      outputs,
-      allowed,
+      graph,
       cancel,
     })
   }
@@ -117,7 +139,7 @@ impl ImportStore {
     dump.arg("--dump-db");
     let registrations = run_command(&mut dump, &self.cancel).await?;
     let graph = reference_graph(&String::from_utf8(registrations)?)?;
-    shipped_paths(&self.outputs, &graph, &present, &self.allowed)
+    shipped_paths(&self.graph.outputs, &graph, &present, &self.graph.allowed)
   }
 
   /// Pre-registers paths the runner already has so references in a partial
@@ -177,7 +199,7 @@ impl ImportStore {
   /// Verifies the runner already has every output (valid when the agent
   /// streamed nothing).
   pub(crate) async fn ensure_outputs_present(&self) -> misstep::Result<()> {
-    let missing = invalid_store_paths(&self.outputs)
+    let missing = invalid_store_paths(&self.graph.outputs)
       .await
       .map_err(Report::msg)?;
     ensure!(
