@@ -82,31 +82,46 @@ pub struct UpsertNarInfo<'a> {
 ///
 /// Returns the underlying database error.
 pub async fn upsert(pool: &PgPool, info: UpsertNarInfo<'_>) -> Result<()> {
+  upsert_all(pool, [info]).await
+}
+
+/// Insert or replace several narinfos in one transaction, so none is
+/// published unless all are.
+///
+/// # Errors
+///
+/// Returns the underlying database error.
+pub async fn upsert_all<'a>(
+  pool: &PgPool,
+  infos: impl IntoIterator<Item = UpsertNarInfo<'a>>,
+) -> Result<()> {
   // One transaction so a row never lands without its project association.
   let mut client = pool.get().await?;
   let tx = client.transaction().await?;
-  q::upsert()
-    .bind(
-      &tx,
-      &info.store_path,
-      &info.nar_hash,
-      &info.nar_size,
-      &info.file_hash,
-      &info.file_size,
-      &info.compression,
-      &info.url,
-      &info.deriver,
-      &info.references,
-      &info.sig,
-      &info.ca,
-      &info.build_id,
-      &info.project_id,
-    )
-    .await?;
-  if let Some(project_id) = info.project_id {
-    q::upsert_project_owner()
-      .bind(&tx, &info.store_path, &project_id, &info.build_id)
+  for info in infos {
+    q::upsert()
+      .bind(
+        &tx,
+        &info.store_path,
+        &info.nar_hash,
+        &info.nar_size,
+        &info.file_hash,
+        &info.file_size,
+        &info.compression,
+        &info.url,
+        &info.deriver,
+        &info.references,
+        &info.sig,
+        &info.ca,
+        &info.build_id,
+        &info.project_id,
+      )
       .await?;
+    if let Some(project_id) = info.project_id {
+      q::upsert_project_owner()
+        .bind(&tx, &info.store_path, &project_id, &info.build_id)
+        .await?;
+    }
   }
   tx.commit().await?;
   Ok(())

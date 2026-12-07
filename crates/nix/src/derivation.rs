@@ -2,6 +2,7 @@
 //! `nix derivation show` output.
 
 use std::{
+  borrow::Cow,
   collections::{BTreeSet, HashMap},
   path::{Path, PathBuf},
 };
@@ -22,25 +23,30 @@ fn features_of_structured(sa: &serde_json::Value, out: &mut BTreeSet<String>) {
   }
 }
 
+/// Structured attributes of a derivation value, under `structuredAttrs` or as
+/// the JSON string older formats keep in `env.__json`.
+fn structured_attrs(
+  drv: &serde_json::Value,
+) -> Option<Cow<'_, serde_json::Value>> {
+  if let Some(sa) = drv.get("structuredAttrs") {
+    return Some(Cow::Borrowed(sa));
+  }
+  let json_str = drv.get("env")?.get("__json")?.as_str()?;
+  serde_json::from_str(json_str).ok().map(Cow::Owned)
+}
+
 /// Plain drvs flatten the list to a space-separated string in `env`, whereas
 /// structuredAttrs drvs carry a real list under `structuredAttrs`.
 fn features_of_drv(drv: &serde_json::Value, out: &mut BTreeSet<String>) {
-  let Some(drv) = drv.as_object() else {
-    return;
-  };
-
-  if let Some(sa) = drv.get("structuredAttrs") {
-    features_of_structured(sa, out);
+  if let Some(sa) = structured_attrs(drv) {
+    features_of_structured(&sa, out);
     return;
   }
 
   let Some(env) = drv.get("env").and_then(|v| v.as_object()) else {
     return;
   };
-  if let Some(json_str) = env.get("__json").and_then(|v| v.as_str()) {
-    if let Ok(sa) = serde_json::from_str::<serde_json::Value>(json_str) {
-      features_of_structured(&sa, out);
-    }
+  if env.contains_key("__json") {
     return;
   }
   if let Some(env_str) =
@@ -211,6 +217,62 @@ pub fn drv_input_drvs(
     .map(|(path, outputs)| (store_path(store_dir, path), outputs.clone()))
     .collect::<HashMap<_, _>>();
   (!inputs.is_empty()).then_some(inputs)
+}
+
+/// Output paths of `drv_path` that `unsafeDiscardReferences` registers without
+/// references.
+///
+/// # Errors
+///
+/// Returns [`Error::Eval`] when nix cannot show the derivation.
+pub async fn discarded_reference_outputs(
+  drv_path: &str,
+) -> Result<BTreeSet<String>> {
+  let out = required_features_command(&[drv_path.to_owned()])
+    .kill_on_drop(true)
+    .output()
+    .await
+    .map_err(|e| {
+      Error::Eval(format!("failed to run nix derivation show: {e}"))
+    })?;
+  if !out.status.success() {
+    return Err(Error::Eval(format!(
+      "nix derivation show failed: {}",
+      String::from_utf8_lossy(&out.stderr).trim()
+    )));
+  }
+  let parsed = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+    .map_err(|e| Error::Eval(format!("nix derivation show output: {e}")))?;
+  let drvs = parsed.get("derivations").unwrap_or(&parsed);
+  let Some(drv) = drvs.as_object().and_then(|drvs| drvs.values().next()) else {
+    return Err(Error::Eval(format!(
+      "nix derivation show printed no {drv_path}"
+    )));
+  };
+
+  let discarded = structured_attrs(drv)
+    .and_then(|sa| {
+      sa.get("unsafeDiscardReferences")?
+        .as_object()
+        .map(|outputs| {
+          outputs
+            .iter()
+            .filter(|(_, discard)| discard.as_bool() == Some(true))
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+        })
+    })
+    .unwrap_or_default();
+  if discarded.is_empty() {
+    return Ok(BTreeSet::new());
+  }
+  let outputs = drv_outputs(store_dir().await?, drv).unwrap_or_default();
+  Ok(
+    discarded
+      .iter()
+      .filter_map(|name| outputs.get(name).cloned())
+      .collect(),
+  )
 }
 
 /// Construct the canonical `nix derivation show` command used to inspect
