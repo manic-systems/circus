@@ -1517,11 +1517,10 @@ dependencies = [
 
 [[package]]
 name = "evix"
-version = "3.0.2"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e793a08aefc467cc2cc8a279f580541f830b8a7a37530217ef7770400c53be0"
+checksum = "a13d020671e77c5bde3b44f76674e8ae126e5830d2f741a6924fff4f209b3842"
 dependencies = [
- "anyhow",
  "capnp 0.27.3",
  "capnp-futures 0.27.1",
  "capnpc 0.27.0",
@@ -1530,6 +1529,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "libc",
+ "misstep",
  "nix-bindings",
  "notify",
  "serde",
@@ -1541,9 +1541,9 @@ dependencies = [
 
 [[package]]
 name = "evix-protocol"
-version = "3.0.2"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b6af7f982f9e5ecfff9005d5a330b4521515c4a89ce83fda51c2bcb861bc0be"
+checksum = "02e12636ea58da0ae4a3143f3a9095f6789cb688859934801964c40f9f1c8884"
 dependencies = [
  "serde",
  "serde_json",
