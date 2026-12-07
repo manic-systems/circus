@@ -203,7 +203,8 @@ The flow is as follows
    `notifyUploadComplete`. The runner verifies the upload was presigned for that
    live build/path, fetches the uploaded object back from S3, verifies the
    compressed file hash/size, decompresses it, recomputes the canonical NAR
-   hash/size, and only then signs and persists narinfo. Expected-upload state is
+   hash/size, and signs the narinfo. Signed narinfos are persisted only after
+   the build reports success. Expected-upload state and unpublished narinfos are
    cleared when the build completes or disconnects.
 
 ## Scheduling
@@ -715,8 +716,13 @@ Operational notes:
   `notifyUploadComplete` fails if any of those values differ from the presigned
   request. Before signing narinfo, the runner fetches the uploaded object,
   verifies file hash/size, recomputes the uncompressed NAR hash/size, and
-  rejects mismatches without persisting anything. Pending upload expectations
-  are discarded when the dispatch finishes.
+  rejects mismatches without persisting anything. It also scans the NAR for
+  every output and input source of the build graph, and rejects the upload
+  unless the hashes found equal the declared references. Outputs registered
+  under `unsafeDiscardReferences` may mention undeclared paths. The runner sets
+  the deriver itself and accepts a content address only for fixed-output builds.
+  Verified narinfos stay unpublished until the build reports success, so a
+  failed build leaves nothing in the cache.
 - OIDC-authenticated agents only receive trusted-ref builds. PR/MR evaluations
   and jobsets without a concrete branch stay on persistent agents or local
   builds. Ephemeral lifecycle alone does not make an internal

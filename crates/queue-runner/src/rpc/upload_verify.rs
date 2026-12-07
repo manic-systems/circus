@@ -1,5 +1,5 @@
 use std::{
-  collections::HashSet,
+  collections::{BTreeSet, HashSet},
   pin::Pin,
   sync::{
     Arc,
@@ -31,13 +31,17 @@ pub struct UploadedNar {
 
 #[derive(Debug, Clone)]
 pub struct VerifyRequest {
-  pub get_url:     String,
-  pub compression: String,
-  pub nar_hash:    String,
-  pub nar_size:    u64,
-  pub file_hash:   Option<String>,
-  pub file_size:   Option<u64>,
-  pub references:  Vec<String>,
+  pub get_url:             String,
+  pub compression:         String,
+  pub nar_hash:            String,
+  pub nar_size:            u64,
+  pub file_hash:           Option<String>,
+  pub file_size:           Option<u64>,
+  pub references:          Vec<String>,
+  pub referable:           Arc<BTreeSet<String>>,
+  /// False for outputs registered under `unsafeDiscardReferences`, whose NAR
+  /// mentions paths Nix deliberately left out of its references.
+  pub undeclared_rejected: bool,
 }
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -48,6 +52,19 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 
 pub async fn verify(req: VerifyRequest) -> misstep::Result<UploadedNar> {
+  if let Some(reference) = req
+    .references
+    .iter()
+    .find(|path| !req.referable.contains(*path))
+  {
+    bail!("reference {reference} is not in the build graph");
+  }
+  let declared = req
+    .references
+    .iter()
+    .map(|path| hash_part(path))
+    .collect::<misstep::Result<HashSet<_>>>()?;
+
   let response = HTTP
     .get(&req.get_url)
     .send_checked()
@@ -78,7 +95,7 @@ pub async fn verify(req: VerifyRequest) -> misstep::Result<UploadedNar> {
     hasher:  Sha256::new(),
     size:    0,
     limit:   req.nar_size,
-    scanner: RefScanner::new(&req.references)?,
+    scanner: RefScanner::new(&req.referable)?,
   };
   {
     let mut events = std::pin::pin!(parse_nar(&mut tap));
@@ -106,12 +123,13 @@ pub async fn verify(req: VerifyRequest) -> misstep::Result<UploadedNar> {
     ..
   } = tap;
   drop(inner);
-  let missing = scanner.missing();
+  let missing = encode_hashes(declared.difference(&scanner.found));
   if !missing.is_empty() {
-    bail!(
-      "uploaded NAR does not mention its declared references: {}",
-      missing.join(", ")
-    );
+    bail!("uploaded NAR does not mention its declared references: {missing}");
+  }
+  let undeclared = encode_hashes(scanner.found.difference(&declared));
+  if req.undeclared_rejected && !undeclared.is_empty() {
+    bail!("uploaded NAR references undeclared paths: {undeclared}");
   }
 
   let computed_nar = hasher.finalize();
@@ -214,21 +232,30 @@ struct RefScanner {
   tail:   Vec<u8>,
 }
 
+fn hash_part(path: &str) -> misstep::Result<[u8; HASH_PART_LEN]> {
+  let name = path.rsplit('/').next().unwrap_or_default();
+  name
+    .as_bytes()
+    .get(..HASH_PART_LEN)
+    .filter(|hash| hash.iter().copied().all(is_nix32))
+    .and_then(|hash| hash.try_into().ok())
+    .ok_or_else(|| report!("{path} has no store path hash"))
+}
+
+fn encode_hashes<'hash>(
+  hashes: impl Iterator<Item = &'hash [u8; HASH_PART_LEN]>,
+) -> String {
+  hashes
+    .map(|hash| String::from_utf8_lossy(hash))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 impl RefScanner {
-  fn new(references: &[String]) -> misstep::Result<Self> {
-    let wanted = references
+  fn new(candidates: &BTreeSet<String>) -> misstep::Result<Self> {
+    let wanted = candidates
       .iter()
-      .map(|reference| {
-        let name = reference.rsplit('/').next().unwrap_or_default();
-        name
-          .as_bytes()
-          .get(..HASH_PART_LEN)
-          .filter(|hash| hash.iter().copied().all(is_nix32))
-          .and_then(|hash| hash.try_into().ok())
-          .ok_or_else(|| {
-            report!("reference {reference} has no store path hash")
-          })
-      })
+      .map(|path| hash_part(path))
       .collect::<misstep::Result<_>>()?;
     Ok(Self {
       wanted,
@@ -271,14 +298,6 @@ impl RefScanner {
       }
       start += 1;
     }
-  }
-
-  fn missing(&self) -> Vec<String> {
-    self
-      .wanted
-      .difference(&self.found)
-      .map(|hash| String::from_utf8_lossy(hash).into_owned())
-      .collect()
   }
 }
 
