@@ -9,7 +9,7 @@ use axum::{
 use circus_common::{
   CiError,
   gerrit::ChangeRef,
-  models::{BuildStatus, EvaluationStatus, ForgeType},
+  models::ForgeType,
   repo::{self, gerrit_reviews::DueVerdict},
 };
 use circus_logs::ErrorChain;
@@ -325,9 +325,9 @@ async fn gate(
   Ok(Gate::Run(change_ref))
 }
 
-/// Run the current patchset again on a recheck from a trusted account: requeue
-/// its failed evaluations and builds, or evaluate it if it never ran, and drop
-/// its verdicts so the next one is posted.
+/// Run the current patchset again on a recheck from a trusted account:
+/// re-evaluate its failed evaluations, or evaluate it if it never ran, and
+/// drop its verdicts so the next one is posted.
 async fn rerun(
   state: &AppState,
   project_id: Uuid,
@@ -384,36 +384,11 @@ async fn rerun(
       continue;
     };
     evaluated = true;
-    match evaluation.status {
-      EvaluationStatus::Failed
-      | EvaluationStatus::Cancelled
-      | EvaluationStatus::TimedOut => {
-        if repo::evaluations::restart(&state.pool, evaluation.id)
-          .await?
-          .is_some()
-        {
-          requeued += 1;
-        }
-      },
-      EvaluationStatus::Completed => {
-        for build in
-          repo::builds::list_for_evaluation(&state.pool, evaluation.id).await?
-        {
-          if !matches!(
-            build.status,
-            BuildStatus::Failed
-              | BuildStatus::CachedFailure
-              | BuildStatus::Cancelled
-          ) {
-            continue;
-          }
-          repo::failed_paths_cache::invalidate(&state.pool, &build.drv_path)
-            .await?;
-          repo::builds::restart(&state.pool, build.id).await?;
-          requeued += 1;
-        }
-      },
-      EvaluationStatus::Pending | EvaluationStatus::Running => {},
+    if repo::evaluations::restart(&state.pool, evaluation.id)
+      .await?
+      .is_some()
+    {
+      requeued += 1;
     }
   }
 
@@ -425,7 +400,7 @@ async fn rerun(
     return trigger(state, project_id, change, change_ref, COMMENT_ADDED).await;
   }
   Ok(accepted(format!(
-    "Requeued {requeued} runs of {change_ref}"
+    "Re-evaluating {requeued} evaluations of {change_ref}"
   )))
 }
 
