@@ -7,7 +7,7 @@
   reason = "Fine in tests"
 )]
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use circus_common::{
   ForgeType,
@@ -290,6 +290,7 @@ async fn composite_operations_work_with_one_pool_connection() {
         DeclarativeNotification {
           notification_type: NotificationType::Email,
           config:            serde_json::json!({}),
+          secret_files:      BTreeMap::new(),
           enabled:           true,
         },
       ])

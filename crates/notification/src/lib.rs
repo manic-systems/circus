@@ -30,6 +30,7 @@ pub use channel::{
 };
 use circus_common::{
   PgPool,
+  error::CiError,
   models::{Build, BuildStatus, NotificationType, Project},
   repo,
 };
@@ -719,6 +720,30 @@ pub fn encrypt_declarative_notifications(
 ) -> circus_common::error::Result<()> {
   for project in &mut config.projects {
     for notification in &mut project.notifications {
+      for (field, path) in &notification.secret_files {
+        let value = std::fs::read_to_string(path).map_err(|e| {
+          CiError::Config(format!(
+            "notification {} secret file {}: {e}",
+            notification.notification_type,
+            path.display()
+          ))
+        })?;
+        let value = value.trim();
+        if value.is_empty() {
+          return Err(CiError::Config(format!(
+            "notification {} secret file {} is empty",
+            notification.notification_type,
+            path.display()
+          )));
+        }
+        let serde_json::Value::Object(fields) = &mut notification.config else {
+          return Err(CiError::Config(format!(
+            "notification {} config must be an object to take secret_files",
+            notification.notification_type
+          )));
+        };
+        fields.insert(field.clone(), value.into());
+      }
       notification.config = NotificationChannel::encrypt_into_stored(
         notification.notification_type,
         &notification.config,

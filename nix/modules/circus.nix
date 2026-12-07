@@ -348,6 +348,10 @@
     else value;
 
   serviceFiles = name: settings: let
+    # A `*_file` field, or an entry of a `*_files` map such as a notification's `secret_files`.
+    isFilePath = path:
+      lib.hasSuffix "_file" (lib.last path)
+      || (lib.length path >= 2 && lib.hasSuffix "_files" (lib.elemAt path (lib.length path - 2)));
     prepare = path: value:
       if lib.isAttrs value
       then let
@@ -363,7 +367,7 @@
         settings = map (child: child.settings) children;
         credentials = concatMap (child: child.credentials) children;
       }
-      else if lib.hasSuffix "_file" (lib.last path) && (lib.isString value || lib.isPath value)
+      else if isFilePath path && (lib.isString value || lib.isPath value)
       then let
         credential = lib.concatStringsSep "." path;
       in {

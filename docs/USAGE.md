@@ -832,6 +832,27 @@ and group members for the trust check and votes Verified:
 }
 ```
 
+A declarative project can read `http_password` from a file, so the password
+stays out of the Nix store:
+
+```nix
+notifications = [{
+  notification_type = "gerrit_review";
+  config = {
+    base_url = "https://review.example.org";
+    project = "myproject";
+    username = "circus";
+    trusted_group = "ci-trusted";
+    circus_url = "https://ci.example.org";
+  };
+  secret_files.http_password = "/run/secrets/circus-gerrit-password";
+}];
+```
+
+`secret_files` works on every notification type. Each entry sets one config
+field to the trimmed contents of its file at startup. A missing or empty file
+stops the server.
+
 `project` is the full Gerrit project name, such as `org/repo`. The account needs
 Read on the project's changes and `label-Verified` -1..+1 on its branches. It
 must also see `trusted_group`'s members, so either tick "Make group visible to
