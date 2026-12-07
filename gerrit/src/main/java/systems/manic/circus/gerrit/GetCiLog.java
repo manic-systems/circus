@@ -9,9 +9,14 @@ import com.google.gerrit.extensions.restapi.Response;
 import com.google.gerrit.extensions.restapi.RestReadView;
 import com.google.gerrit.server.change.RevisionResource;
 import com.google.inject.Inject;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.util.UUID;
 import org.kohsuke.args4j.Option;
 
@@ -67,7 +72,15 @@ public class GetCiLog implements RestReadView<RevisionResource> {
         new BinaryResult() {
               @Override
               public void writeTo(OutputStream os) throws IOException {
-                log.transferTo(os);
+                BufferedReader reader = new BufferedReader(new InputStreamReader(log, UTF_8));
+                Writer writer = new BufferedWriter(new OutputStreamWriter(os, UTF_8));
+                for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+                  for (String text : NixLog.render(line)) {
+                    writer.write(text);
+                    writer.write('\n');
+                  }
+                }
+                writer.flush();
               }
 
               @Override
