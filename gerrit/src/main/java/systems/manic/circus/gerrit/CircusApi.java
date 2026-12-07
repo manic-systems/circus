@@ -71,6 +71,23 @@ public class CircusApi {
   }
 
   /**
+   * Returns the body that circus answers to a GET of a path under {@code /api/v1}, for the caller
+   * to read and close, or none if circus has none.
+   */
+  public Optional<InputStream> stream(String path) throws IOException, InterruptedException {
+    HttpResponse<InputStream> response =
+        http.send(request(path, "text/plain"), HttpResponse.BodyHandlers.ofInputStream());
+    if (response.statusCode() == 200) {
+      return Optional.of(response.body());
+    }
+    response.body().close();
+    if (response.statusCode() == 404) {
+      return Optional.empty();
+    }
+    throw new CircusApiException(path, response.statusCode());
+  }
+
+  /**
    * Returns the last lines of the text that circus answers to a GET of a path under {@code
    * /api/v1}, or none if circus has none.
    */
