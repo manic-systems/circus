@@ -635,8 +635,10 @@ pub async fn cancel_with_builds(
   Ok(())
 }
 
-/// Requeue a cancelled, failed, or timed-out evaluation, keeping its running
-/// and succeeded builds for the new attempt. A disabled jobset rejects the
+/// Requeue a cancelled, failed, or timed-out evaluation, or a completed one
+/// with failed builds, keeping its running and succeeded builds for the new
+/// attempt. The re-evaluation instantiates the dropped builds' derivations
+/// again and forgets their cached failures. A disabled jobset rejects the
 /// restart, and a retained one-shot jobset is re-enabled.
 ///
 /// # Errors
@@ -653,6 +655,7 @@ pub async fn restart(pool: &PgPool, id: Uuid) -> Result<Option<Evaluation>> {
     .transpose()?;
 
   if evaluation.is_some() {
+    q::restart_forget_failed_paths().bind(&tx, &id).await?;
     q::restart_delete_builds().bind(&tx, &id).await?;
     q::restart_reenable_one_shot().bind(&tx, &id).await?;
   }
