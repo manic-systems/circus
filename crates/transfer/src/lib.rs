@@ -1,7 +1,7 @@
 //! Closure transfer between the runner and agents, shared by the `DrvSink`
 //! and `OutputSink` directions.
 
-use std::process::Stdio;
+use std::{collections::HashSet, process::Stdio};
 
 use circus_proto::{drv_sink, limits, output_sink};
 use misstep::{ResultExt as _, bail, report};
@@ -223,7 +223,12 @@ pub async fn wanted_paths<S: ClosureSink>(
   let mut wanted = Vec::new();
   for chunk in closure.chunks(MISSING_QUERY_PATHS) {
     match sink.missing(chunk).await {
-      Ok(missing) => wanted.extend(missing),
+      // An untrusted peer must not widen or reorder what gets exported.
+      Ok(missing) => {
+        let missing: HashSet<String> = missing.into_iter().collect();
+        wanted
+          .extend(chunk.iter().filter(|path| missing.contains(*path)).cloned());
+      },
       // Peers predating `missing` answer Unimplemented and get everything.
       // Drop this once PROTO_VERSION moves past circus-proto/2.
       Err(e) if e.kind == capnp::ErrorKind::Unimplemented => {
@@ -314,6 +319,90 @@ async fn export_chunk<S: ClosureSink>(
     bail!("nix-store --export exited with {status}");
   }
   Ok(())
+}
+
+#[cfg(test)]
+#[expect(
+  clippy::unwrap_used,
+  clippy::unused_async_trait_impl,
+  clippy::future_not_send,
+  reason = "Fine in tests"
+)]
+mod tests {
+  use std::cell::RefCell;
+
+  use super::*;
+
+  struct FakeSink {
+    replies: RefCell<Vec<Result<Vec<String>, capnp::Error>>>,
+  }
+
+  impl FakeSink {
+    fn new(replies: Vec<Result<Vec<String>, capnp::Error>>) -> Self {
+      Self {
+        replies: RefCell::new(replies),
+      }
+    }
+  }
+
+  impl ClosureSink for FakeSink {
+    async fn write(&self, _chunk: &[u8]) -> Result<(), capnp::Error> {
+      Ok(())
+    }
+
+    async fn missing(
+      &self,
+      _paths: &[String],
+    ) -> Result<Vec<String>, capnp::Error> {
+      self.replies.borrow_mut().remove(0)
+    }
+  }
+
+  fn paths(names: &[&str]) -> Vec<String> {
+    names
+      .iter()
+      .map(|name| format!("/nix/store/{name}"))
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn wanted_paths_drops_paths_outside_the_closure() {
+    let closure = paths(&["a", "b", "c"]);
+    let mut reply = paths(&["b", "secret"]);
+    reply.push("--option".to_owned());
+    let sink = FakeSink::new(vec![Ok(reply)]);
+
+    let wanted = wanted_paths(&sink, &closure).await.unwrap();
+    assert_eq!(wanted, paths(&["b"]));
+  }
+
+  #[tokio::test]
+  async fn wanted_paths_keeps_closure_order_and_drops_duplicates() {
+    let closure = paths(&["a", "b", "c"]);
+    let sink = FakeSink::new(vec![Ok(paths(&["c", "a", "c"]))]);
+
+    let wanted = wanted_paths(&sink, &closure).await.unwrap();
+    assert_eq!(wanted, paths(&["a", "c"]));
+  }
+
+  #[tokio::test]
+  async fn wanted_paths_sends_everything_to_a_peer_without_missing() {
+    let closure = paths(&["a", "b"]);
+    let sink =
+      FakeSink::new(vec![Err(capnp::Error::unimplemented("missing".into()))]);
+
+    let wanted = wanted_paths(&sink, &closure).await.unwrap();
+    assert_eq!(wanted, closure);
+  }
+
+  #[tokio::test]
+  async fn wanted_paths_propagates_other_errors() {
+    let closure = paths(&["a"]);
+    let sink = FakeSink::new(vec![Err(capnp::Error::failed("boom".into()))]);
+
+    let err = wanted_paths(&sink, &closure).await.unwrap_err();
+    assert_eq!(err.kind, capnp::ErrorKind::Failed);
+  }
 }
 
 #[cfg(test)]
