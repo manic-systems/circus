@@ -100,15 +100,38 @@ pub fn read_store_paths(
     .enumerate()
     .map(|(idx, path)| {
       let path = path?.to_str()?;
-      if path.is_empty() || path.len() > limits::MAX_STORE_PATH_LEN {
+      if !is_store_path(path) {
         return Err(capnp::Error::failed(format!(
-          "paths[{idx}] must be 1..={} bytes",
-          limits::MAX_STORE_PATH_LEN
+          "paths[{idx}] is not a store path"
         )));
       }
       Ok(path.to_owned())
     })
     .collect()
+}
+
+/// Anything looser could reach `nix-store` as an option.
+fn is_store_path(path: &str) -> bool {
+  const HASH_LEN: usize = 32;
+  const MAX_NAME_LEN: usize = 211;
+
+  let Some(base) = path.strip_prefix("/nix/store/") else {
+    return false;
+  };
+  let Some((hash, name)) = base.split_at_checked(HASH_LEN) else {
+    return false;
+  };
+  let Some(name) = name.strip_prefix('-') else {
+    return false;
+  };
+  hash.bytes().all(|b| {
+    b.is_ascii_digit() || (b.is_ascii_lowercase() && !b"eotu".contains(&b))
+  }) && !name.is_empty()
+    && name.len() <= MAX_NAME_LEN
+    && !name.starts_with('.')
+    && name
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b))
 }
 
 /// Split `paths` into runs whose combined argv stays far below `ARG_MAX`,
@@ -363,6 +386,30 @@ mod tests {
       .iter()
       .map(|name| format!("/nix/store/{name}"))
       .collect()
+  }
+
+  #[test]
+  fn is_store_path_accepts_only_canonical_paths() {
+    let hash = "0c0b5wcc1mlhbzd4k5pwz0mwfnqklfyx";
+    assert!(is_store_path(&format!("/nix/store/{hash}-hello-2.12.1")));
+    assert!(is_store_path(&format!("/nix/store/{hash}-a+b_c.drv")));
+
+    for bad in [
+      String::new(),
+      "--store".to_owned(),
+      "/etc/passwd".to_owned(),
+      "/nix/store/".to_owned(),
+      format!("/nix/store/{hash}"),
+      format!("/nix/store/{hash}-"),
+      format!("/nix/store/{hash}-.hidden"),
+      format!("/nix/store/{hash}-a/b"),
+      format!("/nix/store/{hash}-a\nb"),
+      format!("/nix/store/../store/{hash}-a"),
+      format!("/nix/store/{}-a", hash.replace('0', "e")),
+      format!("/nix/store/{hash}-{}", "a".repeat(212)),
+    ] {
+      assert!(!is_store_path(&bad), "{bad:?}");
+    }
   }
 
   #[tokio::test]
