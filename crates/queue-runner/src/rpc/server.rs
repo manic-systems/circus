@@ -1371,11 +1371,13 @@ async fn export_drv_closure(
     ));
   }
 
-  let wanted = circus_transfer::wanted_paths(&sink, &closure)
-    .await
-    .map_err(|e| misstep::report!("query agent for missing paths: {e}"))?;
-  let export_res =
-    circus_transfer::export(&wanted, &sink, circus_transfer::nix_store).await;
+  let export_res: misstep::Result<()> = async {
+    let wanted = circus_transfer::wanted_paths(&sink, &closure)
+      .await
+      .map_err(|e| misstep::report!("query agent for missing paths: {e}"))?;
+    circus_transfer::export(&wanted, &sink, circus_transfer::nix_store).await
+  }
+  .await;
 
   // Always close so the agent reaps its import child, even on a short read.
   let close_res = sink.close_request().send().promise.await;
