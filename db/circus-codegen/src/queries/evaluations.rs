@@ -28,17 +28,19 @@ pub struct GetVisibleParams {
     pub include_hidden: bool,
 }
 #[derive(Debug)]
-pub struct ListFilteredWithVisibilityParams<T1: crate::StringSql> {
+pub struct ListFilteredWithVisibilityParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub jobset_id: Option<uuid::Uuid>,
     pub status: Option<T1>,
+    pub commit_hash: Option<T2>,
     pub include_hidden: bool,
     pub limit: i64,
     pub offset: i64,
 }
 #[derive(Debug)]
-pub struct CountFilteredWithVisibilityParams<T1: crate::StringSql> {
+pub struct CountFilteredWithVisibilityParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub jobset_id: Option<uuid::Uuid>,
     pub status: Option<T1>,
+    pub commit_hash: Option<T2>,
     pub include_hidden: bool,
 }
 #[derive(Clone, Copy, Debug)]
@@ -933,7 +935,7 @@ impl ListForJobsetStmt {
 pub struct ListFilteredWithVisibilityStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_filtered_with_visibility() -> ListFilteredWithVisibilityStmt {
     ListFilteredWithVisibilityStmt(
-        "SELECT * FROM evaluations WHERE ($1::uuid IS NULL OR jobset_id = $1) AND ($2::text IS NULL OR status = $2) AND ($3::boolean OR hidden = false) ORDER BY evaluation_time DESC LIMIT $4 OFFSET $5",
+        "SELECT * FROM evaluations WHERE ($1::uuid IS NULL OR jobset_id = $1) AND ($2::text IS NULL OR status = $2) AND ($3::text IS NULL OR commit_hash = $3) AND ($4::boolean OR hidden = false) ORDER BY evaluation_time DESC LIMIT $5 OFFSET $6",
         None,
     )
 }
@@ -945,18 +947,26 @@ impl ListFilteredWithVisibilityStmt {
         self.1 = Some(client.prepare(self.0).await?);
         Ok(self)
     }
-    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>(
         &'s self,
         client: &'c C,
         jobset_id: &'a Option<uuid::Uuid>,
         status: &'a Option<T1>,
+        commit_hash: &'a Option<T2>,
         include_hidden: &'a bool,
         limit: &'a i64,
         offset: &'a i64,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 5> {
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 6> {
         EvaluationRowQuery {
             client,
-            params: [jobset_id, status, include_hidden, limit, offset],
+            params: [
+                jobset_id,
+                status,
+                commit_hash,
+                include_hidden,
+                limit,
+                offset,
+            ],
             query: self.0,
             cached: self.1.as_ref(),
             extractor:
@@ -990,25 +1000,26 @@ impl ListFilteredWithVisibilityStmt {
         }
     }
 }
-impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
+impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
     crate::client::async_::Params<
         'c,
         'a,
         's,
-        ListFilteredWithVisibilityParams<T1>,
-        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 5>,
+        ListFilteredWithVisibilityParams<T1, T2>,
+        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 6>,
         C,
     > for ListFilteredWithVisibilityStmt
 {
     fn params(
         &'s self,
         client: &'c C,
-        params: &'a ListFilteredWithVisibilityParams<T1>,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 5> {
+        params: &'a ListFilteredWithVisibilityParams<T1, T2>,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 6> {
         self.bind(
             client,
             &params.jobset_id,
             &params.status,
+            &params.commit_hash,
             &params.include_hidden,
             &params.limit,
             &params.offset,
@@ -1018,7 +1029,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct CountFilteredWithVisibilityStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn count_filtered_with_visibility() -> CountFilteredWithVisibilityStmt {
     CountFilteredWithVisibilityStmt(
-        "SELECT COUNT(*) FROM evaluations WHERE ($1::uuid IS NULL OR jobset_id = $1) AND ($2::text IS NULL OR status = $2) AND ($3::boolean OR hidden = false)",
+        "SELECT COUNT(*) FROM evaluations WHERE ($1::uuid IS NULL OR jobset_id = $1) AND ($2::text IS NULL OR status = $2) AND ($3::text IS NULL OR commit_hash = $3) AND ($4::boolean OR hidden = false)",
         None,
     )
 }
@@ -1030,16 +1041,17 @@ impl CountFilteredWithVisibilityStmt {
         self.1 = Some(client.prepare(self.0).await?);
         Ok(self)
     }
-    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>(
         &'s self,
         client: &'c C,
         jobset_id: &'a Option<uuid::Uuid>,
         status: &'a Option<T1>,
+        commit_hash: &'a Option<T2>,
         include_hidden: &'a bool,
-    ) -> I64Query<'c, 'a, 's, C, i64, 3> {
+    ) -> I64Query<'c, 'a, 's, C, i64, 4> {
         I64Query {
             client,
-            params: [jobset_id, status, include_hidden],
+            params: [jobset_id, status, commit_hash, include_hidden],
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
@@ -1047,25 +1059,26 @@ impl CountFilteredWithVisibilityStmt {
         }
     }
 }
-impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
+impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
     crate::client::async_::Params<
         'c,
         'a,
         's,
-        CountFilteredWithVisibilityParams<T1>,
-        I64Query<'c, 'a, 's, C, i64, 3>,
+        CountFilteredWithVisibilityParams<T1, T2>,
+        I64Query<'c, 'a, 's, C, i64, 4>,
         C,
     > for CountFilteredWithVisibilityStmt
 {
     fn params(
         &'s self,
         client: &'c C,
-        params: &'a CountFilteredWithVisibilityParams<T1>,
-    ) -> I64Query<'c, 'a, 's, C, i64, 3> {
+        params: &'a CountFilteredWithVisibilityParams<T1, T2>,
+    ) -> I64Query<'c, 'a, 's, C, i64, 4> {
         self.bind(
             client,
             &params.jobset_id,
             &params.status,
+            &params.commit_hash,
             &params.include_hidden,
         )
     }

@@ -404,6 +404,7 @@ async fn starred_jobs(
           pool,
           Some(jobset_id),
           None,
+          None,
           1,
           0,
           viewer.is_admin,

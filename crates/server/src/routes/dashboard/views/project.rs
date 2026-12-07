@@ -214,6 +214,7 @@ async fn recent_evaluations(
         &state.pool,
         Some(jobset.id),
         None,
+        None,
         5,
         0,
         include_hidden,

@@ -940,6 +940,7 @@ async fn test_hidden_evaluations_are_filtered_from_default_lists() {
     &pool,
     Some(jobset.id),
     None,
+    None,
     10,
     0,
     true,
