@@ -24,18 +24,20 @@ WHERE id = :id AND (:include_hidden::boolean OR hidden = false);
 --! list_for_jobset : EvaluationRow
 SELECT * FROM evaluations WHERE jobset_id = :jobset_id ORDER BY evaluation_time DESC;
 
---! list_filtered_with_visibility (jobset_id?, status?) : EvaluationRow
+--! list_filtered_with_visibility (jobset_id?, status?, commit_hash?) : EvaluationRow
 SELECT * FROM evaluations
 WHERE (:jobset_id::uuid IS NULL OR jobset_id = :jobset_id)
   AND (:status::text IS NULL OR status = :status)
+  AND (:commit_hash::text IS NULL OR commit_hash = :commit_hash)
   AND (:include_hidden::boolean OR hidden = false)
 ORDER BY evaluation_time DESC
 LIMIT :limit OFFSET :offset;
 
---! count_filtered_with_visibility (jobset_id?, status?)
+--! count_filtered_with_visibility (jobset_id?, status?, commit_hash?)
 SELECT COUNT(*) FROM evaluations
 WHERE (:jobset_id::uuid IS NULL OR jobset_id = :jobset_id)
   AND (:status::text IS NULL OR status = :status)
+  AND (:commit_hash::text IS NULL OR commit_hash = :commit_hash)
   AND (:include_hidden::boolean OR hidden = false);
 
 --! set_hidden : EvaluationRow
