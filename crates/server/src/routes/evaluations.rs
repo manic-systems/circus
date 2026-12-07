@@ -30,6 +30,11 @@ use crate::{
 struct ListEvaluationsParams {
   jobset_id: Option<Uuid>,
   status:    Option<String>,
+  #[serde(
+    default,
+    deserialize_with = "crate::routes::serde_util::empty_string_as_none"
+  )]
+  commit:    Option<String>,
   limit:     Option<i64>,
   offset:    Option<i64>,
 }
@@ -50,6 +55,7 @@ async fn list_evaluations(
     &state.pool,
     params.jobset_id,
     params.status.as_deref(),
+    params.commit.as_deref(),
     limit,
     offset,
     include_hidden,
@@ -59,6 +65,7 @@ async fn list_evaluations(
     &state.pool,
     params.jobset_id,
     params.status.as_deref(),
+    params.commit.as_deref(),
     include_hidden,
   )
   .await?;
