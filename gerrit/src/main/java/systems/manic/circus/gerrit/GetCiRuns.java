@@ -12,11 +12,15 @@ import com.google.inject.Singleton;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Lists the evaluations of a patch set on circus, the latest of each jobset, and their builds, for
@@ -35,6 +39,15 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
 
     /** The label that circus votes on, for the evaluations. */
     public String label;
+
+    /** The system of a build, and whether it is a dependency of a job. */
+    public String description;
+
+    public List<String> tags;
+    public String logUrl;
+
+    /** The end of the log of a build that failed. */
+    public String log;
   }
 
   // The Checks tab and the CI page poll, so circus is asked at most this often per commit.
@@ -42,6 +55,13 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
   private static final Duration JOBSET_EXPIRY = Duration.ofMinutes(5);
   // The most that circus lists at once.
   private static final int PAGE_SIZE = 200;
+  private static final int LOG_LINES = 100;
+  private static final Duration LOG_EXPIRY = Duration.ofMinutes(30);
+  // circus names a dependency build "drv:" and its derivation's store path name.
+  private static final Pattern DEPENDENCY = Pattern.compile("drv:[0-9a-z]{32}-(.+)");
+  // Builds that end like this never ran, so circus keeps no log of them.
+  private static final Set<String> NO_LOG =
+      Set.of("succeeded", "dependency_failed", "cancelled", "aborted", "unsupported_system");
 
   private final CiConfig.Loader ciConfigs;
   private final CircusApi circus;
@@ -49,6 +69,8 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       CacheBuilder.newBuilder().expireAfterWrite(CACHE_EXPIRY).maximumSize(1000).build();
   private final Cache<String, Map<String, String>> jobsetsByProject =
       CacheBuilder.newBuilder().expireAfterWrite(JOBSET_EXPIRY).maximumSize(100).build();
+  private final Cache<String, Optional<String>> logsByBuild =
+      CacheBuilder.newBuilder().expireAfterWrite(LOG_EXPIRY).maximumSize(500).build();
 
   @Inject
   GetCiRuns(CiConfig.Loader ciConfigs, CircusApi circus) {
@@ -117,17 +139,36 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     for (Map.Entry<String, JsonObject> entry : latestByJobset.entrySet()) {
       JsonObject evaluation = entry.getValue();
       String id = evaluation.get("id").getAsString();
-      List<CiRunInfo> builds = new ArrayList<>();
+      List<JsonObject> listed = new ArrayList<>();
       for (JsonElement element :
           circus
               .get("/builds?evaluation_id=" + id + "&kind=build&limit=" + PAGE_SIZE)
               .getAsJsonObject()
               .getAsJsonArray("items")) {
-        builds.add(buildRun(element.getAsJsonObject()));
+        listed.add(element.getAsJsonObject());
+      }
+      Set<String> systems = new HashSet<>();
+      for (JsonObject build : listed) {
+        if (!DEPENDENCY.matcher(build.get("job_name").getAsString()).matches()) {
+          systems.add(stringOf(build, "system"));
+        }
+      }
+      String onlySystem = systems.size() == 1 ? systems.iterator().next() : null;
+      List<CiRunInfo> builds = new ArrayList<>();
+      for (JsonObject build : listed) {
+        builds.add(buildRun(build, onlySystem));
+      }
+      // Gerrit needs one name per run, and matches runs across patch sets by it.
+      Map<String, Long> named = new HashMap<>();
+      builds.forEach(build -> named.merge(build.name, 1L, Long::sum));
+      for (int i = 0; i < builds.size(); i++) {
+        if (named.get(builds.get(i).name) > 1) {
+          builds.get(i).name = listed.get(i).get("job_name").getAsString();
+        }
       }
 
       CiRunInfo run = new CiRunInfo();
-      run.name = jobsets.get(entry.getKey());
+      run.name = jobsets.size() == 1 ? "circus" : "circus: " + jobsets.get(entry.getKey());
       run.url = circus.url().orElseThrow() + "/evaluation/" + id;
       run.startedAt = stringOf(evaluation, "started_at");
       run.label = ci.label();
@@ -165,10 +206,29 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     return runs;
   }
 
-  private CiRunInfo buildRun(JsonObject build) {
+  private CiRunInfo buildRun(JsonObject build, String onlySystem) throws Exception {
     CiRunInfo run = new CiRunInfo();
-    run.name = build.get("job_name").getAsString();
-    run.url = circus.url().orElseThrow() + "/build/" + build.get("id").getAsString();
+    String id = build.get("id").getAsString();
+    String job = build.get("job_name").getAsString();
+    String system = stringOf(build, "system");
+    run.tags = new ArrayList<>();
+    Matcher dependency = DEPENDENCY.matcher(job);
+    if (dependency.matches()) {
+      run.name = dependency.group(1);
+      run.tags.add("dependency");
+      run.description = "Dependency " + job.substring("drv:".length());
+    } else {
+      run.name =
+          system != null && system.equals(onlySystem) && job.startsWith(system + ".")
+              ? job.substring(system.length() + 1)
+              : job;
+      run.description = job;
+    }
+    if (system != null) {
+      run.tags.add(system);
+    }
+    run.url = circus.url().orElseThrow() + "/build/" + id;
+    run.logUrl = run.url + "/log";
     run.startedAt = stringOf(build, "started_at");
     String status = build.get("status").getAsString();
     switch (status) {
@@ -178,9 +238,23 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
         run.status = "completed";
         run.conclusion = status;
         run.completedAt = stringOf(build, "completed_at");
+        if (!NO_LOG.contains(status)) {
+          run.log = logOf(id, run.completedAt);
+        }
       }
     }
     return run;
+  }
+
+  private String logOf(String id, String completedAt) throws Exception {
+    try {
+      // A restarted build keeps its id, and finishes again with a new log.
+      return logsByBuild
+          .get(id + "@" + completedAt, () -> circus.tail("/builds/" + id + "/log", LOG_LINES))
+          .orElse(null);
+    } catch (ExecutionException e) {
+      throw e.getCause() instanceof Exception cause ? cause : e;
+    }
   }
 
   private static String stringOf(JsonObject object, String member) {
