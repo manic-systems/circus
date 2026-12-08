@@ -211,12 +211,14 @@ async fn fetch_drv_from_cache(opts: &BuildOptions<'_>) {
 
 /// Settings go on the daemon's command line instead of through `SetOptions`,
 /// so a stdio daemon proxying to the system one forwards them under the same
-/// trust rules `nix-store` had.
+/// trust rules `nix-store` had. Since Nix 2.36 that proxy splices the
+/// connection through untouched and drops them unless `--process-ops` is set.
 fn daemon_command(
   opts: &BuildOptions<'_>,
 ) -> misstep::Result<(Command, BuildMode)> {
   let mut args = vec![
     "--stdio".to_owned(),
+    "--process-ops".into(),
     "--option".into(),
     "builders".into(),
     String::new(),
