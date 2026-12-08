@@ -843,6 +843,7 @@ dependencies = [
  "jiff 1.1.0",
  "misstep",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "pound",
  "regex",
  "reqwest",

@@ -52,6 +52,7 @@ webhooks, health, metrics, and cache routes live outside that API key gate.
 | GET | `/api/v1/builds/recent` | Most recent builds | 200 |
 | GET | `/api/v1/builds/stats` | Build statistics | 200 |
 | GET | `/api/v1/builds/{build_id}/products/{product_id}/download` | Download a build product (binary stream) | 200 |
+| GET | `/api/v1/builds/{build_id}/products/{product_id}/download/{path}` | Download one file inside a directory build product | 200, 404 |
 | GET | `/api/v1/builds/{id}` | Get a build | 200 |
 | POST | `/api/v1/builds/{id}/bump` | Bump build priority | 200 |
 | POST | `/api/v1/builds/{id}/cancel` | Cancel a build | 200 |

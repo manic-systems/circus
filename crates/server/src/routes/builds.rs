@@ -10,10 +10,12 @@ use axum::{
 use circus_common::{
   Build,
   BuildProduct,
+  CiError,
   PaginatedResponse,
   PaginationParams,
   repo::{build_closure_diffs::ClosureDiff, builds::JobHistoryEntry},
 };
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -296,10 +298,7 @@ async fn download_build_product(
     let stream = tokio_util::io::ReaderStream::new(stdout);
     let body = Body::from_stream(stream);
 
-    let disposition = HeaderValue::from_str(&format!(
-      "attachment; filename=\"{product_id}.nar\""
-    ))
-    .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    let disposition = attachment_disposition(&format!("{product_id}.nar"));
 
     let mut response = (StatusCode::OK, body).into_response();
     response.headers_mut().insert(
@@ -311,28 +310,115 @@ async fn download_build_product(
       .insert(header::CONTENT_DISPOSITION, disposition);
     Ok(response)
   } else {
-    // Serve file directly
-    let file = tokio::fs::File::open(&product.path)
+    serve_file(std::path::Path::new(&product.path), &product_id.to_string())
       .await
-      .map_err(|e| ApiError(circus_common::CiError::Io(e)))?;
-
-    let stream = tokio_util::io::ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-
-    let disposition =
-      HeaderValue::from_str(&format!("attachment; filename=\"{product_id}\""))
-        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
-
-    let mut response = (StatusCode::OK, body).into_response();
-    response.headers_mut().insert(
-      header::CONTENT_TYPE,
-      HeaderValue::from_static("application/octet-stream"),
-    );
-    response
-      .headers_mut()
-      .insert(header::CONTENT_DISPOSITION, disposition);
-    Ok(response)
   }
+}
+
+/// Download one file inside a directory product, such as `lib/foo.so`.
+async fn download_build_product_file(
+  State(state): State<AppState>,
+  Path((build_id, product_id, path)): Path<(Uuid, Uuid, String)>,
+) -> Result<Response, ApiError> {
+  let product =
+    circus_common::repo::build_products::get(&state.pool, product_id).await?;
+  if product.build_id != build_id || !product.is_directory {
+    return Err(ApiError(CiError::NotFound(
+      "No such directory product in this build".to_string(),
+    )));
+  }
+
+  let relative = std::path::Path::new(&path);
+  let plain = relative
+    .components()
+    .all(|part| matches!(part, std::path::Component::Normal(_)));
+  if !plain {
+    return Err(ApiError(CiError::Validation(
+      "The path must stay inside the product".to_string(),
+    )));
+  }
+
+  // A symlink inside the product could still point anywhere in the store.
+  let root = tokio::fs::canonicalize(&product.path)
+    .await
+    .map_err(|e| ApiError(CiError::Io(e)))?;
+  let file =
+    tokio::fs::canonicalize(root.join(relative))
+      .await
+      .map_err(|_| {
+        ApiError(CiError::NotFound(format!("No {path} in the product")))
+      })?;
+  if !file.starts_with(&root) || !file.is_file() {
+    return Err(ApiError(CiError::NotFound(format!(
+      "No file {path} in the product"
+    ))));
+  }
+
+  let name = relative.file_name().map_or_else(
+    || product_id.to_string(),
+    |name| name.to_string_lossy().into_owned(),
+  );
+  serve_file(&file, &name).await
+}
+
+async fn serve_file(
+  path: &std::path::Path,
+  name: &str,
+) -> Result<Response, ApiError> {
+  let file = tokio::fs::File::open(path)
+    .await
+    .map_err(|e| ApiError(CiError::Io(e)))?;
+
+  let stream = tokio_util::io::ReaderStream::new(file);
+  let body = Body::from_stream(stream);
+
+  let disposition = attachment_disposition(name);
+
+  let mut response = (StatusCode::OK, body).into_response();
+  response.headers_mut().insert(
+    header::CONTENT_TYPE,
+    HeaderValue::from_static("application/octet-stream"),
+  );
+  response
+    .headers_mut()
+    .insert(header::CONTENT_DISPOSITION, disposition);
+  Ok(response)
+}
+
+/// RFC 8187 `attr-char` keeps alphanumerics and these marks unencoded.
+const ATTR_CHAR: &AsciiSet = &NON_ALPHANUMERIC
+  .remove(b'!')
+  .remove(b'#')
+  .remove(b'$')
+  .remove(b'&')
+  .remove(b'+')
+  .remove(b'-')
+  .remove(b'.')
+  .remove(b'^')
+  .remove(b'_')
+  .remove(b'`')
+  .remove(b'|')
+  .remove(b'~');
+
+/// An RFC 6266 `attachment` disposition. `filename*` carries the exact name,
+/// and `filename` is an ASCII fallback for clients that ignore it, with
+/// quotes, backslashes, `%` and non-ASCII replaced by `_`.
+fn attachment_disposition(name: &str) -> HeaderValue {
+  let fallback: String = name
+    .chars()
+    .map(|c| {
+      if (c.is_ascii_graphic() || c == ' ') && !matches!(c, '"' | '\\' | '%') {
+        c
+      } else {
+        '_'
+      }
+    })
+    .collect();
+  let encoded = utf8_percent_encode(name, ATTR_CHAR);
+  HeaderValue::from_str(&format!(
+    "attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+  ))
+  .expect("printable ASCII is a valid header value")
 }
 
 async fn list_build_constituents(
@@ -385,6 +471,10 @@ pub fn router() -> Router<AppState> {
     .route(
       "/builds/{build_id}/products/{product_id}/download",
       get(download_build_product),
+    )
+    .route(
+      "/builds/{build_id}/products/{product_id}/download/{*path}",
+      get(download_build_product_file),
     )
     .route("/projects/{id}/builds", get(list_project_builds))
     .route("/builds/{id}/constituents", get(list_build_constituents))
