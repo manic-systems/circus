@@ -239,7 +239,10 @@
   }
 
   function renderEntry(entry) {
-    const url = `/c/${encodeURIComponent(entry.project)}/+/${entry.change}/${entry.patch_set}`;
+    // A release project's branch or tag has no change, so it links to its first run on circus.
+    const url = entry.ref
+      ? entry.runs[0]?.url
+      : `/c/${encodeURIComponent(entry.project)}/+/${entry.change}/${entry.patch_set}`;
     const pending = entry.runs.filter(run => run.conclusion !== 'succeeded');
     const passed = entry.runs.length - pending.length;
     const checks = el('td', {}, ...pending.map(run => renderRun(run)));
@@ -250,7 +253,7 @@
     return el(
       'tr',
       {},
-      el('td', {}, el('a', {href: url}, `${entry.change},${entry.patch_set}`)),
+      el('td', {}, el('a', {href: url}, entry.ref ?? `${entry.change},${entry.patch_set}`)),
       el('td', {}, el('a', {href: url}, entry.subject)),
       el('td', {}, entry.owner ?? ''),
       checks,
