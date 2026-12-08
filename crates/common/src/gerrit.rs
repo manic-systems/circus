@@ -8,7 +8,7 @@ use std::{
 
 /// A patchset ref, `refs/changes/<change mod 100>/<change>/<patchset>`. Gerrit
 /// serves patchset commits only under these refs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChangeRef {
   change:   NonZeroU32,
   patchset: NonZeroU32,
