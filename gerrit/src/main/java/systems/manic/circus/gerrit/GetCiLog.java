@@ -29,10 +29,16 @@ public class GetCiLog implements RestReadView<RevisionResource> {
   private final GetCiRuns ciRuns;
   private final CircusApi circus;
   private String build;
+  private boolean ansi;
 
   @Option(name = "--build", metaVar = "UUID", usage = "circus build of the patch set")
   public void setBuild(String build) {
     this.build = build;
+  }
+
+  @Option(name = "--ansi", usage = "keep the terminal escape sequences of the log")
+  public void setAnsi(boolean ansi) {
+    this.ansi = ansi;
   }
 
   @Inject
@@ -76,7 +82,7 @@ public class GetCiLog implements RestReadView<RevisionResource> {
                 Writer writer = new BufferedWriter(new OutputStreamWriter(os, UTF_8));
                 for (String line = reader.readLine(); line != null; line = reader.readLine()) {
                   for (String text : NixLog.render(line)) {
-                    writer.write(text);
+                    writer.write(ansi ? text : NixLog.plain(text));
                     writer.write('\n');
                   }
                 }
