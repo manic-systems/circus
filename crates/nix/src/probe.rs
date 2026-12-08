@@ -202,7 +202,11 @@ async fn eval_output_names(
   full_ref: &str,
   output_name: &str,
 ) -> Result<Option<Vec<String>>> {
-  let output_ref = format!("{full_ref}#{output_name}");
+  let output_ref = format!("{full_ref}#.");
+  let apply = format!(
+    "outputs: if outputs ? {output_name} then builtins.attrNames \
+     outputs.{output_name} else null"
+  );
   let output = tokio::process::Command::new("nix")
     .args([
       "--extra-experimental-features",
@@ -212,7 +216,7 @@ async fn eval_output_names(
       "--no-write-lock-file",
       &output_ref,
       "--apply",
-      "builtins.attrNames",
+      &apply,
     ])
     .kill_on_drop(true)
     .output()
@@ -222,10 +226,6 @@ async fn eval_output_names(
     })?;
 
   if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if is_missing_output(&stderr) {
-      return Ok(None);
-    }
     return Err(probe_command_error(
       &format!("nix eval {output_name}"),
       &output.stderr,
@@ -239,17 +239,9 @@ async fn eval_output_names(
     )));
   }
 
-  serde_json::from_slice(&output.stdout)
-    .map(Some)
-    .map_err(|e| {
-      Error::Eval(format!("Failed to parse flake output {output_name}: {e}"))
-    })
-}
-
-fn is_missing_output(stderr: &str) -> bool {
-  stderr.contains("does not provide attribute")
-    || stderr.contains("has no attribute")
-    || (stderr.contains("attribute") && stderr.contains("missing"))
+  serde_json::from_slice(&output.stdout).map_err(|e| {
+    Error::Eval(format!("Failed to parse flake output {output_name}: {e}"))
+  })
 }
 
 fn is_missing_flake(stderr: &str) -> bool {
@@ -294,6 +286,62 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+
+  fn probe_fixture(source: &str) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("flake.nix"), source).unwrap();
+    let full_ref = format!("path:{}", dir.path().display());
+    (dir, full_ref)
+  }
+
+  #[tokio::test]
+  #[ignore = "requires Nix with flakes and a writable store"]
+  async fn test_probe_root_outputs_without_forcing_leaves() {
+    let (_dir, full_ref) = probe_fixture(
+      r#"{
+        outputs = { self }: {
+          packages = builtins.listToAttrs (map (system: {
+            name = system;
+            value = {
+              checks = { wrong = true; };
+              devShells = { wrong = true; };
+            };
+          }) [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ]);
+          checks.x86_64-linux.job = throw "must not force check leaves";
+          hydraJobs.job = throw "must not force hydraJobs leaves";
+        };
+      }"#,
+    );
+    let result = probe_flake_outputs(&full_ref, &full_ref).await.unwrap();
+
+    assert_eq!(
+      result
+        .outputs
+        .iter()
+        .map(|output| output.path.as_str())
+        .collect::<Vec<_>>(),
+      vec!["hydraJobs", "checks", "packages"]
+    );
+    assert_eq!(result.outputs[1].systems, vec!["x86_64-linux"]);
+    assert_eq!(
+      result
+        .suggested_jobsets
+        .iter()
+        .map(|jobset| jobset.name.as_str())
+        .collect::<Vec<_>>(),
+      vec!["hydraJobs", "checks", "packages"]
+    );
+  }
+
+  #[tokio::test]
+  #[ignore = "requires Nix with flakes and a writable store"]
+  async fn test_probe_propagates_missing_attribute_in_existing_output() {
+    let (_dir, full_ref) = probe_fixture(
+      "{ outputs = { self }: { hydraJobs = self.nonexistent; }; }",
+    );
+    let error = probe_flake_outputs(&full_ref, &full_ref).await.unwrap_err();
+    assert!(matches!(error, Error::Eval(_)));
+  }
 
   #[test]
   fn test_extract_systems_typical_flake() {
