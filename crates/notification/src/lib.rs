@@ -37,7 +37,13 @@ use circus_common::{
   PgPool,
   error::CiError,
   gerrit::ChangeRef,
-  models::{Build, BuildStatus, NotificationType, Project},
+  models::{
+    Build,
+    BuildStatus,
+    DEPENDENCY_JOB_PREFIX,
+    NotificationType,
+    Project,
+  },
   repo,
 };
 use circus_config::NotificationsConfig;
@@ -762,6 +768,16 @@ async fn mirror_job_check(
   let Some(head) = pull_request_head(channel, change_ref).await else {
     return;
   };
+  let jobs = match repo::builds::list_for_evaluation(pool, build.evaluation_id)
+    .await
+  {
+    Ok(jobs) => jobs,
+    Err(e) => {
+      warn!(build_id = %build.id, "Cannot list the builds beside {}: {e}", build.id);
+      return;
+    },
+  };
+  let shown = shown_job_name(build, &jobs);
   let took = build
     .started_at
     .zip(build.completed_at)
@@ -807,8 +823,8 @@ async fn mirror_job_check(
       )
     },
   };
-  let name = format!("circus / {}", build.job_name);
-  let details_url = checks_url(channel, change_ref, Some(&build.job_name));
+  let name = format!("circus / {shown}");
+  let details_url = checks_url(channel, change_ref, Some(shown));
   let completed = matches!(state, CheckState::Completed(_));
   let check = GithubCheck {
     name: &name,
@@ -842,6 +858,33 @@ fn took(elapsed: Duration) -> String {
 }
 
 /// The Checks tab of `change_ref` in Gerrit, with `job`'s run selected.
+/// A job without its system, and a dependency by its store path name.
+fn short_name(build: &Build) -> &str {
+  let job = build.job_name.as_str();
+  if build.is_dependency() {
+    return job
+      .strip_prefix(DEPENDENCY_JOB_PREFIX)
+      .and_then(|path| path.get(33..))
+      .unwrap_or(job);
+  }
+  build
+    .system
+    .as_deref()
+    .and_then(|system| job.strip_prefix(system)?.strip_prefix('.'))
+    .unwrap_or(job)
+}
+
+/// The name Gerrit's Checks tab gives `build`, which its link selects. The
+/// circus plugin shortens every name, and keeps the full job name of any
+/// build whose short name another build of the evaluation shares.
+fn shown_job_name<'a>(build: &'a Build, evaluation: &[Build]) -> &'a str {
+  let short = short_name(build);
+  let shared = evaluation
+    .iter()
+    .any(|other| other.id != build.id && short_name(other) == short);
+  if shared { &build.job_name } else { short }
+}
+
 fn checks_url(
   channel: &GerritReviewChannel,
   change_ref: ChangeRef,

@@ -20,7 +20,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -245,16 +244,9 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
               .getAsJsonArray("items")) {
         listed.add(element.getAsJsonObject());
       }
-      Set<String> systems = new HashSet<>();
-      for (JsonObject build : listed) {
-        if (!DEPENDENCY.matcher(build.get("job_name").getAsString()).matches()) {
-          systems.add(stringOf(build, "system"));
-        }
-      }
-      String onlySystem = systems.size() == 1 ? systems.iterator().next() : null;
       List<CiRunInfo> builds = new ArrayList<>();
       for (JsonObject build : listed) {
-        builds.add(buildRun(build, onlySystem));
+        builds.add(buildRun(build));
       }
       // Gerrit needs one name per run, and matches runs across patch sets by it.
       Map<String, Long> named = new HashMap<>();
@@ -299,12 +291,16 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
         }
       }
       runs.add(run);
-      runs.addAll(builds);
+      // A dependency shows only to explain the job that it held back.
+      builds.stream()
+          .filter(
+              build -> !(build.tags.contains("dependency") && "succeeded".equals(build.conclusion)))
+          .forEach(runs::add);
     }
     return runs;
   }
 
-  private CiRunInfo buildRun(JsonObject build, String onlySystem) throws Exception {
+  private CiRunInfo buildRun(JsonObject build) throws Exception {
     CiRunInfo run = new CiRunInfo();
     String id = build.get("id").getAsString();
     String job = build.get("job_name").getAsString();
@@ -317,9 +313,7 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       run.description = "Dependency " + job.substring("drv:".length());
     } else {
       run.name =
-          system != null && system.equals(onlySystem) && job.startsWith(system + ".")
-              ? job.substring(system.length() + 1)
-              : job;
+          system != null && job.startsWith(system + ".") ? job.substring(system.length() + 1) : job;
       run.description = job;
     }
     if (system != null) {
