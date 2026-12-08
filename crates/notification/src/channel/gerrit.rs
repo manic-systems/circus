@@ -5,6 +5,7 @@ use std::{
   num::NonZeroU32,
 };
 
+use circus_common::gerrit::ChangeRef;
 use circus_http::{RequestExt as _, ResponseExt as _};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -110,6 +111,43 @@ pub struct GerritMessage {
   pub revision_number: Option<NonZeroU32>,
 }
 
+/// The GitHub pull request commit a patchset was imported from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestHead {
+  pub owner: String,
+  pub repo:  String,
+  pub sha:   String,
+}
+
+impl GerritMessage {
+  /// The commit in the GitHub plugin's "Imported GitHub Pull Request <url> at
+  /// <sha>" entry.
+  fn pull_request_head(&self) -> Option<PullRequestHead> {
+    let rest = self
+      .message
+      .lines()
+      .next()?
+      .strip_prefix("Imported GitHub Pull Request https://github.com/")?;
+    let (url, sha) = rest.split_once(" at ")?;
+    let mut parts = url.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    let pull = parts.next()?;
+    let number = parts.next()?;
+    let valid = pull == "pull"
+      && parts.next().is_none()
+      && number.parse::<u32>().is_ok()
+      && sha.len() == 40
+      && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    valid.then(|| {
+      PullRequestHead {
+        owner: owner.to_owned(),
+        repo:  repo.to_owned(),
+        sha:   sha.to_owned(),
+      }
+    })
+  }
+}
+
 #[derive(Deserialize)]
 struct GroupMember {
   #[serde(rename = "_account_id")]
@@ -175,6 +213,31 @@ impl GerritReviewChannel {
   ) -> Result<Vec<GerritMessage>, circus_http::Error> {
     let path = format!("changes/{}/messages", self.change_id(change));
     self.get_json(origin, &path).await
+  }
+
+  /// The pull request commit that patchset `change_ref` was imported from, or
+  /// `None` for a change uploaded to Gerrit directly.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the request fails or the response does not parse.
+  pub async fn pull_request_head(
+    &self,
+    origin: Origin,
+    change_ref: ChangeRef,
+  ) -> Result<Option<PullRequestHead>, circus_http::Error> {
+    let messages = self.messages(origin, change_ref.change()).await?;
+    Ok(
+      messages
+        .iter()
+        .rev()
+        .filter(|message| {
+          message
+            .revision_number
+            .is_some_and(|patchset| patchset <= change_ref.patchset())
+        })
+        .find_map(GerritMessage::pull_request_head),
+    )
   }
 
   /// Account IDs in `trusted_group`, including subgroup members.
