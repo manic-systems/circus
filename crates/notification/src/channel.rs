@@ -35,6 +35,7 @@ use crate::BuildEvent;
 mod delivery;
 mod gerrit;
 
+pub use delivery::GithubState;
 pub use gerrit::{
   GerritAccount,
   GerritChange,
@@ -44,6 +45,7 @@ pub use gerrit::{
   GerritMessage,
   GerritRevision,
   GerritVote,
+  PullRequestHead,
 };
 
 /// HTTP header carrying the HMAC-SHA256 signature of a webhook body.
@@ -121,6 +123,11 @@ pub struct GerritReviewChannel {
   pub trusted_group: String,
   /// Base URL of this circus instance, for the evaluation link.
   pub circus_url:    String,
+  /// GitHub token with commit status write access. With it, changes the
+  /// GitHub plugin imported from pull requests get their verdict as a commit
+  /// status on the pull request's head.
+  #[serde(default)]
+  pub github_token:  Option<String>,
 }
 
 impl Debug for GerritReviewChannel {
@@ -132,6 +139,10 @@ impl Debug for GerritReviewChannel {
       .field("http_password", &"[REDACTED]")
       .field("trusted_group", &self.trusted_group)
       .field("circus_url", &self.circus_url)
+      .field(
+        "github_token",
+        &self.github_token.as_ref().map(|_| "[REDACTED]"),
+      )
       .finish()
   }
 }
@@ -571,11 +582,21 @@ impl StoredChannel for GerritReviewChannel {
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.http_password = encrypt_secret(&self.http_password, key)?;
+    self.github_token = self
+      .github_token
+      .take()
+      .map(|s| encrypt_secret(&s, key))
+      .transpose()?;
     Ok(())
   }
 
   fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.http_password = decrypt_secret(&self.http_password, key)?;
+    self.github_token = self
+      .github_token
+      .take()
+      .map(|s| decrypt_secret(&s, key))
+      .transpose()?;
     Ok(())
   }
 }

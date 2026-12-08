@@ -18,6 +18,7 @@ use circus_notification::{
   GerritChangeKind,
   GerritChangeStatus,
   GerritReviewChannel,
+  GithubState,
   Origin,
 };
 use serde::Deserialize;
@@ -214,7 +215,15 @@ pub(super) async fn handle_webhook(
 
   match gate(&state, project_id, &channel, &change).await? {
     Gate::Run(change_ref) => {
-      trigger(&state, project_id, &change, change_ref, &event.kind).await
+      trigger(
+        &state,
+        project_id,
+        &channel,
+        &change,
+        change_ref,
+        &event.kind,
+      )
+      .await
     },
     Gate::Copy {
       change_ref,
@@ -397,7 +406,24 @@ async fn rerun(
   repo::gerrit_reviews::forget(&state.pool, project_id, change_ref).await?;
 
   if !evaluated {
-    return trigger(state, project_id, change, change_ref, COMMENT_ADDED).await;
+    return trigger(
+      state,
+      project_id,
+      channel,
+      change,
+      change_ref,
+      COMMENT_ADDED,
+    )
+    .await;
+  }
+  if requeued > 0 {
+    circus_notification::mirror_github_status(
+      channel,
+      change_ref,
+      GithubState::Pending,
+      "circus is running",
+    )
+    .await;
   }
   Ok(accepted(format!(
     "Re-evaluating {requeued} evaluations of {change_ref}"
@@ -407,6 +433,7 @@ async fn rerun(
 async fn trigger(
   state: &AppState,
   project_id: Uuid,
+  channel: &GerritReviewChannel,
   change: &GerritChange,
   change_ref: ChangeRef,
   event_kind: &str,
@@ -432,6 +459,15 @@ async fn trigger(
     },
   )
   .await?;
+  if triggered > 0 {
+    circus_notification::mirror_github_status(
+      channel,
+      change_ref,
+      GithubState::Pending,
+      "circus is running",
+    )
+    .await;
+  }
 
   Ok(accepted(format!(
     "Triggered {triggered} evaluations for {change_ref}"

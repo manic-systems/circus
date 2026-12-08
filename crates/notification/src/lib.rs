@@ -25,12 +25,14 @@ pub use channel::{
   GerritReviewChannel,
   GerritRevision,
   GerritVote,
+  GithubState,
   NotificationChannel,
   Origin,
 };
 use circus_common::{
   PgPool,
   error::CiError,
+  gerrit::ChangeRef,
   models::{Build, BuildStatus, NotificationType, Project},
   repo,
 };
@@ -687,6 +689,41 @@ pub async fn post_gerrit_verdicts(pool: &PgPool, encryption_key: Option<&str>) {
   }
 }
 
+/// Set the `circus` status on the GitHub pull request `change_ref` was
+/// imported from, when the channel has a GitHub token and it was imported.
+pub async fn mirror_github_status(
+  channel: &GerritReviewChannel,
+  change_ref: ChangeRef,
+  state: GithubState,
+  description: &str,
+) {
+  if channel.github_token.is_none() {
+    return;
+  }
+  let head = match channel.pull_request_head(Origin::Project, change_ref).await
+  {
+    Ok(Some(head)) => head,
+    Ok(None) => return,
+    Err(e) => {
+      warn!(%change_ref, "Cannot read the pull request of {change_ref}: {}", ErrorChain(&e));
+      return;
+    },
+  };
+  let target_url = format!(
+    "{}/c/{}/+/{}/{}",
+    channel.base_url.trim_end_matches('/'),
+    channel.project,
+    change_ref.change(),
+    change_ref.patchset()
+  );
+  if let Err(e) = channel
+    .post_github_status(Origin::Project, &head, state, description, &target_url)
+    .await
+  {
+    warn!(%change_ref, "Cannot set the GitHub status of {change_ref}: {e}");
+  }
+}
+
 /// Claim `verdict` and vote it with `message` as the change log entry.
 ///
 /// A failure that Gerrit may have recorded keeps the claim, so that verdict is
@@ -716,7 +753,16 @@ pub async fn post_gerrit_verdict(
     )
     .await;
   let recorded = match posted {
-    Ok(()) => repo::gerrit_reviews::mark_posted(pool, verdict).await,
+    Ok(()) => {
+      let (state, description) = if verdict.passed {
+        (GithubState::Success, "circus passed")
+      } else {
+        (GithubState::Failure, "circus failed")
+      };
+      mirror_github_status(channel, verdict.change_ref, state, description)
+        .await;
+      repo::gerrit_reviews::mark_posted(pool, verdict).await
+    },
     Err(e) if review_not_recorded(&e) => {
       warn!(change_ref = %verdict.change_ref, "Gerrit review failed, retrying later: {}", ErrorChain(&e));
       repo::gerrit_reviews::release(pool, verdict).await

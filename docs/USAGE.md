@@ -878,6 +878,13 @@ while it is the latest message on the change.
 Builds of `unsupported_system` do not count toward the vote. A patchset where no
 build ran and evaluation succeeded gets no vote.
 
+With `github_token` set (a token that can write commit statuses, usually from
+`secret_files`), changes the Gerrit GitHub plugin imported from a pull request
+also get a `circus` commit status on the pull request's head: pending when
+their evaluations start, then success or failure with the verdict, linking to
+the patchset in Gerrit. The head comes from the plugin's "Imported GitHub Pull
+Request <url> at <sha>" change log entry.
+
 ### Channels and Releases
 
 Channels publish selected evaluations as named streams. Admins can create,

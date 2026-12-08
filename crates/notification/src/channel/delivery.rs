@@ -26,6 +26,7 @@ use super::{
   GitlabStatusChannel,
   Notifier,
   Origin,
+  PullRequestHead,
   RESERVED_HEADERS,
   SIGNATURE_HEADER,
   SlackChannel,
@@ -160,7 +161,66 @@ struct VerifiedLabel {
   verified: i8,
 }
 
+/// A GitHub commit status state.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GithubState {
+  Pending,
+  Success,
+  Failure,
+}
+
+#[derive(Serialize)]
+struct GithubStatusInput<'a> {
+  state:       GithubState,
+  target_url:  &'a str,
+  description: &'a str,
+  context:     &'static str,
+}
+
 impl GerritReviewChannel {
+  /// Set the `circus` commit status on `head`, linking to `target_url`.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the channel has no GitHub token, or GitHub rejects
+  /// the status.
+  pub async fn post_github_status(
+    &self,
+    origin: Origin,
+    head: &PullRequestHead,
+    state: GithubState,
+    description: &str,
+    target_url: &str,
+  ) -> Result<(), String> {
+    let Some(token) = &self.github_token else {
+      return Err("gerrit_review has no github_token".to_owned());
+    };
+    let url = format!(
+      "https://api.github.com/repos/{}/{}/statuses/{}",
+      head.owner, head.repo, head.sha
+    );
+    let body = GithubStatusInput {
+      state,
+      target_url,
+      description,
+      context: "circus",
+    };
+    let resp = crate::http_client(origin)
+      .post(&url)
+      .bearer_auth(token)
+      .header("Accept", "application/vnd.github+json")
+      .header("X-GitHub-Api-Version", circus_http::GITHUB_API_VERSION)
+      .json(&body)
+      .send_checked()
+      .await
+      .map_err(|e| format!("GitHub status failed: {}", ErrorChain(&e)))?;
+    let rate_limit =
+      super::super::extract_rate_limit_from_headers(resp.headers());
+    super::super::apply_github_rate_limit(rate_limit).await;
+    Ok(())
+  }
+
   /// Vote Verified on the patchset `revision` of `change_ref`, with
   /// `message` as the change log entry.
   ///
