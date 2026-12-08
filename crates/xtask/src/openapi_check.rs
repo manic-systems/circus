@@ -180,10 +180,12 @@ fn is_absolute_public_path(path: &str) -> bool {
 }
 
 fn normalize_path(path: &str) -> String {
-  if path.len() > 1 && path.ends_with('/') {
-    path.trim_end_matches('/').to_string()
+  // OpenAPI has no catch-all parameter, so axum's `{*path}` is `{path}` there.
+  let normalized = path.replace("{*", "{");
+  if normalized.len() > 1 && normalized.ends_with('/') {
+    normalized.trim_end_matches('/').to_string()
   } else {
-    path.to_string()
+    normalized
   }
 }
 

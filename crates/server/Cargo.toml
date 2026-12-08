@@ -17,6 +17,7 @@ hmac.workspace                = true
 jiff.workspace                = true
 misstep.workspace             = true
 parking_lot.workspace         = true
+percent-encoding.workspace    = true
 pound.workspace               = true
 reqwest.workspace             = true
 ring.workspace                = true

@@ -52,10 +52,12 @@ fn routes_dir() -> PathBuf {
 }
 
 fn normalize_path(p: &str) -> String {
-  if p.len() > 1 && p.ends_with('/') {
-    p.trim_end_matches('/').to_string()
+  // OpenAPI has no catch-all parameter, so axum's `{*path}` is `{path}` there.
+  let normalized = p.replace("{*", "{");
+  if normalized.len() > 1 && normalized.ends_with('/') {
+    normalized.trim_end_matches('/').to_string()
   } else {
-    p.to_string()
+    normalized
   }
 }
 
