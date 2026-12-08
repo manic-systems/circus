@@ -6,7 +6,6 @@ import com.google.gerrit.common.Nullable;
 import com.google.gerrit.extensions.annotations.PluginName;
 import com.google.gerrit.extensions.restapi.Response;
 import com.google.gerrit.extensions.restapi.RestReadView;
-import com.google.gerrit.extensions.restapi.Url;
 import com.google.gerrit.server.change.RevisionResource;
 import com.google.gerrit.server.config.CanonicalWebUrl;
 import com.google.gson.JsonElement;
@@ -121,14 +120,14 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     if (webUrl == null) {
       return Response.ok(runs);
     }
+    // The log viewer's screen, which reads the change, patch set, and build from its path.
     String logs =
         String.format(
-            "%schanges/%s~%d/revisions/%d/%s~log?build=",
+            "%sx/%s/log/%d/%d/",
             webUrl,
-            Url.encode(revision.getProject().get()),
+            pluginName,
             revision.getChange().getChangeId(),
-            revision.getPatchSet().number(),
-            pluginName);
+            revision.getPatchSet().number());
     List<CiRunInfo> linked = new ArrayList<>();
     for (CiRunInfo run : runs) {
       CiRunInfo copy = new CiRunInfo(run);

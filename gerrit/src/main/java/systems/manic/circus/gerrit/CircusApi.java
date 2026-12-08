@@ -20,7 +20,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 /** Reads circus's REST API at {@code plugin.circus-checks.url}. */
 @Singleton
@@ -41,7 +40,6 @@ public class CircusApi {
 
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
   private static final int MAX_LINE_CHARS = 500;
-  private static final Pattern ANSI_ESCAPE = Pattern.compile("\u001b\\[[0-9;?]*[ -/]*[@-~]");
 
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
   private final Optional<String> url;
@@ -110,7 +108,7 @@ public class CircusApi {
           if (tail.size() == lines) {
             tail.removeFirst();
           }
-          String plain = ANSI_ESCAPE.matcher(text).replaceAll("");
+          String plain = NixLog.plain(text);
           tail.addLast(
               plain.length() > MAX_LINE_CHARS ? plain.substring(0, MAX_LINE_CHARS) : plain);
         }
