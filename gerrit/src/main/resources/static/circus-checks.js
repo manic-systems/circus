@@ -58,13 +58,22 @@
             {
               category: CATEGORIES[run.conclusion ?? ''] ?? 'ERROR',
               summary: (run.conclusion ?? 'completed').replaceAll('_', ' '),
-              message: run.log ? '```\n' + run.log.replaceAll('```', "'''") + '\n```' : undefined,
+              message: run.log ? messageOf(run.log) : undefined,
               tags: (run.tags ?? []).map(name => ({name})),
               links: linksOf(run),
             },
           ]
         : [],
     };
+  }
+
+  // Gerrit previews a collapsed result with the message's raw text, and gr-circus-result shows
+  // the log when it expands, so the message is the line that says what went wrong.
+  function messageOf(log) {
+    const lines = log.split('\n');
+    const lead =
+      lines.find(line => line.startsWith('error:')) ?? lines.findLast(line => line.trim()) ?? '';
+    return lead.trim().replace(/\/nix\/store\/[0-9a-z]{32}-/g, '');
   }
 
   function linksOf(run) {
@@ -321,6 +330,12 @@
     .l.target {
       background: var(--error-background);
     }
+    :host(.inline) {
+      padding: 0;
+    }
+    :host(.inline) .log {
+      max-height: 24em;
+    }
     .b { font-weight: bold; }
     .d { opacity: 0.7; }
     .i { font-style: italic; }
@@ -381,27 +396,80 @@
         el('a', {href: `${base}${raw}`, target: '_blank'}, 'Raw log'),
         run.url ? el('a', {href: run.url, target: '_blank'}, 'circus') : '',
       );
-      const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
-      const html = ansiToHtml(lines);
-      this.log = el('div', {class: 'log'});
-      this.log.innerHTML = html.map(line => `<div class="l">${line}</div>`).join('');
+      this.log = logOf(text);
       this.classList.toggle('dark', isDark());
       root.replaceChildren(el('style', {}, LOG_STYLE), header, this.log);
       this.fit();
-      const target = tone === 'failed' ? lines.findIndex(line => ERROR_LINE.test(plain(line))) : -1;
-      if (target >= 0) {
-        const line = this.log.children[target];
-        line.classList.add('target');
-        this.log.scrollTop = line.offsetTop - this.log.clientHeight / 3;
-      } else {
-        this.log.scrollTop = this.log.scrollHeight;
-      }
+      scrollToError(this.log, tone === 'failed');
     }
 
     fit() {
       if (!this.log) return;
       const top = this.log.getBoundingClientRect().top;
       this.log.style.height = `${Math.max(200, window.innerHeight - top - 16)}px`;
+    }
+  }
+
+  /** Shows the log of a circus result in its expanded row on the Checks tab, with its colors. */
+  class GrCircusResult extends HTMLElement {
+    set result(result) {
+      if (result === this.current) return;
+      this.current = result;
+      this.load();
+    }
+
+    async load() {
+      const result = this.current;
+      if (!this.shadowRoot) this.attachShadow({mode: 'open'});
+      const root = this.shadowRoot;
+      const path = (result?.links ?? [])
+        .map(link => LOG_PATH.exec(new URL(link.url, window.location.href).pathname))
+        .find(Boolean);
+      if (!path) {
+        root.replaceChildren(el('pre', {}, result?.message ?? ''));
+        return;
+      }
+      const [, change, patchset, build] = path;
+      const name = encodeURIComponent(this.plugin.getPluginName());
+      const raw = `/changes/${change}/revisions/${patchset}/${name}~log?build=${build}&ansi`;
+      root.replaceChildren(el('style', {}, LOG_STYLE), el('p', {class: 'empty'}, 'Loading'));
+      let text;
+      try {
+        const response = await this.plugin.restApi().fetch('GET', raw);
+        text = await response.text();
+        if (!response.ok) throw new Error(text);
+      } catch (e) {
+        root.lastChild.textContent = `Cannot load the log: ${e}`;
+        return;
+      }
+      if (result !== this.current) return;
+      const log = logOf(text);
+      this.classList.add('inline');
+      this.classList.toggle('dark', isDark());
+      root.replaceChildren(el('style', {}, LOG_STYLE), log);
+      scrollToError(log, result.category === 'ERROR');
+    }
+  }
+
+  function logOf(text) {
+    const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
+    const log = el('div', {class: 'log'});
+    log.innerHTML = ansiToHtml(lines)
+      .map(line => `<div class="l">${line}</div>`)
+      .join('');
+    return log;
+  }
+
+  function scrollToError(log, failed) {
+    const target = failed
+      ? [...log.children].findIndex(line => ERROR_LINE.test(line.textContent))
+      : -1;
+    if (target >= 0) {
+      const line = log.children[target];
+      line.classList.add('target');
+      log.scrollTop = line.offsetTop - log.clientHeight / 3;
+    } else {
+      log.scrollTop = log.scrollHeight;
     }
   }
 
@@ -416,10 +484,6 @@
   const ESCAPES = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'};
   // CSI sequences, of which only SGR (ending in m) changes how text looks.
   const CSI = /\x1b\[([0-9;:?]*)[ -/]*([@-~])/g;
-
-  function plain(line) {
-    return line.replace(CSI, '');
-  }
 
   function escape(text) {
     return text.replace(/[&<>"]/g, c => ESCAPES[c]).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
@@ -506,10 +570,12 @@
 
   customElements.define('gr-circus-ci-queue', GrCircusCiQueue);
   customElements.define('gr-circus-log', GrCircusLog);
+  customElements.define('gr-circus-result', GrCircusResult);
 
   window.Gerrit.install(plugin => {
     plugin.checks().register(new CircusChecksProvider(plugin), {fetchPollingIntervalSeconds: 30});
     plugin.screen('ci', 'gr-circus-ci-queue');
     plugin.screen('log', 'gr-circus-log');
+    plugin.registerCustomComponent('check-result-expanded', 'gr-circus-result', {replace: true});
   });
 })();
