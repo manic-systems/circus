@@ -374,18 +374,23 @@ async fn serve_one(
   let registered_machine: Arc<parking_lot::Mutex<Option<RegisteredAgent>>> =
     Arc::new(parking_lot::Mutex::new(None));
   let closed = CancellationToken::new();
+  let sink_opened = CancellationToken::new();
 
   tokio::task::spawn_local({
     let slot = Arc::downgrade(&registered_machine);
     let deadline_closed = closed.clone();
+    let sink_opened = sink_opened.clone();
     async move {
       tokio::select! {
         () = tokio::time::sleep(REGISTER_DEADLINE) => {},
         () = deadline_closed.cancelled() => return,
+        () = sink_opened.cancelled() => return,
       }
-      let unregistered = slot
-        .upgrade()
-        .is_some_and(|machine| machine.lock().is_none());
+      // Both may be ready at once, and select! picks either.
+      let unregistered = !sink_opened.is_cancelled()
+        && slot
+          .upgrade()
+          .is_some_and(|machine| machine.lock().is_none());
       if unregistered {
         tracing::debug!(?peer, "closing rpc connection that never registered");
         deadline_closed.cancel();
@@ -400,6 +405,7 @@ async fn serve_one(
     db_pool.clone(),
     Arc::clone(&registered_machine),
     closed.clone(),
+    sink_opened,
   )
   .await;
   closed.cancel();
@@ -442,6 +448,7 @@ async fn run_rpc(
   db_pool: PgPool,
   registered_machine: Arc<parking_lot::Mutex<Option<RegisteredAgent>>>,
   closed: CancellationToken,
+  sink_opened: CancellationToken,
 ) -> misstep::Result<()> {
   if let Some(tls) = cfg.tls.as_ref() {
     let stream = tokio::select! {
@@ -463,6 +470,7 @@ async fn run_rpc(
       registered_machine,
       peer_cert,
       closed: closed.clone(),
+      sink_opened,
     };
     let runner_cap: runner::Client = capnp_rpc::new_client(runner_impl);
     let rpc = RpcSystem::new(Box::new(network), Some(runner_cap.client));
@@ -485,6 +493,7 @@ async fn run_rpc(
       registered_machine,
       peer_cert: PeerCertIdentity::default(),
       closed: closed.clone(),
+      sink_opened,
     };
     let runner_cap: runner::Client = capnp_rpc::new_client(runner_impl);
     let rpc = RpcSystem::new(Box::new(network), Some(runner_cap.client));
@@ -573,6 +582,9 @@ struct RunnerImpl {
   /// Client certificate identity, if one was presented.
   peer_cert:          PeerCertIdentity,
   closed:             CancellationToken,
+  /// Upload connections never register, so a sink exempts them from the
+  /// deadline.
+  sink_opened:        CancellationToken,
 }
 
 impl RunnerImpl {
@@ -1328,6 +1340,7 @@ impl runner::Server for RunnerImpl {
     mut results: runner::OpenOutputSinkResults,
   ) -> Promise<(), capnp::Error> {
     let output_sinks = Arc::clone(&self.cfg.output_sinks);
+    let sink_opened = self.sink_opened.clone();
     Promise::from_future(async move {
       let pr = params.get()?;
       let build_id =
@@ -1346,6 +1359,7 @@ impl runner::Server for RunnerImpl {
           ));
         },
       };
+      sink_opened.cancel();
       results
         .get()
         .set_sink(capnp_rpc::new_client::<output_sink::Client, _>(sink));
