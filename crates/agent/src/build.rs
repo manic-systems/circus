@@ -14,7 +14,7 @@ use nix::sys::statvfs::statvfs;
 use tokio::{
   io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, BufWriter},
   process::{Child, Command},
-  sync::mpsc,
+  sync::{OnceCell, mpsc},
   task::{JoinError, JoinHandle},
   time::{MissedTickBehavior, interval, timeout},
 };
@@ -128,7 +128,7 @@ pub async fn run(
       fetch_drv_from_cache(&opts).await;
     }
   }
-  let (cmd, mode) = daemon_command(&opts)?;
+  let (cmd, mode) = daemon_command(&opts).await?;
   let mut cmd = crate::sandbox::wrap_command(opts.rootless, cmd)?;
   cmd.stdin(Stdio::piped());
   run_command(cmd, mode, &opts, Tunables::default(), log_sink, cancel).await
@@ -209,18 +209,65 @@ async fn fetch_drv_from_cache(opts: &BuildOptions<'_>) {
   }
 }
 
+/// Nix 2.36 added `--process-ops` and older daemons and Lix reject it.
+async fn supports_process_ops(rootless: bool) -> bool {
+  static SUPPORTED: OnceCell<bool> = OnceCell::const_new();
+
+  *SUPPORTED
+    .get_or_init(|| {
+      async {
+        let Ok(mut cmd) =
+          crate::sandbox::nix_command(rootless, NixTool::NixDaemon)
+        else {
+          return false;
+        };
+        cmd.arg("--version");
+        let output = match crate::sandbox::wrap_command(rootless, cmd) {
+          Ok(mut cmd) => cmd.stdin(Stdio::null()).output().await,
+          Err(e) => Err(e),
+        };
+        match output {
+          Ok(o) => has_process_ops(&String::from_utf8_lossy(&o.stdout)),
+          Err(e) => {
+            tracing::warn!("nix-daemon --version failed to spawn: {e}");
+            false
+          },
+        }
+      }
+    })
+    .await
+}
+
+fn has_process_ops(version: &str) -> bool {
+  if version.contains("Lix") {
+    return false;
+  }
+  let Some(number) = version.split_whitespace().last() else {
+    return false;
+  };
+  let mut parts = number.split('.').map(|part| {
+    part
+      .trim_end_matches(|c: char| !c.is_ascii_digit())
+      .parse::<u32>()
+  });
+  let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+    return false;
+  };
+  (major, minor) >= (2, 36)
+}
+
 /// Settings go on the daemon's command line instead of through `SetOptions`,
 /// so a stdio daemon proxying to the system one forwards them under the same
-/// trust rules `nix-store` had.
-fn daemon_command(
+/// trust rules `nix-store` had. Since Nix 2.36 that proxy splices the
+/// connection through untouched and drops them unless `--process-ops` is set.
+async fn daemon_command(
   opts: &BuildOptions<'_>,
 ) -> misstep::Result<(Command, BuildMode)> {
-  let mut args = vec![
-    "--stdio".to_owned(),
-    "--option".into(),
-    "builders".into(),
-    String::new(),
-  ];
+  let mut args = vec!["--stdio".to_owned()];
+  if supports_process_ops(opts.rootless).await {
+    args.push("--process-ops".into());
+  }
+  args.extend(["--option".into(), "builders".into(), String::new()]);
   // Substitute the drv closure from the runner's cache.
   if !opts.cache_substituter.is_empty() {
     args.push("--option".into());
