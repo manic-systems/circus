@@ -170,7 +170,7 @@ pub struct ServerConfig {
   pub oidc:               Option<Arc<super::oidc::OidcVerifier>>,
   uploads:                Arc<parking_lot::Mutex<HashMap<Uuid, BuildUploads>>>,
   /// Mints `GitToken` secrets for effects that request one.
-  pub github_app:         Option<Arc<crate::github_app::GithubApp>>,
+  pub github_app:         Option<Arc<circus_common::github_app::GithubApp>>,
   /// `build_id` -> (`outputToken`, sink) for builds streaming outputs back.
   output_sinks:
     Arc<parking_lot::Mutex<HashMap<Uuid, (String, OutputSinkImpl)>>>,
@@ -289,7 +289,7 @@ impl ServerConfig {
   #[must_use]
   pub fn with_github_app(
     mut self,
-    app: Option<Arc<crate::github_app::GithubApp>>,
+    app: Option<Arc<circus_common::github_app::GithubApp>>,
   ) -> Self {
     self.github_app = app;
     self
@@ -2307,7 +2307,13 @@ async fn effect_git_token(
   let app = cfg.github_app.as_ref().ok_or_else(|| {
     misstep::report!("queue_runner.github_app is not configured")
   })?;
-  app.repository_token(&effect.owner, &effect.repo).await
+  app
+    .repository_token(
+      &effect.owner,
+      &effect.repo,
+      circus_common::github_app::TokenPermission::Contents,
+    )
+    .await
 }
 
 fn set_effect_options(

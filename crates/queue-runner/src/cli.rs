@@ -243,7 +243,7 @@ where
   let github_app = qr_config
     .github_app
     .as_ref()
-    .map(|app| crate::github_app::GithubApp::new(app).map(Arc::new))
+    .map(|app| circus_common::github_app::GithubApp::new(app).map(Arc::new))
     .transpose()?;
   let rpc_failure = if let Some(rpc_cfg) = qr_config.rpc.clone() {
     Some(spawn_rpc_thread(
@@ -483,7 +483,7 @@ fn spawn_rpc_thread(
   work_dir: PathBuf,
   cache_cfg: CacheUploadConfig,
   signing_cfg: SigningConfig,
-  github_app: Option<Arc<crate::github_app::GithubApp>>,
+  github_app: Option<Arc<circus_common::github_app::GithubApp>>,
   pool: Arc<AgentPool>,
   db_pool: circus_common::PgPool,
 ) -> misstep::Result<oneshot::Receiver<misstep::Report>> {
@@ -514,7 +514,7 @@ fn run_rpc_thread(
   work_dir: &Path,
   cache_cfg: &CacheUploadConfig,
   signing_cfg: SigningConfig,
-  github_app: Option<Arc<crate::github_app::GithubApp>>,
+  github_app: Option<Arc<circus_common::github_app::GithubApp>>,
   pool: Arc<AgentPool>,
   db_pool: circus_common::PgPool,
 ) -> misstep::Result<()> {
