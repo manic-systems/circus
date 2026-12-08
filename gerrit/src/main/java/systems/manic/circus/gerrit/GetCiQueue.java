@@ -34,13 +34,17 @@ import java.util.concurrent.ExecutionException;
  */
 @Singleton
 public class GetCiQueue implements RestReadView<ConfigResource> {
-  /** A patch set that circus evaluates and that waits for its vote. */
+  /** A patch set, or a branch or tag of the release project, that circus evaluates. */
   public static class CiQueueEntry {
     public String project;
-    public int change;
-    public int patchSet;
+    public Integer change;
+    public Integer patchSet;
     public String subject;
     public String owner;
+
+    /** The branch or tag of a release project's evaluation, which has no change. */
+    public String ref;
+
     public List<GetCiRuns.CiRunInfo> runs;
   }
 
@@ -99,11 +103,50 @@ public class GetCiQueue implements RestReadView<ConfigResource> {
           }
         }
       }
+      if (ci.releaseProject() != null) {
+        queue.addAll(releasesOf(ci));
+      }
     }
     queue.sort(
-        Comparator.comparingInt((CiQueueEntry entry) -> entry.change)
-            .thenComparingInt(entry -> entry.patchSet));
+        Comparator.comparing((CiQueueEntry entry) -> entry.ref == null)
+            .thenComparing(entry -> entry.change, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(entry -> entry.patchSet, Comparator.nullsFirst(Comparator.naturalOrder())));
     return Response.ok(queue);
+  }
+
+  /** The release project's branch and tag evaluations whose builds or effects still run. */
+  private List<CiQueueEntry> releasesOf(CiConfig ci) throws Exception {
+    CiConfig release =
+        new CiConfig(ci.releaseProject(), ci.label(), ci.trustedGroup(), null);
+    List<CiQueueEntry> entries = new ArrayList<>();
+    Set<String> seen = new LinkedHashSet<>();
+    for (String jobset : ciRuns.jobsetsOf(release).keySet()) {
+      for (JsonElement element : evaluationsOf(jobset)) {
+        JsonObject evaluation = element.getAsJsonObject();
+        String sha = evaluation.get("commit_hash").getAsString();
+        if (!seen.add(sha)) {
+          continue;
+        }
+        List<GetCiRuns.CiRunInfo> runs = ciRuns.runsOf(release, sha);
+        if (runs.stream().allMatch(run -> run.status.equals("completed"))) {
+          continue;
+        }
+        JsonElement branch = evaluation.get("pr_head_branch");
+        JsonElement action = evaluation.get("pr_action");
+        CiQueueEntry entry = new CiQueueEntry();
+        entry.project = ci.releaseProject();
+        entry.ref =
+            branch != null && !branch.isJsonNull()
+                ? branch.getAsString()
+                : action != null && !action.isJsonNull()
+                    ? action.getAsString().replaceFirst("^tag:", "")
+                    : sha.substring(0, 12);
+        entry.subject = sha.substring(0, 12);
+        entry.runs = runs;
+        entries.add(entry);
+      }
+    }
+    return entries;
   }
 
   private CiQueueEntry entryOf(int number, String sha) {
