@@ -238,10 +238,278 @@
     return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   }
 
+  const LOG_STYLE = `
+    :host {
+      display: block;
+      padding: var(--spacing-l) var(--spacing-xl);
+      font-family: var(--font-family);
+      font-size: var(--font-size-normal);
+      color: var(--primary-text-color);
+      --fg0: #24292f; --fg1: #cf222e; --fg2: #116329; --fg3: #9a6700;
+      --fg4: #0550ae; --fg5: #8250df; --fg6: #1b7c83; --fg7: #6e7781;
+      --fg8: #57606a; --fg9: #a40e26; --fg10: #1a7f37; --fg11: #633c01;
+      --fg12: #218bff; --fg13: #a475f9; --fg14: #3192aa; --fg15: #8c959f;
+    }
+    :host(.dark) {
+      --fg0: #484f58; --fg1: #ff7b72; --fg2: #3fb950; --fg3: #d29922;
+      --fg4: #58a6ff; --fg5: #bc8cff; --fg6: #39c5cf; --fg7: #b1bac4;
+      --fg8: #6e7681; --fg9: #ffa198; --fg10: #56d364; --fg11: #e3b341;
+      --fg12: #79c0ff; --fg13: #d2a8ff; --fg14: #56d4dd; --fg15: #ffffff;
+    }
+    header {
+      align-items: baseline;
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--spacing-m);
+      margin-bottom: var(--spacing-m);
+    }
+    h1 {
+      font-size: var(--font-size-h1);
+      font-weight: var(--font-weight-h1);
+      margin: 0;
+    }
+    a {
+      color: var(--link-color);
+      text-decoration: none;
+    }
+    .status {
+      border-radius: var(--border-radius);
+      font-size: var(--font-size-small);
+      padding: 0 var(--spacing-s);
+    }
+    .queued {
+      background: var(--warning-background);
+    }
+    .in_progress {
+      background: var(--info-background);
+    }
+    .succeeded {
+      background: var(--success-background);
+    }
+    .failed {
+      background: var(--error-background);
+    }
+    .empty {
+      color: var(--deemphasized-text-color);
+    }
+    .log {
+      background: var(--background-color-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: var(--border-radius);
+      counter-reset: line;
+      font-family: var(--monospace-font-family);
+      font-size: var(--font-size-mono);
+      line-height: var(--line-height-mono);
+      overflow: auto;
+      padding: var(--spacing-s) 0;
+    }
+    .l {
+      min-height: var(--line-height-mono);
+      padding-right: var(--spacing-m);
+      white-space: pre;
+    }
+    .l::before {
+      color: var(--deemphasized-text-color);
+      content: counter(line);
+      counter-increment: line;
+      display: inline-block;
+      margin-right: var(--spacing-m);
+      min-width: 5ch;
+      text-align: right;
+      user-select: none;
+    }
+    .l.target {
+      background: var(--error-background);
+    }
+    .b { font-weight: bold; }
+    .d { opacity: 0.7; }
+    .i { font-style: italic; }
+    .u { text-decoration: underline; }
+  `;
+
+  const LOG_PATH = /\/x\/[^/]+\/log\/(\d+)\/(\d+)\/([0-9a-fA-F-]{36})\/?$/;
+  const ERROR_LINE = /^\s*error(\[|:)/i;
+
+  /** Shows the full log of a circus build of a patch set, with its colors. */
+  class GrCircusLog extends HTMLElement {
+    connectedCallback() {
+      if (!this.shadowRoot) this.attachShadow({mode: 'open'});
+      this.onResize = () => this.fit();
+      window.addEventListener('resize', this.onResize);
+      this.load();
+    }
+
+    disconnectedCallback() {
+      window.removeEventListener('resize', this.onResize);
+    }
+
+    async load() {
+      const root = this.shadowRoot;
+      root.replaceChildren(el('style', {}, LOG_STYLE), el('p', {class: 'empty'}, 'Loading'));
+      const path = LOG_PATH.exec(window.location.pathname);
+      if (!path) {
+        root.lastChild.textContent = 'This is not the address of a build log.';
+        return;
+      }
+      const [, change, patchset, build] = path;
+      const name = encodeURIComponent(this.plugin.getPluginName());
+      const revision = `/changes/${change}/revisions/${patchset}`;
+      const raw = `${revision}/${name}~log?build=${build}`;
+      document.title = 'Log';
+      let runs;
+      let text;
+      try {
+        const response = await this.plugin.restApi().fetch('GET', `${raw}&ansi`);
+        text = await response.text();
+        if (!response.ok) throw new Error(text);
+        runs = (await this.plugin.restApi().get(`${revision}/${name}~ci-runs`)) ?? [];
+      } catch (e) {
+        root.lastChild.textContent = `Cannot load the log: ${e}`;
+        return;
+      }
+      const run = runs.find(r => r.log_url?.endsWith(`/${build}`)) ?? {name: build};
+      document.title = `${run.name} log`;
+      const state = run.status === 'completed' ? (run.conclusion ?? 'completed') : run.status;
+      const tone = ['queued', 'in_progress', 'succeeded'].includes(state) ? state : 'failed';
+      const base = window.CANONICAL_PATH ?? '';
+      const header = el(
+        'header',
+        {},
+        el('h1', {}, run.name),
+        state ? el('span', {class: `status ${tone}`}, state.replaceAll('_', ' ')) : '',
+        el('a', {href: `${base}/c/${change}/${patchset}`}, `Change ${change},${patchset}`),
+        el('a', {href: `${base}${raw}`, target: '_blank'}, 'Raw log'),
+        run.url ? el('a', {href: run.url, target: '_blank'}, 'circus') : '',
+      );
+      const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
+      const html = ansiToHtml(lines);
+      this.log = el('div', {class: 'log'});
+      this.log.innerHTML = html.map(line => `<div class="l">${line}</div>`).join('');
+      this.classList.toggle('dark', isDark());
+      root.replaceChildren(el('style', {}, LOG_STYLE), header, this.log);
+      this.fit();
+      const target = tone === 'failed' ? lines.findIndex(line => ERROR_LINE.test(plain(line))) : -1;
+      if (target >= 0) {
+        const line = this.log.children[target];
+        line.classList.add('target');
+        this.log.scrollTop = line.offsetTop - this.log.clientHeight / 3;
+      } else {
+        this.log.scrollTop = this.log.scrollHeight;
+      }
+    }
+
+    fit() {
+      if (!this.log) return;
+      const top = this.log.getBoundingClientRect().top;
+      this.log.style.height = `${Math.max(200, window.innerHeight - top - 16)}px`;
+    }
+  }
+
+  function isDark() {
+    const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+    if (!rgb) return false;
+    const [r, g, b] = rgb.map(Number);
+    return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+  }
+
+  const PLAIN_STYLE = {fg: null, bg: null, b: false, d: false, i: false, u: false};
+  const ESCAPES = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'};
+  // CSI sequences, of which only SGR (ending in m) changes how text looks.
+  const CSI = /\x1b\[([0-9;:?]*)[ -/]*([@-~])/g;
+
+  function plain(line) {
+    return line.replace(CSI, '');
+  }
+
+  function escape(text) {
+    return text.replace(/[&<>"]/g, c => ESCAPES[c]).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+  }
+
+  /** Returns the lines as HTML, with the colors and weights that their SGR sequences set. */
+  function ansiToHtml(lines) {
+    const style = {...PLAIN_STYLE};
+    return lines.map(line => {
+      let out = '';
+      let last = 0;
+      for (const match of line.matchAll(CSI)) {
+        out += styled(escape(line.slice(last, match.index)), style);
+        if (match[2] === 'm') applySgr(style, match[1]);
+        last = match.index + match[0].length;
+      }
+      return out + styled(escape(line.slice(last)), style);
+    });
+  }
+
+  function styled(html, style) {
+    if (!html) return '';
+    const classes = ['b', 'd', 'i', 'u'].filter(flag => style[flag]);
+    const css = [];
+    if (style.fg !== null) css.push(`color:${colorOf(style.fg)}`);
+    if (style.bg !== null) css.push(`background:${colorOf(style.bg)}`);
+    if (classes.length === 0 && css.length === 0) return html;
+    const attributes = [
+      classes.length ? `class="${classes.join(' ')}"` : '',
+      css.length ? `style="${css.join(';')}"` : '',
+    ];
+    return `<span ${attributes.join(' ')}>${html}</span>`;
+  }
+
+  function colorOf(color) {
+    return typeof color === 'number' ? `var(--fg${color})` : color;
+  }
+
+  function applySgr(style, params) {
+    const codes = params === '' ? [0] : params.split(/[;:]/).map(Number);
+    for (let i = 0; i < codes.length; i++) {
+      const code = codes[i];
+      if (code === 0) Object.assign(style, PLAIN_STYLE);
+      else if (code === 1) style.b = true;
+      else if (code === 2) style.d = true;
+      else if (code === 3) style.i = true;
+      else if (code === 4) style.u = true;
+      else if (code === 22) style.b = style.d = false;
+      else if (code === 23) style.i = false;
+      else if (code === 24) style.u = false;
+      else if (code >= 30 && code <= 37) style.fg = code - 30;
+      else if (code === 39) style.fg = null;
+      else if (code >= 40 && code <= 47) style.bg = code - 40;
+      else if (code === 49) style.bg = null;
+      else if (code >= 90 && code <= 97) style.fg = code - 90 + 8;
+      else if (code >= 100 && code <= 107) style.bg = code - 100 + 8;
+      else if (code === 38 || code === 48) {
+        let color = null;
+        if (codes[i + 1] === 5) {
+          color = color256(codes[i + 2]);
+          i += 2;
+        } else if (codes[i + 1] === 2) {
+          color = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+          i += 4;
+        }
+        if (code === 38) style.fg = color;
+        else style.bg = color;
+      }
+    }
+  }
+
+  function color256(index) {
+    if (!(index >= 0 && index <= 255)) return null;
+    if (index < 16) return index;
+    if (index >= 232) {
+      const gray = 8 + (index - 232) * 10;
+      return `rgb(${gray},${gray},${gray})`;
+    }
+    const level = v => (v ? 55 + v * 40 : 0);
+    const cube = index - 16;
+    const [r, g, b] = [Math.floor(cube / 36), Math.floor(cube / 6) % 6, cube % 6].map(level);
+    return `rgb(${r},${g},${b})`;
+  }
+
   customElements.define('gr-circus-ci-queue', GrCircusCiQueue);
+  customElements.define('gr-circus-log', GrCircusLog);
 
   window.Gerrit.install(plugin => {
     plugin.checks().register(new CircusChecksProvider(plugin), {fetchPollingIntervalSeconds: 30});
     plugin.screen('ci', 'gr-circus-ci-queue');
+    plugin.screen('log', 'gr-circus-log');
   });
 })();
