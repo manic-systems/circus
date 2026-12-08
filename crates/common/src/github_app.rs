@@ -1,4 +1,4 @@
-//! Repository-scoped installation tokens minted from a GitHub App for effects.
+//! Repository-scoped installation tokens minted from a GitHub App.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,6 +19,22 @@ pub struct GithubApp {
   http:    reqwest::Client,
 }
 
+/// What an installation token may write.
+#[derive(Debug, Clone, Copy)]
+pub enum TokenPermission {
+  Contents,
+  Statuses,
+}
+
+impl TokenPermission {
+  const fn as_str(self) -> &'static str {
+    match self {
+      Self::Contents => "contents",
+      Self::Statuses => "statuses",
+    }
+  }
+}
+
 #[derive(Deserialize)]
 struct Installation {
   id: u64,
@@ -37,6 +53,13 @@ impl GithubApp {
     let pem = cfg.private_key.as_deref().ok_or_else(|| {
       report!("github_app needs private_key or private_key_file")
     })?;
+    Self::from_key(cfg.app_id, pem, &cfg.api_url)
+  }
+
+  /// # Errors
+  ///
+  /// Returns an error when `pem` is not an RSA private key.
+  pub fn from_key(app_id: u64, pem: &str, api_url: &str) -> Result<Self> {
     let der = BASE64
       .decode(
         pem
@@ -51,9 +74,9 @@ impl GithubApp {
       .or_else(|_| RsaKeyPair::from_pkcs8(&der))
       .map_err(|e| report!("github_app private key is not RSA: {e}"))?;
     Ok(Self {
-      app_id: cfg.app_id,
+      app_id,
       key,
-      api_url: cfg.api_url.trim_end_matches('/').to_owned(),
+      api_url: api_url.trim_end_matches('/').to_owned(),
       http: circus_http::api().build()?,
     })
   }
@@ -85,7 +108,8 @@ impl GithubApp {
     Ok(format!("{message}.{}", BASE64URL_NOPAD.encode(&signature)))
   }
 
-  /// Mint an installation token with write access to owner and repo.
+  /// Mint an installation token with write access to `permission` on owner
+  /// and repo. GitHub expires it an hour later.
   ///
   /// # Errors
   ///
@@ -95,6 +119,7 @@ impl GithubApp {
     &self,
     owner: &str,
     repo: &str,
+    permission: TokenPermission,
   ) -> Result<String> {
     let jwt = self.jwt()?;
     let installation = self
@@ -128,7 +153,7 @@ impl GithubApp {
       .header("X-GitHub-Api-Version", circus_http::GITHUB_API_VERSION)
       .json(&serde_json::json!({
         "repositories": [repo],
-        "permissions": { "contents": "write" },
+        "permissions": { permission.as_str(): "write" },
       }))
       .send()
       .await?;

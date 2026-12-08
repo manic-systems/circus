@@ -27,6 +27,7 @@ misstep.workspace             = true
 nix.workspace                 = true
 pound.workspace               = true
 regex.workspace               = true
+reqwest.workspace             = true
 ring.workspace                = true
 rustls.workspace              = true
 serde.workspace               = true

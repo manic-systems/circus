@@ -1,6 +1,14 @@
-use std::future;
+use std::{
+  collections::HashMap,
+  future,
+  sync::{LazyLock, Mutex, PoisonError},
+  time::{Duration, Instant},
+};
 
-use circus_common::gerrit::ChangeRef;
+use circus_common::{
+  gerrit::ChangeRef,
+  github_app::{GithubApp, TokenPermission},
+};
 use circus_config::EmailConfig;
 use circus_http::{RequestExt as _, ResponseExt as _, guard::resolve_public};
 use circus_logs::ErrorChain;
@@ -168,6 +176,7 @@ pub enum GithubState {
   Pending,
   Success,
   Failure,
+  Error,
 }
 
 #[derive(Serialize)]
@@ -175,27 +184,68 @@ struct GithubStatusInput<'a> {
   state:       GithubState,
   target_url:  &'a str,
   description: &'a str,
-  context:     &'static str,
+  context:     &'a str,
 }
 
+/// Installation tokens by app and repository, with when they were minted.
+/// GitHub expires one after an hour.
+type TokenCache = HashMap<(u64, String, String), (String, Instant)>;
+static GITHUB_TOKENS: LazyLock<Mutex<TokenCache>> =
+  LazyLock::new(Mutex::default);
+const GITHUB_TOKEN_REUSE: Duration = Duration::from_mins(55);
+
 impl GerritReviewChannel {
-  /// Set the `circus` commit status on `head`, linking to `target_url`.
+  /// Whether the channel can set commit statuses on pull requests.
+  #[must_use]
+  pub const fn posts_github_statuses(&self) -> bool {
+    self.github_app_id.is_some() && self.github_app_private_key.is_some()
+  }
+
+  async fn github_token(
+    &self,
+    head: &PullRequestHead,
+  ) -> Result<String, String> {
+    let (Some(app_id), Some(key)) =
+      (self.github_app_id, &self.github_app_private_key)
+    else {
+      return Err("gerrit_review has no GitHub App".to_owned());
+    };
+    let slot = (app_id, head.owner.clone(), head.repo.clone());
+    if let Some((token, minted)) = GITHUB_TOKENS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(&slot)
+      && minted.elapsed() < GITHUB_TOKEN_REUSE
+    {
+      return Ok(token.clone());
+    }
+    let token = GithubApp::from_key(app_id, key, "https://api.github.com")
+      .map_err(|e| format!("GitHub App key: {e:#}"))?
+      .repository_token(&head.owner, &head.repo, TokenPermission::Statuses)
+      .await
+      .map_err(|e| format!("GitHub App token: {e:#}"))?;
+    GITHUB_TOKENS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(slot, (token.clone(), Instant::now()));
+    Ok(token)
+  }
+
+  /// Set the commit status `context` on `head`, linking to `target_url`.
   ///
   /// # Errors
   ///
-  /// Returns an error if the channel has no GitHub token, or GitHub rejects
-  /// the status.
+  /// Returns an error if the channel has no GitHub App, or GitHub refuses the
+  /// token or the status.
   pub async fn post_github_status(
     &self,
     origin: Origin,
     head: &PullRequestHead,
-    state: GithubState,
+    (context, state): (&str, GithubState),
     description: &str,
     target_url: &str,
   ) -> Result<(), String> {
-    let Some(token) = &self.github_token else {
-      return Err("gerrit_review has no github_token".to_owned());
-    };
+    let token = self.github_token(head).await?;
     let url = format!(
       "https://api.github.com/repos/{}/{}/statuses/{}",
       head.owner, head.repo, head.sha
@@ -204,11 +254,11 @@ impl GerritReviewChannel {
       state,
       target_url,
       description,
-      context: "circus",
+      context,
     };
     let resp = crate::http_client(origin)
       .post(&url)
-      .bearer_auth(token)
+      .bearer_auth(&token)
       .header("Accept", "application/vnd.github+json")
       .header("X-GitHub-Api-Version", circus_http::GITHUB_API_VERSION)
       .json(&body)

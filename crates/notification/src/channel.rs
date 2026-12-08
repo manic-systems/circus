@@ -112,22 +112,26 @@ pub struct SlackChannel {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GerritReviewChannel {
   /// Gerrit web URL, e.g. `https://review.example.org`.
-  pub base_url:      String,
+  pub base_url:               String,
   /// Gerrit project whose changes this circus project gates.
-  pub project:       String,
-  pub username:      String,
+  pub project:                String,
+  pub username:               String,
   /// Gerrit HTTP password. Plaintext in memory, encrypted at rest.
-  pub http_password: String,
+  pub http_password:          String,
   /// Group whose members' changes run, and whose Code-Review +1 lets other
   /// changes run.
-  pub trusted_group: String,
+  pub trusted_group:          String,
   /// Base URL of this circus instance, for the evaluation link.
-  pub circus_url:    String,
-  /// GitHub token with commit status write access. With it, changes the
-  /// GitHub plugin imported from pull requests get their verdict as a commit
-  /// status on the pull request's head.
+  pub circus_url:             String,
+  /// GitHub App with commit status write access, installed on the
+  /// repositories the GitHub plugin imports pull requests from. With it and
+  /// `github_app_private_key`, those changes get commit statuses on the pull
+  /// request's head.
   #[serde(default)]
-  pub github_token:  Option<String>,
+  pub github_app_id:          Option<u64>,
+  /// The app's PEM private key. Plaintext in memory, encrypted at rest.
+  #[serde(default)]
+  pub github_app_private_key: Option<String>,
 }
 
 impl Debug for GerritReviewChannel {
@@ -139,9 +143,10 @@ impl Debug for GerritReviewChannel {
       .field("http_password", &"[REDACTED]")
       .field("trusted_group", &self.trusted_group)
       .field("circus_url", &self.circus_url)
+      .field("github_app_id", &self.github_app_id)
       .field(
-        "github_token",
-        &self.github_token.as_ref().map(|_| "[REDACTED]"),
+        "github_app_private_key",
+        &self.github_app_private_key.as_ref().map(|_| "[REDACTED]"),
       )
       .finish()
   }
@@ -576,14 +581,22 @@ impl StoredChannel for GerritReviewChannel {
       )));
     }
 
+    if self.github_app_id.is_some() != self.github_app_private_key.is_some() {
+      return Err(CiError::Validation(
+        "gerrit_review needs both github_app_id and github_app_private_key, \
+         or neither"
+          .to_owned(),
+      ));
+    }
+
     validate_url(&self.base_url, origin, validate_https_webhook_url)?;
     validate_http_url(&self.circus_url).map_err(CiError::Validation)
   }
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.http_password = encrypt_secret(&self.http_password, key)?;
-    self.github_token = self
-      .github_token
+    self.github_app_private_key = self
+      .github_app_private_key
       .take()
       .map(|s| encrypt_secret(&s, key))
       .transpose()?;
@@ -592,8 +605,8 @@ impl StoredChannel for GerritReviewChannel {
 
   fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.http_password = decrypt_secret(&self.http_password, key)?;
-    self.github_token = self
-      .github_token
+    self.github_app_private_key = self
+      .github_app_private_key
       .take()
       .map(|s| decrypt_secret(&s, key))
       .transpose()?;

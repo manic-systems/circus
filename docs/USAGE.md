@@ -878,12 +878,15 @@ while it is the latest message on the change.
 Builds of `unsupported_system` do not count toward the vote. A patchset where no
 build ran and evaluation succeeded gets no vote.
 
-With `github_token` set (a token that can write commit statuses, usually from
-`secret_files`), changes the Gerrit GitHub plugin imported from a pull request
-also get a `circus` commit status on the pull request's head: pending when
-their evaluations start, then success or failure with the verdict, linking to
-the patchset in Gerrit. The head comes from the plugin's "Imported GitHub Pull
-Request <url> at <sha>" change log entry.
+With `github_app_id` and `github_app_private_key` set (a GitHub App with
+Commit statuses read and write, installed on the pull requests' repositories,
+its key usually from `secret_files`), changes the Gerrit GitHub plugin imported
+from a pull request also get commit statuses on the pull request's head. The
+`circus` status is pending when their evaluations start, then success or
+failure with the verdict, linking to the patchset's Checks tab in Gerrit. Each
+job gets a `circus / <job>` status of its own, linking to its run on that tab.
+Dependency builds get none. The head comes from the plugin's "Imported GitHub
+Pull Request <url> at <sha>" change log entry.
 
 ### Channels and Releases
 
