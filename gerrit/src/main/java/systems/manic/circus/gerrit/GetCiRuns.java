@@ -58,8 +58,14 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     /** The end of the log of a build that failed. */
     public String log;
 
+    /** Whether the calling user may rerun the run's evaluation. */
+    public Boolean rerunnable;
+
     /** The circus id of a build. */
     transient String build;
+
+    /** The circus id of the evaluation of the run. */
+    transient String evaluation;
 
     CiRunInfo() {}
 
@@ -75,6 +81,7 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       tags = run.tags;
       log = run.log;
       build = run.build;
+      evaluation = run.evaluation;
     }
   }
 
@@ -91,12 +98,15 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
   private static final Set<String> NO_LOG =
       Set.of("succeeded", "dependency_failed", "cancelled", "aborted", "unsupported_system");
 
+  private static final Set<String> SETTLED = Set.of("succeeded", "unsupported_system");
+
   private static final Set<ChangeKind> UNBUILT =
       EnumSet.of(ChangeKind.TRIVIAL_REBASE, ChangeKind.NO_CODE_CHANGE, ChangeKind.NO_CHANGE);
 
   private final CiConfig.Loader ciConfigs;
   private final CircusApi circus;
   private final GerritApi gerritApi;
+  private final CiTrust trust;
   private final String webUrl;
   private final String pluginName;
   private final Cache<String, List<CiRunInfo>> runsBySha =
@@ -111,11 +121,13 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       CiConfig.Loader ciConfigs,
       CircusApi circus,
       GerritApi gerritApi,
+      CiTrust trust,
       @CanonicalWebUrl @Nullable String webUrl,
       @PluginName String pluginName) {
     this.ciConfigs = ciConfigs;
     this.circus = circus;
     this.gerritApi = gerritApi;
+    this.trust = trust;
     this.webUrl = webUrl;
     this.pluginName = pluginName;
   }
@@ -127,26 +139,44 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       return Response.ok(List.of());
     }
     List<CiRunInfo> runs = runsShown(ci.get(), revision);
-    if (webUrl == null) {
-      return Response.ok(runs);
-    }
+    // Runs copied from an earlier patch set would rerun that one's evaluation, not this one's.
+    boolean rerunnable =
+        !runsOf(ci.get(), revision.getPatchSet().commitId().name()).isEmpty()
+            && trust.allows(ci.get());
     // The log viewer's screen, which reads the change, patch set, and build from its path.
     String logs =
-        String.format(
-            "%sx/%s/log/%d/%d/",
-            webUrl,
-            pluginName,
-            revision.getChange().getChangeId(),
-            revision.getPatchSet().number());
-    List<CiRunInfo> linked = new ArrayList<>();
+        webUrl == null
+            ? null
+            : String.format(
+                "%sx/%s/log/%d/%d/",
+                webUrl,
+                pluginName,
+                revision.getChange().getChangeId(),
+                revision.getPatchSet().number());
+    List<CiRunInfo> shown = new ArrayList<>();
     for (CiRunInfo run : runs) {
       CiRunInfo copy = new CiRunInfo(run);
-      if (run.build != null) {
+      if (logs != null && run.build != null) {
         copy.logUrl = logs + run.build;
       }
-      linked.add(copy);
+      if (rerunnable && isRerunnable(run)) {
+        copy.rerunnable = true;
+      }
+      shown.add(copy);
     }
-    return Response.ok(linked);
+    return Response.ok(shown);
+  }
+
+  /** Whether a run ended in a way that another attempt of its evaluation could change. */
+  static boolean isRerunnable(CiRunInfo run) {
+    return run.status.equals("completed")
+        && run.conclusion != null
+        && !SETTLED.contains(run.conclusion);
+  }
+
+  /** Drops the cached runs of a commit, so the next read asks circus. */
+  public void forget(CiConfig ci, String sha) {
+    runsBySha.invalidate(ci.project() + "@" + sha);
   }
 
   /**
@@ -246,7 +276,9 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       }
       List<CiRunInfo> builds = new ArrayList<>();
       for (JsonObject build : listed) {
-        builds.add(buildRun(build));
+        CiRunInfo run = buildRun(build);
+        run.evaluation = id;
+        builds.add(run);
       }
       // Gerrit needs one name per run, and matches runs across patch sets by it.
       Map<String, Long> named = new HashMap<>();
@@ -260,6 +292,7 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       CiRunInfo run = new CiRunInfo();
       run.name = jobsets.size() == 1 ? "circus" : "circus: " + jobsets.get(entry.getKey());
       run.url = circus.url().orElseThrow() + "/evaluation/" + id;
+      run.evaluation = id;
       run.startedAt = stringOf(evaluation, "started_at");
       run.label = ci.label();
       String status = evaluation.get("status").getAsString();

@@ -28,8 +28,8 @@ public class CircusApi {
   public static class CircusApiException extends IOException {
     private final int status;
 
-    CircusApiException(String path, int status) {
-      super("circus answered " + status + " to GET " + path);
+    CircusApiException(String method, String path, int status) {
+      super("circus answered " + status + " to " + method + " " + path);
       this.status = status;
     }
 
@@ -63,9 +63,21 @@ public class CircusApi {
     HttpResponse<String> response =
         http.send(request(path, "application/json"), HttpResponse.BodyHandlers.ofString());
     if (response.statusCode() != 200) {
-      throw new CircusApiException(path, response.statusCode());
+      throw new CircusApiException("GET", path, response.statusCode());
     }
     return JsonParser.parseString(response.body());
+  }
+
+  /** POSTs to a path under {@code /api/v1}, whose answer the caller does not need. */
+  public void post(String path) throws IOException, InterruptedException {
+    HttpRequest request =
+        HttpRequest.newBuilder(request(path, "application/json"), (name, value) -> true)
+            .POST(HttpRequest.BodyPublishers.noBody())
+            .build();
+    HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
+    if (response.statusCode() != 200) {
+      throw new CircusApiException("POST", path, response.statusCode());
+    }
   }
 
   /**
@@ -82,7 +94,7 @@ public class CircusApi {
     if (response.statusCode() == 404) {
       return Optional.empty();
     }
-    throw new CircusApiException(path, response.statusCode());
+    throw new CircusApiException("GET", path, response.statusCode());
   }
 
   /**
@@ -97,7 +109,7 @@ public class CircusApi {
         return Optional.empty();
       }
       if (response.statusCode() != 200) {
-        throw new CircusApiException(path, response.statusCode());
+        throw new CircusApiException("GET", path, response.statusCode());
       }
       // circus sends the whole log, so only the last lines are kept while it is read.
       BufferedReader reader =
