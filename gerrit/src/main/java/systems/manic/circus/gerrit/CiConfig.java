@@ -1,6 +1,7 @@
 package systems.manic.circus.gerrit;
 
 import com.google.common.base.Strings;
+import com.google.gerrit.common.Nullable;
 import com.google.gerrit.entities.Project;
 import com.google.gerrit.extensions.annotations.PluginName;
 import com.google.gerrit.server.config.PluginConfig;
@@ -16,8 +17,9 @@ import java.util.Optional;
  *
  * @param project the id of the circus project that evaluates the patch sets of the changes.
  * @param label the label that circus votes the result of all evaluations of a patch set on.
+ * @param trustedGroup the group whose members may rerun the evaluations, or null for nobody.
  */
-public record CiConfig(String project, String label) {
+public record CiConfig(String project, String label, @Nullable String trustedGroup) {
   /** Reads the settings of projects. */
   @Singleton
   public static class Loader {
@@ -47,7 +49,11 @@ public record CiConfig(String project, String label) {
       if (Strings.isNullOrEmpty(circusProject)) {
         return Optional.empty();
       }
-      return Optional.of(new CiConfig(circusProject, config.getString("label", "Verified")));
+      return Optional.of(
+          new CiConfig(
+              circusProject,
+              config.getString("label", "Verified"),
+              Strings.emptyToNull(config.getString("trustedGroup"))));
     }
   }
 }
