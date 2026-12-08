@@ -42,7 +42,7 @@ pub fn user_session_cookie(token: &str, config: &ServerConfig) -> String {
     USER_SESSION_COOKIE,
     token,
     USER_SESSION_MAX_AGE_SECS,
-    SameSite::Strict,
+    SameSite::Lax,
     server_cookie_secure(config),
   )
 }
@@ -53,7 +53,7 @@ pub fn api_key_session_cookie(token: &str, config: &ServerConfig) -> String {
     API_KEY_SESSION_COOKIE,
     token,
     API_KEY_SESSION_MAX_AGE_SECS,
-    SameSite::Strict,
+    SameSite::Lax,
     server_cookie_secure(config),
   )
 }
