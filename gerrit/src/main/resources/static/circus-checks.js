@@ -35,13 +35,19 @@
       }
       return {
         responseCode: 'OK',
-        runs: runs.map(run => toCheckRun(change, run)),
+        runs: runs.map(run => toCheckRun(this.plugin, change, run)),
       };
     }
   }
 
-  function toCheckRun(change, run) {
+  function toCheckRun(plugin, change, run) {
     const completed = run.status === 'completed';
+    const rerun = {
+      name: 'Rerun',
+      tooltip: 'Rerun the failed builds of this evaluation',
+      primary: true,
+      callback: () => rerunCheck(plugin, change, run.name),
+    };
     return {
       change: change.changeNumber,
       patchset: change.patchsetNumber,
@@ -53,6 +59,7 @@
       statusLink: run.url,
       startedTimestamp: run.started_at ? new Date(run.started_at) : undefined,
       finishedTimestamp: run.completed_at ? new Date(run.completed_at) : undefined,
+      actions: run.rerunnable ? [rerun] : [],
       results: completed
         ? [
             {
@@ -65,6 +72,22 @@
           ]
         : [],
     };
+  }
+
+  async function rerunCheck(plugin, change, check) {
+    const path =
+      `/changes/${encodeURIComponent(change.repo)}~${change.changeNumber}` +
+      `/revisions/${change.patchsetNumber}` +
+      `/${encodeURIComponent(plugin.getPluginName())}~ci-rerun`;
+    // An error callback keeps Gerrit from opening its error dialog, so the toast says why.
+    let response;
+    try {
+      response = await plugin.restApi().fetch('POST', path, {check}, () => {});
+    } catch (e) {
+      return {message: `Cannot rerun ${check}: ${e.message}`};
+    }
+    if (response.ok) return {message: `Rerunning ${check}`, shouldReload: true};
+    return {message: `Cannot rerun ${check}: ${(await response.text()).trim()}`};
   }
 
   function summaryOf(run) {
