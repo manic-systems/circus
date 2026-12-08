@@ -639,6 +639,37 @@ pub async fn post_gerrit_verdicts(pool: &PgPool, encryption_key: Option<&str>) {
       },
     };
 
+    let current = match channel
+      .change(Origin::Project, verdict.change_ref.change())
+      .await
+    {
+      Ok(change) => change.current_revision == verdict.commit_hash,
+      Err(e) => {
+        warn!(change_ref = %verdict.change_ref, "Gerrit change read failed, retrying later: {}", ErrorChain(&e));
+        continue;
+      },
+    };
+    if !current {
+      // Uploading the newer patchset cancels this one's builds, so its verdict
+      // would be a failure that says nothing about the code.
+      let recorded = match repo::gerrit_reviews::claim(pool, &verdict).await {
+        Ok(true) => {
+          repo::gerrit_reviews::mark_failed(
+            pool,
+            &verdict,
+            "patchset is no longer current",
+          )
+          .await
+        },
+        Ok(false) => Ok(()),
+        Err(e) => Err(e),
+      };
+      if let Err(e) = recorded {
+        error!(change_ref = %verdict.change_ref, "Failed to record Gerrit verdict: {e}");
+      }
+      continue;
+    }
+
     let outcome = if verdict.passed { "passed" } else { "failed" };
     let links = verdict
       .evaluation_ids

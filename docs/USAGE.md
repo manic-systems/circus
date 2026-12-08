@@ -865,7 +865,9 @@ from the Gerrit REST API, never from the event. WIP and private changes never
 run. A `TRIVIAL_REBASE` or `NO_CODE_CHANGE` patchset does not run when the
 previous patchset has a verdict. Circus votes that verdict on it again. Once
 every evaluation of a patchset finishes, circus posts Verified +1 or -1 with
-links to the evaluations, at most once per patchset and verdict.
+links to the evaluations, at most once per patchset and verdict. A patchset
+that a newer one replaced before its evaluations finished gets no vote, since
+the upload cancelled its builds.
 
 A comment whose own line reads `recheck`, from a member of `trusted_group`,
 runs the current patchset again. Circus requeues its failed evaluations and its
