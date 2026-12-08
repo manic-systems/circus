@@ -227,6 +227,16 @@ UPDATE jobsets SET enabled = true
 WHERE id = (SELECT jobset_id FROM evaluations WHERE id = :id)
   AND state = 'one_shot';
 
+--! restart_forget_verdict
+DELETE FROM gerrit_reviews
+WHERE
+  (project_id, change_ref) = (
+    SELECT j.project_id, e.pr_head_branch
+    FROM evaluations e
+    JOIN jobsets j ON j.id = e.jobset_id
+    WHERE e.id = :id
+  );
+
 --! lock_running
 SELECT id FROM evaluations WHERE id = :id AND status = 'running' FOR UPDATE;
 
