@@ -4,6 +4,10 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.gerrit.common.Nullable;
 import com.google.gerrit.extensions.annotations.PluginName;
+import com.google.gerrit.extensions.api.GerritApi;
+import com.google.gerrit.extensions.client.ChangeKind;
+import com.google.gerrit.extensions.client.ListChangesOption;
+import com.google.gerrit.extensions.common.RevisionInfo;
 import com.google.gerrit.extensions.restapi.Response;
 import com.google.gerrit.extensions.restapi.RestReadView;
 import com.google.gerrit.server.change.RevisionResource;
@@ -14,6 +18,7 @@ import com.google.inject.Inject;
 import com.google.inject.Singleton;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -87,8 +92,12 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
   private static final Set<String> NO_LOG =
       Set.of("succeeded", "dependency_failed", "cancelled", "aborted", "unsupported_system");
 
+  private static final Set<ChangeKind> UNBUILT =
+      EnumSet.of(ChangeKind.TRIVIAL_REBASE, ChangeKind.NO_CODE_CHANGE, ChangeKind.NO_CHANGE);
+
   private final CiConfig.Loader ciConfigs;
   private final CircusApi circus;
+  private final GerritApi gerritApi;
   private final String webUrl;
   private final String pluginName;
   private final Cache<String, List<CiRunInfo>> runsBySha =
@@ -102,10 +111,12 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
   GetCiRuns(
       CiConfig.Loader ciConfigs,
       CircusApi circus,
+      GerritApi gerritApi,
       @CanonicalWebUrl @Nullable String webUrl,
       @PluginName String pluginName) {
     this.ciConfigs = ciConfigs;
     this.circus = circus;
+    this.gerritApi = gerritApi;
     this.webUrl = webUrl;
     this.pluginName = pluginName;
   }
@@ -116,7 +127,7 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
     if (ci.isEmpty()) {
       return Response.ok(List.of());
     }
-    List<CiRunInfo> runs = runsOf(ci.get(), revision.getPatchSet().commitId().name());
+    List<CiRunInfo> runs = runsShown(ci.get(), revision);
     if (webUrl == null) {
       return Response.ok(runs);
     }
@@ -137,6 +148,41 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       linked.add(copy);
     }
     return Response.ok(linked);
+  }
+
+  /**
+   * Returns the runs of a patch set, or of the earlier one whose verdict it carries when it only
+   * rebased that one or reworded its message, since circus copies the vote without building it.
+   */
+  public List<CiRunInfo> runsShown(CiConfig ci, RevisionResource revision) throws Exception {
+    List<CiRunInfo> runs = runsOf(ci, revision.getPatchSet().commitId().name());
+    if (!runs.isEmpty()) {
+      return runs;
+    }
+    Map<Integer, RevisionInfo> revisions = new HashMap<>();
+    Map<Integer, String> shas = new HashMap<>();
+    gerritApi
+        .changes()
+        .id(revision.getProject().get(), revision.getChange().getChangeId())
+        .get(EnumSet.of(ListChangesOption.ALL_REVISIONS))
+        .revisions
+        .forEach(
+            (sha, info) -> {
+              revisions.put(info._number, info);
+              shas.put(info._number, sha);
+            });
+    for (int number = revision.getPatchSet().number(); number > 1; number--) {
+      RevisionInfo info = revisions.get(number);
+      String prior = shas.get(number - 1);
+      if (info == null || !UNBUILT.contains(info.kind) || prior == null) {
+        break;
+      }
+      List<CiRunInfo> earlier = runsOf(ci, prior);
+      if (!earlier.isEmpty()) {
+        return earlier;
+      }
+    }
+    return runs;
   }
 
   /** Returns the latest evaluation of each jobset of a commit, each followed by its builds. */
