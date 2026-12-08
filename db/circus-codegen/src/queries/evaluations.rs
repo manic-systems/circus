@@ -2889,6 +2889,38 @@ impl RestartReenableOneShotStmt {
         .await
     }
 }
+pub struct RestartForgetVerdictStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn restart_forget_verdict() -> RestartForgetVerdictStmt {
+    RestartForgetVerdictStmt(
+        "DELETE FROM gerrit_reviews WHERE (project_id, change_ref) = ( SELECT j.project_id, e.pr_head_branch FROM evaluations e JOIN jobsets j ON j.id = e.jobset_id WHERE e.id = $1 )",
+        None,
+    )
+}
+impl RestartForgetVerdictStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        id: &'a uuid::Uuid,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 1]> =
+            Some([(id, postgres_types::Type::UUID)]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[id],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
+    }
+}
 pub struct LockRunningStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn lock_running() -> LockRunningStmt {
     LockRunningStmt(
