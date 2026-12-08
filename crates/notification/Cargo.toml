@@ -13,6 +13,7 @@ circus-http.workspace   = true
 circus-logs.workspace   = true
 data-encoding.workspace = true
 hmac.workspace          = true
+jiff.workspace          = true
 lettre.workspace        = true
 reqwest.workspace       = true
 serde.workspace         = true

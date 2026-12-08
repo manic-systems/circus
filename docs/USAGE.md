@@ -879,13 +879,16 @@ Builds of `unsupported_system` do not count toward the vote. A patchset where no
 build ran and evaluation succeeded gets no vote.
 
 With `github_app_id` and `github_app_private_key` set (a GitHub App with
-Commit statuses read and write, installed on the pull requests' repositories,
-its key usually from `secret_files`), changes the Gerrit GitHub plugin imported
-from a pull request also get commit statuses on the pull request's head. The
-`circus` status is pending when their evaluations start, then success or
-failure with the verdict, linking to the patchset's Checks tab in Gerrit. Each
-job gets a `circus / <job>` status of its own, linking to its run on that tab.
-Dependency builds get none. The head comes from the plugin's "Imported GitHub
+Checks read and write, installed on the pull requests' repositories, its key
+usually from `secret_files`), changes the Gerrit GitHub plugin imported from a
+pull request also get check runs on the pull request's head. The `circus` run
+is in progress when their evaluations start, then completes with the verdict,
+linking to the patchset's Checks tab in Gerrit. Each job gets a
+`circus / <job>` run of its own: queued, in progress with its start time, then
+completed as success, failure, cancelled, timed out, or neutral for a system
+no builder has, linking to its run on that tab. Dependency builds get none.
+Circus updates its own runs in place, finding one it did not create in this
+process by name and app. The head comes from the plugin's "Imported GitHub
 Pull Request <url> at <sha>" change log entry.
 
 ### Channels and Releases

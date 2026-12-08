@@ -12,6 +12,7 @@ use circus_common::{
 use circus_config::EmailConfig;
 use circus_http::{RequestExt as _, ResponseExt as _, guard::resolve_public};
 use circus_logs::ErrorChain;
+use jiff::Timestamp;
 use lettre::{
   AsyncSmtpTransport,
   AsyncTransport,
@@ -24,7 +25,7 @@ use lettre::{
   },
 };
 use reqwest::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::{
@@ -169,22 +170,79 @@ struct VerifiedLabel {
   verified: i8,
 }
 
-/// A GitHub commit status state.
+/// Where a GitHub check run stands, and how it ended once it has.
+#[derive(Debug, Clone, Copy)]
+pub enum CheckState {
+  Queued,
+  InProgress,
+  Completed(CheckConclusion),
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GithubState {
-  Pending,
+#[serde(rename_all = "snake_case")]
+pub enum CheckConclusion {
   Success,
   Failure,
-  Error,
+  Cancelled,
+  TimedOut,
+  Neutral,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckStatus {
+  Queued,
+  InProgress,
+  Completed,
+}
+
+/// One check run on a pull request's head.
+#[derive(Debug)]
+pub struct GithubCheck<'a> {
+  pub name:         &'a str,
+  pub state:        CheckState,
+  pub summary:      &'a str,
+  pub details_url:  &'a str,
+  pub started_at:   Option<Timestamp>,
+  pub completed_at: Option<Timestamp>,
 }
 
 #[derive(Serialize)]
-struct GithubStatusInput<'a> {
-  state:       GithubState,
-  target_url:  &'a str,
-  description: &'a str,
-  context:     &'a str,
+struct CheckRunInput<'a> {
+  name:         &'a str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  head_sha:     Option<&'a str>,
+  status:       CheckStatus,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  conclusion:   Option<CheckConclusion>,
+  details_url:  &'a str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  started_at:   Option<Timestamp>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  completed_at: Option<Timestamp>,
+  output:       CheckOutput<'a>,
+}
+
+#[derive(Serialize)]
+struct CheckOutput<'a> {
+  title:   &'a str,
+  summary: &'a str,
+}
+
+#[derive(Deserialize)]
+struct CheckRun {
+  id:  u64,
+  app: Option<CheckApp>,
+}
+
+#[derive(Deserialize)]
+struct CheckApp {
+  id: u64,
+}
+
+#[derive(Deserialize)]
+struct CheckRuns {
+  check_runs: Vec<CheckRun>,
 }
 
 /// Installation tokens by app and repository, with when they were minted.
@@ -194,17 +252,28 @@ static GITHUB_TOKENS: LazyLock<Mutex<TokenCache>> =
   LazyLock::new(Mutex::default);
 const GITHUB_TOKEN_REUSE: Duration = Duration::from_mins(55);
 
+/// Check run ids by owner, repository, head and name, so a run is updated in
+/// place instead of looked up again.
+type CheckRunIds = HashMap<(String, String, String, String), u64>;
+static CHECK_RUN_IDS: LazyLock<Mutex<CheckRunIds>> =
+  LazyLock::new(Mutex::default);
+/// Heads of finished pull requests stop getting updates, so the cache is
+/// cleared past this many runs.
+const CHECK_RUN_IDS_CAP: usize = 4096;
+
+const GITHUB_API: &str = "https://api.github.com";
+
 impl GerritReviewChannel {
-  /// Whether the channel can set commit statuses on pull requests.
+  /// Whether the channel can post check runs on pull requests.
   #[must_use]
-  pub const fn posts_github_statuses(&self) -> bool {
+  pub const fn posts_github_checks(&self) -> bool {
     self.github_app_id.is_some() && self.github_app_private_key.is_some()
   }
 
   async fn github_token(
     &self,
     head: &PullRequestHead,
-  ) -> Result<String, String> {
+  ) -> Result<(u64, String), String> {
     let (Some(app_id), Some(key)) =
       (self.github_app_id, &self.github_app_private_key)
     else {
@@ -217,56 +286,138 @@ impl GerritReviewChannel {
       .get(&slot)
       && minted.elapsed() < GITHUB_TOKEN_REUSE
     {
-      return Ok(token.clone());
+      return Ok((app_id, token.clone()));
     }
-    let token = GithubApp::from_key(app_id, key, "https://api.github.com")
+    let token = GithubApp::from_key(app_id, key, GITHUB_API)
       .map_err(|e| format!("GitHub App key: {e:#}"))?
-      .repository_token(&head.owner, &head.repo, TokenPermission::Statuses)
+      .repository_token(&head.owner, &head.repo, TokenPermission::Checks)
       .await
       .map_err(|e| format!("GitHub App token: {e:#}"))?;
     GITHUB_TOKENS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(slot, (token.clone(), Instant::now()));
-    Ok(token)
+    Ok((app_id, token))
   }
 
-  /// Set the commit status `context` on `head`, linking to `target_url`.
+  /// The id of this app's latest `name` run on `head`, if it has one.
+  async fn find_check_run(
+    origin: Origin,
+    head: &PullRequestHead,
+    (app_id, token): (u64, &str),
+    name: &str,
+  ) -> Result<Option<u64>, String> {
+    let url = format!(
+      "{GITHUB_API}/repos/{}/{}/commits/{}/check-runs?check_name={}&\
+       filter=latest",
+      head.owner,
+      head.repo,
+      head.sha,
+      urlencoding::encode(name)
+    );
+    let runs = crate::http_client(origin)
+      .get(&url)
+      .bearer_auth(token)
+      .header("Accept", "application/vnd.github+json")
+      .header("X-GitHub-Api-Version", circus_http::GITHUB_API_VERSION)
+      .send_checked()
+      .await
+      .map_err(|e| {
+        format!("GitHub check run lookup failed: {}", ErrorChain(&e))
+      })?
+      .json_capped::<CheckRuns>(circus_http::JSON_LIMIT)
+      .await
+      .map_err(|e| {
+        format!("GitHub check run lookup failed: {}", ErrorChain(&e))
+      })?;
+    Ok(
+      runs
+        .check_runs
+        .into_iter()
+        .find(|run| run.app.as_ref().is_some_and(|app| app.id == app_id))
+        .map(|run| run.id),
+    )
+  }
+
+  /// Create or update the check run `check.name` on `head`.
   ///
   /// # Errors
   ///
   /// Returns an error if the channel has no GitHub App, or GitHub refuses the
-  /// token or the status.
-  pub async fn post_github_status(
+  /// token or the check run.
+  pub async fn post_github_check(
     &self,
     origin: Origin,
     head: &PullRequestHead,
-    (context, state): (&str, GithubState),
-    description: &str,
-    target_url: &str,
+    check: &GithubCheck<'_>,
   ) -> Result<(), String> {
-    let token = self.github_token(head).await?;
-    let url = format!(
-      "https://api.github.com/repos/{}/{}/statuses/{}",
-      head.owner, head.repo, head.sha
+    let (app_id, token) = self.github_token(head).await?;
+    let slot = (
+      head.owner.clone(),
+      head.repo.clone(),
+      head.sha.clone(),
+      check.name.to_owned(),
     );
-    let body = GithubStatusInput {
-      state,
-      target_url,
-      description,
-      context,
+    let cached = CHECK_RUN_IDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(&slot)
+      .copied();
+    let id = match cached {
+      Some(id) => Some(id),
+      None => {
+        Self::find_check_run(origin, head, (app_id, &token), check.name).await?
+      },
     };
-    let resp = crate::http_client(origin)
-      .post(&url)
+    let (status, conclusion) = match check.state {
+      CheckState::Queued => (CheckStatus::Queued, None),
+      CheckState::InProgress => (CheckStatus::InProgress, None),
+      CheckState::Completed(conclusion) => {
+        (CheckStatus::Completed, Some(conclusion))
+      },
+    };
+    let body = CheckRunInput {
+      name: check.name,
+      head_sha: id.is_none().then_some(head.sha.as_str()),
+      status,
+      conclusion,
+      details_url: check.details_url,
+      started_at: check.started_at,
+      completed_at: check.completed_at,
+      output: CheckOutput {
+        title:   check.summary,
+        summary: check.summary,
+      },
+    };
+    let runs =
+      format!("{GITHUB_API}/repos/{}/{}/check-runs", head.owner, head.repo);
+    let client = crate::http_client(origin);
+    let request = id.map_or_else(
+      || client.post(&runs),
+      |id| client.patch(format!("{runs}/{id}")),
+    );
+    let resp = request
       .bearer_auth(&token)
       .header("Accept", "application/vnd.github+json")
       .header("X-GitHub-Api-Version", circus_http::GITHUB_API_VERSION)
       .json(&body)
       .send_checked()
       .await
-      .map_err(|e| format!("GitHub status failed: {}", ErrorChain(&e)))?;
+      .map_err(|e| format!("GitHub check run failed: {}", ErrorChain(&e)))?;
     let rate_limit =
       super::super::extract_rate_limit_from_headers(resp.headers());
+    let run = resp
+      .json_capped::<CheckRun>(circus_http::JSON_LIMIT)
+      .await
+      .map_err(|e| format!("GitHub check run failed: {}", ErrorChain(&e)))?;
+    {
+      let mut ids =
+        CHECK_RUN_IDS.lock().unwrap_or_else(PoisonError::into_inner);
+      if ids.len() >= CHECK_RUN_IDS_CAP {
+        ids.clear();
+      }
+      ids.insert(slot, run.id);
+    }
     super::super::apply_github_rate_limit(rate_limit).await;
     Ok(())
   }

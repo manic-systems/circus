@@ -35,7 +35,7 @@ use crate::BuildEvent;
 mod delivery;
 mod gerrit;
 
-pub use delivery::GithubState;
+pub use delivery::{CheckConclusion, CheckState, GithubCheck};
 pub use gerrit::{
   GerritAccount,
   GerritChange,

@@ -17,6 +17,8 @@ use std::{
 };
 
 pub use channel::{
+  CheckConclusion,
+  CheckState,
   GerritAccount,
   GerritChange,
   GerritChangeKind,
@@ -26,7 +28,7 @@ pub use channel::{
   GerritReviewChannel,
   GerritRevision,
   GerritVote,
-  GithubState,
+  GithubCheck,
   NotificationChannel,
   Origin,
   PullRequestHead,
@@ -41,6 +43,7 @@ use circus_common::{
 use circus_config::NotificationsConfig;
 use circus_logs::ErrorChain;
 pub use event::BuildEvent;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use url::Url;
@@ -294,12 +297,12 @@ async fn dispatch(
   if let Some(pool) = pool {
     for (channel, _) in &channels {
       if let NotificationChannel::GerritReview(gerrit) = channel
-        && gerrit.posts_github_statuses()
+        && gerrit.posts_github_checks()
       {
         let (pool, gerrit, build) =
           (pool.clone(), gerrit.clone(), build.clone());
         tokio::spawn(async move {
-          mirror_job_status(&pool, &gerrit, &build).await;
+          mirror_job_check(&pool, &gerrit, &build).await;
         });
       }
     }
@@ -705,35 +708,38 @@ pub async fn post_gerrit_verdicts(pool: &PgPool, encryption_key: Option<&str>) {
   }
 }
 
-/// Set the `circus` status on the GitHub pull request `change_ref` was
+/// Set the `circus` check run on the GitHub pull request `change_ref` was
 /// imported from, when the channel has a GitHub App and it was imported.
-pub async fn mirror_github_status(
+pub async fn mirror_github_check(
   channel: &GerritReviewChannel,
   change_ref: ChangeRef,
-  state: GithubState,
-  description: &str,
+  state: CheckState,
+  summary: &str,
 ) {
   let Some(head) = pull_request_head(channel, change_ref).await else {
     return;
   };
-  let target_url = checks_url(channel, change_ref, None);
+  let now = Timestamp::now();
+  let details_url = checks_url(channel, change_ref, None);
+  let check = GithubCheck {
+    name: "circus",
+    state,
+    summary,
+    details_url: &details_url,
+    started_at: matches!(state, CheckState::InProgress).then_some(now),
+    completed_at: matches!(state, CheckState::Completed(_)).then_some(now),
+  };
   if let Err(e) = channel
-    .post_github_status(
-      Origin::Project,
-      &head,
-      ("circus", state),
-      description,
-      &target_url,
-    )
+    .post_github_check(Origin::Project, &head, &check)
     .await
   {
-    warn!(%change_ref, "Cannot set the GitHub status of {change_ref}: {e}");
+    warn!(%change_ref, "Cannot set the GitHub check of {change_ref}: {e}");
   }
 }
 
-/// Set the `circus / <job>` status of `build` on the GitHub pull request its
-/// Gerrit patchset was imported from.
-async fn mirror_job_status(
+/// Set the `circus / <job>` check run of `build` on the GitHub pull request
+/// its Gerrit patchset was imported from.
+async fn mirror_job_check(
   pool: &PgPool,
   channel: &GerritReviewChannel,
   build: &Build,
@@ -762,53 +768,70 @@ async fn mirror_job_status(
     .and_then(|(start, end)| Duration::try_from(end.duration_since(start)).ok())
     .map(took)
     .unwrap_or_default();
-  let (state, description) = match build.status {
-    BuildStatus::Pending => (GithubState::Pending, "queued".to_owned()),
-    BuildStatus::Running => (GithubState::Pending, "running".to_owned()),
+  let kind = build.status.to_string().replace('_', " ");
+  let (state, summary) = match build.status {
+    BuildStatus::Pending => (CheckState::Queued, "queued".to_owned()),
+    BuildStatus::Running => (CheckState::InProgress, "running".to_owned()),
     BuildStatus::Succeeded => {
-      (GithubState::Success, format!("succeeded{took}"))
+      (
+        CheckState::Completed(CheckConclusion::Success),
+        format!("succeeded{took}"),
+      )
     },
     BuildStatus::UnsupportedSystem => {
-      (GithubState::Success, "no builder for its system".to_owned())
+      (
+        CheckState::Completed(CheckConclusion::Neutral),
+        "no builder for its system".to_owned(),
+      )
     },
     BuildStatus::Aborted | BuildStatus::Cancelled => {
+      (CheckState::Completed(CheckConclusion::Cancelled), kind)
+    },
+    BuildStatus::Timeout => {
       (
-        GithubState::Error,
-        build.status.to_string().replace('_', " "),
+        CheckState::Completed(CheckConclusion::TimedOut),
+        format!("{kind}{took}"),
       )
     },
     BuildStatus::Failed
     | BuildStatus::DependencyFailed
     | BuildStatus::FailedWithOutput
-    | BuildStatus::Timeout
     | BuildStatus::CachedFailure
     | BuildStatus::LogLimitExceeded
     | BuildStatus::NarSizeLimitExceeded
     | BuildStatus::NonDeterministic
     | BuildStatus::OomKilled => {
       (
-        GithubState::Failure,
-        format!("{}{took}", build.status.to_string().replace('_', " ")),
+        CheckState::Completed(CheckConclusion::Failure),
+        format!("{kind}{took}"),
       )
     },
   };
-  let context = format!("circus / {}", build.job_name);
-  let target_url = checks_url(channel, change_ref, Some(&build.job_name));
+  let name = format!("circus / {}", build.job_name);
+  let details_url = checks_url(channel, change_ref, Some(&build.job_name));
+  let completed = matches!(state, CheckState::Completed(_));
+  let check = GithubCheck {
+    name: &name,
+    state,
+    summary: &summary,
+    details_url: &details_url,
+    started_at: build
+      .started_at
+      .filter(|_| !matches!(state, CheckState::Queued)),
+    completed_at: build
+      .completed_at
+      .or_else(|| completed.then(Timestamp::now))
+      .filter(|_| completed),
+  };
   if let Err(e) = channel
-    .post_github_status(
-      Origin::Project,
-      &head,
-      (&context, state),
-      &description,
-      &target_url,
-    )
+    .post_github_check(Origin::Project, &head, &check)
     .await
   {
-    warn!(%change_ref, job = %build.job_name, "Cannot set the GitHub status of {change_ref}: {e}");
+    warn!(%change_ref, job = %build.job_name, "Cannot set the GitHub check of {change_ref}: {e}");
   }
 }
 
-/// " in 2m 12s", for a status description.
+/// " in 2m 12s", for a check run summary.
 fn took(elapsed: Duration) -> String {
   let seconds = elapsed.as_secs();
   match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
@@ -845,12 +868,12 @@ static PULL_REQUEST_HEADS: LazyLock<Mutex<HeadCache>> =
 const HEAD_REUSE: Duration = Duration::from_mins(2);
 
 /// The pull request commit `change_ref` was imported from, when the channel
-/// posts GitHub statuses and it was imported.
+/// posts GitHub check runs and it was imported.
 async fn pull_request_head(
   channel: &GerritReviewChannel,
   change_ref: ChangeRef,
 ) -> Option<PullRequestHead> {
-  if !channel.posts_github_statuses() {
+  if !channel.posts_github_checks() {
     return None;
   }
   let slot = (channel.project.clone(), change_ref);
@@ -908,13 +931,18 @@ pub async fn post_gerrit_verdict(
     .await;
   let recorded = match posted {
     Ok(()) => {
-      let (state, description) = if verdict.passed {
-        (GithubState::Success, "circus passed")
+      let (conclusion, summary) = if verdict.passed {
+        (CheckConclusion::Success, "circus passed")
       } else {
-        (GithubState::Failure, "circus failed")
+        (CheckConclusion::Failure, "circus failed")
       };
-      mirror_github_status(channel, verdict.change_ref, state, description)
-        .await;
+      mirror_github_check(
+        channel,
+        verdict.change_ref,
+        CheckState::Completed(conclusion),
+        summary,
+      )
+      .await;
       repo::gerrit_reviews::mark_posted(pool, verdict).await
     },
     Err(e) if review_not_recorded(&e) => {

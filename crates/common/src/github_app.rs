@@ -23,14 +23,14 @@ pub struct GithubApp {
 #[derive(Debug, Clone, Copy)]
 pub enum TokenPermission {
   Contents,
-  Statuses,
+  Checks,
 }
 
 impl TokenPermission {
   const fn as_str(self) -> &'static str {
     match self {
       Self::Contents => "contents",
-      Self::Statuses => "statuses",
+      Self::Checks => "checks",
     }
   }
 }

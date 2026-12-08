@@ -14,11 +14,11 @@ use circus_common::{
 };
 use circus_logs::ErrorChain;
 use circus_notification::{
+  CheckState,
   GerritChange,
   GerritChangeKind,
   GerritChangeStatus,
   GerritReviewChannel,
-  GithubState,
   Origin,
 };
 use serde::Deserialize;
@@ -417,10 +417,10 @@ async fn rerun(
     .await;
   }
   if requeued > 0 {
-    circus_notification::mirror_github_status(
+    circus_notification::mirror_github_check(
       channel,
       change_ref,
-      GithubState::Pending,
+      CheckState::InProgress,
       "circus is running",
     )
     .await;
@@ -460,10 +460,10 @@ async fn trigger(
   )
   .await?;
   if triggered > 0 {
-    circus_notification::mirror_github_status(
+    circus_notification::mirror_github_check(
       channel,
       change_ref,
-      GithubState::Pending,
+      CheckState::InProgress,
       "circus is running",
     )
     .await;
