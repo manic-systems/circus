@@ -1,8 +1,9 @@
 //! Flake probe: auto-discover what a Nix flake repository provides.
 
-use std::time::Duration;
+use std::{cmp::Reverse, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use tokio::{process::Command, time::timeout};
 
 use crate::{Error, Result, flake, validate};
 
@@ -84,7 +85,7 @@ pub async fn probe_flake(
     |rev| parsed_ref.with_revision(rev),
   );
 
-  tokio::time::timeout(
+  timeout(
     FLAKE_PROBE_TIMEOUT,
     probe_flake_outputs(repo_url, &full_ref),
   )
@@ -100,7 +101,7 @@ async fn probe_flake_outputs(
   repo_url: &str,
   full_ref: &str,
 ) -> Result<FlakeProbeResult> {
-  let metadata_output = tokio::process::Command::new("nix")
+  let metadata_output = Command::new("nix")
     .args([
       "--extra-experimental-features",
       "nix-command flakes",
@@ -181,7 +182,7 @@ async fn probe_flake_outputs(
     });
   }
 
-  suggested_jobsets.sort_by_key(|j| std::cmp::Reverse(j.priority));
+  suggested_jobsets.sort_by_key(|j| Reverse(j.priority));
 
   Ok(FlakeProbeResult {
     is_flake: true,
@@ -191,7 +192,7 @@ async fn probe_flake_outputs(
       description: metadata
         .get("description")
         .and_then(|value| value.as_str())
-        .map(std::string::ToString::to_string),
+        .map(ToString::to_string),
       url:         Some(repo_url.to_string()),
     },
     error: None,
@@ -207,7 +208,7 @@ async fn eval_output_names(
     "outputs: if outputs ? {output_name} then builtins.attrNames \
      outputs.{output_name} else null"
   );
-  let output = tokio::process::Command::new("nix")
+  let output = Command::new("nix")
     .args([
       "--extra-experimental-features",
       "nix-command flakes",
@@ -283,13 +284,15 @@ pub(crate) fn extract_systems(val: &serde_json::Value) -> Vec<String> {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "Fine in tests")]
 mod tests {
+  use std::fs;
+
   use serde_json::json;
 
   use super::*;
 
   fn probe_fixture(source: &str) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("flake.nix"), source).unwrap();
+    fs::write(dir.path().join("flake.nix"), source).unwrap();
     let full_ref = format!("path:{}", dir.path().display());
     (dir, full_ref)
   }
@@ -461,7 +464,7 @@ mod tests {
       },
     ];
 
-    jobsets.sort_by_key(|j| std::cmp::Reverse(j.priority));
+    jobsets.sort_by_key(|j| Reverse(j.priority));
     assert_eq!(jobsets[0].name, "hydraJobs");
     assert_eq!(jobsets[1].name, "checks");
     assert_eq!(jobsets[2].name, "packages");
