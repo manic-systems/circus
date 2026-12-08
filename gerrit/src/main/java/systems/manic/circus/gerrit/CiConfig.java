@@ -18,8 +18,14 @@ import java.util.Optional;
  * @param project the id of the circus project that evaluates the patch sets of the changes.
  * @param label the label that circus votes the result of all evaluations of a patch set on.
  * @param trustedGroup the group whose members may rerun the evaluations, or null for nobody.
+ * @param releaseProject the id of the circus project that evaluates its branches and tags, whose
+ *     running evaluations the CI page lists too, or null for none.
  */
-public record CiConfig(String project, String label, @Nullable String trustedGroup) {
+public record CiConfig(
+    String project,
+    String label,
+    @Nullable String trustedGroup,
+    @Nullable String releaseProject) {
   /** Reads the settings of projects. */
   @Singleton
   public static class Loader {
@@ -53,7 +59,8 @@ public record CiConfig(String project, String label, @Nullable String trustedGro
           new CiConfig(
               circusProject,
               config.getString("label", "Verified"),
-              Strings.emptyToNull(config.getString("trustedGroup"))));
+              Strings.emptyToNull(config.getString("trustedGroup")),
+              Strings.emptyToNull(config.getString("releaseProject"))));
     }
   }
 }
