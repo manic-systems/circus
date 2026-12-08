@@ -53,7 +53,7 @@ async fn get_build_log(
   State(state): State<AppState>,
   Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-  get_visible_build(&state, id, &extensions).await?;
+  let build = get_visible_build(&state, id, &extensions).await?;
 
   let log_storage = LogStorage::new(
     state.config.logs.log_dir.clone(),
@@ -61,11 +61,22 @@ async fn get_build_log(
   )
   .map_err(|e| ApiError(CiError::Io(e)))?;
 
-  let Some(path) = log_storage
-    .find_log_path(&id)
-    .await
-    .map_err(|e| ApiError(CiError::Io(e)))?
-  else {
+  // A deduplicated build has no log file of its own and records the log of
+  // the build whose result it reused.
+  let recorded = build
+    .log_path
+    .filter(|path| !path.is_empty())
+    .map(std::path::PathBuf::from);
+  let path = match recorded {
+    Some(path) => Some(path),
+    None => {
+      log_storage
+        .find_log_path(&id)
+        .await
+        .map_err(|e| ApiError(CiError::Io(e)))?
+    },
+  };
+  let Some(path) = path else {
     return Ok(
       (StatusCode::NOT_FOUND, "No log available for this build")
         .into_response(),
