@@ -57,7 +57,7 @@
         ? [
             {
               category: CATEGORIES[run.conclusion ?? ''] ?? 'ERROR',
-              summary: (run.conclusion ?? 'completed').replaceAll('_', ' '),
+              summary: summaryOf(run),
               message: run.log ? messageOf(run.log) : undefined,
               tags: (run.tags ?? []).map(name => ({name})),
               links: linksOf(run),
@@ -65,6 +65,20 @@
           ]
         : [],
     };
+  }
+
+  function summaryOf(run) {
+    const conclusion = (run.conclusion ?? 'completed').replaceAll('_', ' ');
+    const took = durationOf(run.started_at, run.completed_at);
+    return took ? `${conclusion} in ${took}` : conclusion;
+  }
+
+  function durationOf(start, end) {
+    if (!start || !end) return '';
+    const seconds = Math.round((new Date(end) - new Date(start)) / 1000);
+    if (!(seconds >= 0)) return '';
+    const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+    return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
   }
 
   // Gerrit previews a collapsed result with the message's raw text, and gr-circus-result shows
@@ -298,8 +312,12 @@
     .failed {
       background: var(--error-background);
     }
-    .empty {
+    .empty,
+    .times {
       color: var(--deemphasized-text-color);
+    }
+    .times {
+      margin: 0 0 var(--spacing-s);
     }
     .log {
       background: var(--background-color-secondary);
@@ -374,9 +392,7 @@
       let runs;
       let text;
       try {
-        const response = await this.plugin.restApi().fetch('GET', `${raw}&ansi`);
-        text = await response.text();
-        if (!response.ok) throw new Error(text);
+        text = await logText(`${raw}&ansi`);
         runs = (await this.plugin.restApi().get(`${revision}/${name}~ci-runs`)) ?? [];
       } catch (e) {
         root.lastChild.textContent = `Cannot load the log: ${e}`;
@@ -435,9 +451,7 @@
       root.replaceChildren(el('style', {}, LOG_STYLE), el('p', {class: 'empty'}, 'Loading'));
       let text;
       try {
-        const response = await this.plugin.restApi().fetch('GET', raw);
-        text = await response.text();
-        if (!response.ok) throw new Error(text);
+        text = await logText(raw);
       } catch (e) {
         root.lastChild.textContent = `Cannot load the log: ${e}`;
         return;
@@ -446,9 +460,31 @@
       const log = logOf(text);
       this.classList.add('inline');
       this.classList.toggle('dark', isDark());
-      root.replaceChildren(el('style', {}, LOG_STYLE), log);
+      root.replaceChildren(el('style', {}, LOG_STYLE), timesOf(result), log);
       scrollToError(log, result.category === 'ERROR');
     }
+  }
+
+  // Gerrit hands the expanded row its run's fields along with the result's.
+  function timesOf(result) {
+    const at = time => time.toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+    const parts = [];
+    if (result.startedTimestamp) parts.push(`Started ${at(result.startedTimestamp)}`);
+    if (result.finishedTimestamp) parts.push(`finished ${at(result.finishedTimestamp)}`);
+    const took = durationOf(result.startedTimestamp, result.finishedTimestamp);
+    if (took) parts.push(`took ${took}`);
+    return el('p', {class: 'times'}, parts.join(', '));
+  }
+
+  // The plugin REST API answers a failed request with Gerrit's error dialog and consumes the
+  // body, so a missing log would interrupt the page instead of showing in place.
+  async function logText(path) {
+    const response = await fetch(`${window.CANONICAL_PATH ?? ''}${path}`, {
+      credentials: 'same-origin',
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(text.trim() || `HTTP ${response.status}`);
+    return text;
   }
 
   function logOf(text) {
