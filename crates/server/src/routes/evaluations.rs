@@ -83,6 +83,24 @@ async fn get_evaluation(
   Ok(Json(evaluation))
 }
 
+async fn restart_evaluation(
+  extensions: Extensions,
+  State(state): State<AppState>,
+  Path(id): Path<Uuid>,
+) -> Result<Json<Evaluation>, ApiError> {
+  permissions::require_api(&extensions, Permission::RestartJobs)?;
+  let evaluation = repo::evaluations::restart(&state.pool, id)
+    .await?
+    .ok_or_else(|| {
+      ApiError(circus_common::CiError::Conflict(
+        "Only failed, cancelled, or timed-out evaluations, or completed ones \
+         with failed builds, can be restarted when their jobset is active"
+          .to_owned(),
+      ))
+    })?;
+  Ok(Json(evaluation))
+}
+
 async fn trigger_evaluation(
   extensions: Extensions,
   State(state): State<AppState>,
@@ -224,5 +242,6 @@ pub fn router() -> Router<AppState> {
     .route("/evaluations", get(list_evaluations))
     .route("/evaluations/{id}", get(get_evaluation))
     .route("/evaluations/{id}/compare", get(compare_evaluations))
+    .route("/evaluations/{id}/restart", post(restart_evaluation))
     .route("/evaluations/trigger", post(trigger_evaluation))
 }

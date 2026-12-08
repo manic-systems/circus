@@ -1257,6 +1257,29 @@
         }
       }
     },
+    "/evaluations/{id}/restart": {
+      "post": {
+        "summary": "Restart a failed, cancelled, or timed-out evaluation, or a completed one with failed builds",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restarted"
+          },
+          "409": {
+            "description": "The evaluation is in no restartable state, or its jobset is disabled"
+          }
+        }
+      }
+    },
     "/evaluations/{id}/compare": {
       "get": {
         "summary": "Compare an evaluation against another",
