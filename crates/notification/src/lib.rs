@@ -710,7 +710,7 @@ pub async fn mirror_github_status(
     },
   };
   let target_url = format!(
-    "{}/c/{}/+/{}/{}",
+    "{}/c/{}/+/{}/{}?tab=checks",
     channel.base_url.trim_end_matches('/'),
     channel.project,
     change_ref.change(),
