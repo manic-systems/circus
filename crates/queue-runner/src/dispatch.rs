@@ -15,6 +15,7 @@ use BuilderSchedulingStrategy::{
 };
 use circus_common::{
   PgPool,
+  glob::glob_matches,
   models::{Build, Evaluation, EvaluationTriggerKind, Jobset},
   repo,
 };
@@ -93,18 +94,31 @@ pub(crate) fn is_trusted_ref_evaluation(
   evaluation: &Evaluation,
   jobset: &Jobset,
 ) -> bool {
-  if jobset.branch.as_deref().is_none_or(str::is_empty) {
-    return false;
-  }
   if evaluation.is_pull_request() {
     return false;
   }
-  matches!(
-    evaluation.trigger_kind,
-    EvaluationTriggerKind::SourceChange
-      | EvaluationTriggerKind::Manual
-      | EvaluationTriggerKind::Interval
-  )
+
+  if let Some(action) = evaluation.pr_action.as_deref() {
+    let Some(tag) = action.strip_prefix("tag:") else {
+      return false;
+    };
+    return evaluation.trigger_kind == EvaluationTriggerKind::SourceChange
+      && jobset
+        .tag_pattern
+        .as_deref()
+        .is_some_and(|pattern| glob_matches(pattern, tag));
+  }
+
+  jobset
+    .branch
+    .as_deref()
+    .is_some_and(|branch| !branch.is_empty())
+    && matches!(
+      evaluation.trigger_kind,
+      EvaluationTriggerKind::SourceChange
+        | EvaluationTriggerKind::Manual
+        | EvaluationTriggerKind::Interval
+    )
 }
 
 struct TrustedBuildContext {
@@ -909,6 +923,34 @@ mod tests {
       &evaluation(SourceChange, Some("feature")),
       &jobset(Some("main"))
     ));
+  }
+
+  #[test]
+  fn trusted_ref_uses_matching_tag_push_for_each_evaluation() {
+    use circus_common::models::EvaluationTriggerKind::{Manual, SourceChange};
+
+    let mut tag_jobset = jobset(None);
+    tag_jobset.branch_pattern = Some("release/*".into());
+    tag_jobset.tag_pattern = Some("v*".into());
+
+    let mut matching_tag = evaluation(SourceChange, None);
+    matching_tag.pr_action = Some("tag:v1.2.3".into());
+    assert!(is_trusted_ref_evaluation(&matching_tag, &tag_jobset));
+
+    let mut mismatched_tag = evaluation(SourceChange, None);
+    mismatched_tag.pr_action = Some("tag:preview".into());
+    assert!(!is_trusted_ref_evaluation(&mismatched_tag, &tag_jobset));
+
+    // A branch evaluation must not inherit trust from the tag pattern.
+    assert!(!is_trusted_ref_evaluation(
+      &evaluation(SourceChange, None),
+      &tag_jobset
+    ));
+
+    // Tag actions are valid only for source-change evaluations.
+    let mut manual_tag = evaluation(Manual, None);
+    manual_tag.pr_action = Some("tag:v1.2.3".into());
+    assert!(!is_trusted_ref_evaluation(&manual_tag, &tag_jobset));
   }
 
   #[test]
