@@ -53,7 +53,11 @@ use crate::{
   context::BuildContext,
   dispatch,
   features,
-  helpers::{get_project_for_build, is_interval_rebuild},
+  helpers::{
+    auto_promote_channels_for_build,
+    get_project_for_build,
+    is_interval_rebuild,
+  },
   rpc::AgentPool,
 };
 
@@ -1543,15 +1547,7 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
     )
     .await;
 
-    // Auto-promote channels if all builds in the evaluation are done
-    if updated_build.status.is_success()
-      && let Ok(eval) = repo::evaluations::get(pool, build.evaluation_id).await
-      && let Err(e) =
-        repo::channels::auto_promote_if_complete(pool, eval.jobset_id, eval.id)
-          .await
-    {
-      tracing::warn!(build_id = %build.id, "Failed to auto-promote channels: {e}");
-    }
+    auto_promote_channels_for_build(pool, &updated_build).await;
   }
 
   Ok(())

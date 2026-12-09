@@ -15,7 +15,11 @@ use uuid::Uuid;
 
 use crate::{
   closure,
-  helpers::{get_project_for_build, is_interval_rebuild},
+  helpers::{
+    auto_promote_channels_for_build,
+    get_project_for_build,
+    is_interval_rebuild,
+  },
   worker::{ActiveBuilds, WorkerPool},
 };
 
@@ -109,6 +113,7 @@ async fn mark_build_done(
   else {
     return Ok(());
   };
+  auto_promote_channels_for_build(pool, &build).await;
 
   if let Some((project, commit_hash)) =
     get_project_for_build(pool, &build).await
