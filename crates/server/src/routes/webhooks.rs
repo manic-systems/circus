@@ -145,6 +145,13 @@ fn push_source_scope(pushed_ref: PushedRef<'_>) -> String {
   }
 }
 
+fn push_pr_action(pushed_ref: PushedRef<'_>) -> Option<String> {
+  match pushed_ref {
+    PushedRef::Tag(tag) => Some(format!("tag:{tag}")),
+    PushedRef::Branch(_) | PushedRef::Other(_) => None,
+  }
+}
+
 fn push_source_order<'a>(
   pushed_ref: PushedRef<'_>,
   previous_commit: Option<&'a str>,
@@ -182,15 +189,16 @@ async fn trigger_push_evaluations(
     }
     let source_scope = push_source_scope(pushed_ref);
     let source_order = push_source_order(pushed_ref, previous_commit);
+    let pr_action = push_pr_action(pushed_ref);
     match repo::evaluations::enqueue_source(
       &state.pool,
       CreateEvaluation {
-        jobset_id:      jobset.id,
-        commit_hash:    commit.to_string(),
-        pr_number:      None,
+        jobset_id: jobset.id,
+        commit_hash: commit.to_string(),
+        pr_number: None,
         pr_head_branch: None,
         pr_base_branch: None,
-        pr_action:      None,
+        pr_action,
       },
       &source_scope,
       source_order,

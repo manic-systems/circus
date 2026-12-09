@@ -111,6 +111,15 @@ fn parse_push_ref_handles_branches_tags_and_unknown_refs() {
 }
 
 #[test]
+fn tag_push_records_tag_action_for_evaluation() {
+  assert_eq!(
+    push_pr_action(PushedRef::Tag("v1.0")),
+    Some("tag:v1.0".into())
+  );
+  assert_eq!(push_pr_action(PushedRef::Branch("main")), None);
+}
+
+#[test]
 fn jobset_push_ref_matching_supports_branch_and_tag_patterns() {
   let legacy_any = test_jobset(None, None, None);
   assert!(jobset_matches_push_ref(
