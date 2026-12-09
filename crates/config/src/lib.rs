@@ -58,6 +58,17 @@ mod tests {
   }
 
   #[test]
+  fn notifications_public_url_rejects_malformed_toml_url() {
+    let result = Config::from_toml_with_defaults(
+      r#"
+            [notifications]
+            public_url = "not a url"
+        "#,
+    );
+    assert!(result.is_err());
+  }
+
+  #[test]
   fn cache_gc_policy_loads_from_toml() {
     let config = Config::from_toml_with_defaults(
       r#"

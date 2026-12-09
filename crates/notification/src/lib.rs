@@ -23,9 +23,9 @@ use circus_common::{
 };
 use circus_config::NotificationsConfig;
 pub use event::BuildEvent;
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
+use url::Url;
 
 static INSTANCE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
   circus_http::api()
@@ -133,7 +133,12 @@ async fn resolve_channels(
   config: &NotificationsConfig,
   encryption_key: Option<&str>,
 ) -> Vec<(NotificationChannel, Origin)> {
-  let event = BuildEvent::from_build(build, project, commit_hash);
+  let event = BuildEvent::from_build(
+    build,
+    project,
+    commit_hash,
+    config.public_url.as_ref(),
+  );
   let mut channels = Vec::new();
   let mut configured_types: Vec<NotificationType> = Vec::new();
 
@@ -249,7 +254,12 @@ async fn dispatch(
   encryption_key: Option<&str>,
   commit_status_only: bool,
 ) {
-  let event = BuildEvent::from_build(build, project, commit_hash);
+  let event = BuildEvent::from_build(
+    build,
+    project,
+    commit_hash,
+    config.public_url.as_ref(),
+  );
 
   // Intermediate dependency builds are internal scheduling artifacts; their
   // status is rolled up into the top-level job. Forwarding them would pollute

@@ -113,6 +113,20 @@
         description = "Database settings.";
       };
 
+      notifications = mkOption {
+        type = submodule {
+          freeformType = settingsType;
+          options.public_url = mkOption {
+            type = nullOr str;
+            default = null;
+            example = "https://circus.example.org";
+            description = "Public Circus base URL used for forge commit-status build links.";
+          };
+        };
+        default = {};
+        description = "Notification settings.";
+      };
+
       server = mkOption {
         type = settingsType;
         default = {};
