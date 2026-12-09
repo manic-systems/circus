@@ -13,6 +13,7 @@ use lettre::{
   },
 };
 use reqwest::StatusCode;
+use serde::Serialize;
 use tracing::{info, warn};
 
 use super::{
@@ -86,6 +87,46 @@ impl Notifier for WebhookChannel {
   }
 }
 
+#[derive(Serialize)]
+struct GithubGiteaCommitStatusPayload<'a> {
+  state:       &'a str,
+  description: &'a str,
+  context:     String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  target_url:  Option<&'a str>,
+}
+
+impl<'a> GithubGiteaCommitStatusPayload<'a> {
+  fn new(event: &'a BuildEvent, state: &'a str, description: &'a str) -> Self {
+    Self {
+      state,
+      description,
+      context: format!("circus/{}", event.job_name),
+      target_url: event.build_url.as_deref(),
+    }
+  }
+}
+
+#[derive(Serialize)]
+struct GitlabCommitStatusPayload<'a> {
+  state:       &'a str,
+  description: &'a str,
+  name:        String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  target_url:  Option<&'a str>,
+}
+
+impl<'a> GitlabCommitStatusPayload<'a> {
+  fn new(event: &'a BuildEvent, state: &'a str, description: &'a str) -> Self {
+    Self {
+      state,
+      description,
+      name: format!("circus/{}", event.job_name),
+      target_url: event.build_url.as_deref(),
+    }
+  }
+}
+
 impl Notifier for GithubStatusChannel {
   fn applies_to(&self, _event: &BuildEvent) -> bool {
     true
@@ -106,11 +147,7 @@ impl Notifier for GithubStatusChannel {
       "https://api.github.com/repos/{owner}/{repo}/statuses/{}",
       event.commit_hash
     );
-    let body = serde_json::json!({
-      "state": state,
-      "description": description,
-      "context": format!("circus/{}", event.job_name),
-    });
+    let body = GithubGiteaCommitStatusPayload::new(event, state, description);
 
     let resp = http
       .post(&url)
@@ -150,11 +187,7 @@ impl Notifier for GiteaStatusChannel {
       self.base_url.trim_end_matches('/'),
       event.commit_hash
     );
-    let body = serde_json::json!({
-      "state": state,
-      "description": description,
-      "context": format!("circus/{}", event.job_name),
-    });
+    let body = GithubGiteaCommitStatusPayload::new(event, state, description);
 
     http
       .post(&url)
@@ -191,11 +224,7 @@ impl Notifier for GitlabStatusChannel {
       encoded_project,
       event.commit_hash
     );
-    let body = serde_json::json!({
-      "state": state,
-      "description": description,
-      "name": format!("circus/{}", event.job_name),
-    });
+    let body = GitlabCommitStatusPayload::new(event, state, description);
 
     http
       .post(&url)
@@ -375,5 +404,61 @@ impl Notifier for EmailConfig {
       info!(build_id = %event.build_id, to = to_addr, "Email notification sent");
     }
     Ok(())
+  }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "Fine in tests")]
+mod tests {
+  use circus_common::models::BuildStatus;
+  use uuid::Uuid;
+
+  use super::*;
+
+  fn event(build_url: Option<&str>) -> BuildEvent {
+    BuildEvent {
+      build_id:     Uuid::nil(),
+      build_url:    build_url.map(str::to_owned),
+      status:       BuildStatus::Succeeded,
+      job_name:     "job".to_owned(),
+      drv_path:     "/nix/store/job.drv".to_owned(),
+      build_output: None,
+      project_name: "project".to_owned(),
+      project_url:  "https://example.org/project".to_owned(),
+      commit_hash:  "abc".to_owned(),
+    }
+  }
+
+  fn status_payloads(
+    event: &BuildEvent,
+  ) -> (serde_json::Value, serde_json::Value) {
+    let github_gitea = serde_json::to_value(
+      GithubGiteaCommitStatusPayload::new(event, "success", "ok"),
+    )
+    .unwrap();
+    let gitlab = serde_json::to_value(GitlabCommitStatusPayload::new(
+      event, "success", "ok",
+    ))
+    .unwrap();
+    (github_gitea, gitlab)
+  }
+
+  #[test]
+  fn forge_status_payloads_include_and_omit_build_target_url() {
+    let configured = event(Some("https://circus.example.org/build/123"));
+    let (github_gitea, gitlab) = status_payloads(&configured);
+
+    for body in [&github_gitea, &gitlab] {
+      assert_eq!(body["target_url"], "https://circus.example.org/build/123");
+    }
+    assert_eq!(github_gitea["context"], "circus/job");
+    assert!(github_gitea.get("name").is_none());
+    assert_eq!(gitlab["name"], "circus/job");
+    assert!(gitlab.get("context").is_none());
+
+    let unconfigured = event(None);
+    let (github_gitea, gitlab) = status_payloads(&unconfigured);
+    assert!(github_gitea.get("target_url").is_none());
+    assert!(gitlab.get("target_url").is_none());
   }
 }

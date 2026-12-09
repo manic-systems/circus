@@ -747,6 +747,7 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
  "tracing",
+ "url",
  "urlencoding",
  "uuid",
 ]
@@ -5684,6 +5685,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

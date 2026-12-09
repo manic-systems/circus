@@ -12,6 +12,7 @@ use circus_types::{
 };
 use data_encoding::BASE64;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::queue::{BuilderSchedulingStrategy, QueueRunnerConfig};
 
@@ -370,6 +371,8 @@ fn default_groups_claim() -> String {
 // the per-field `#[serde(default = ...)]` annotations. `#[derive(Default)]`
 // would silently set `enable_retry_queue = false`, which is wrong.
 pub struct NotificationsConfig {
+  /// Public Circus URL used to link commit statuses to their build pages.
+  pub public_url:          Option<Url>,
   pub webhook_url:         Option<String>,
   /// Path to a file containing the generic webhook URL.
   pub webhook_url_file:    Option<PathBuf>,
@@ -405,6 +408,7 @@ pub struct NotificationsConfig {
 impl Default for NotificationsConfig {
   fn default() -> Self {
     Self {
+      public_url:          None,
       webhook_url:         None,
       webhook_url_file:    None,
       github_token:        None,

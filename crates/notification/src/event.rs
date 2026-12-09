@@ -7,12 +7,15 @@
 
 use circus_common::models::{Build, BuildStatus, Project};
 use serde::{Deserialize, Serialize};
+use url::Url;
 use uuid::Uuid;
 
 /// A point-in-time view of a build, decoupled from the live database rows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildEvent {
   pub build_id:     Uuid,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub build_url:    Option<String>,
   pub status:       BuildStatus,
   pub job_name:     String,
   pub drv_path:     String,
@@ -23,6 +26,11 @@ pub struct BuildEvent {
   pub commit_hash:  String,
 }
 
+fn build_page_url(public_url: Option<&Url>, build_id: Uuid) -> Option<String> {
+  let base = public_url?.as_str().trim_end_matches('/');
+  Some(format!("{base}/build/{build_id}"))
+}
+
 impl BuildEvent {
   /// Capture a build event from the live build and project rows.
   #[must_use]
@@ -30,9 +38,11 @@ impl BuildEvent {
     build: &Build,
     project: &Project,
     commit_hash: &str,
+    public_url: Option<&Url>,
   ) -> Self {
     Self {
       build_id:     build.id,
+      build_url:    build_page_url(public_url, build.id),
       status:       build.status,
       job_name:     build.job_name.clone(),
       drv_path:     build.drv_path.clone(),
@@ -157,6 +167,7 @@ mod tests {
   fn event_with_job(job_name: &str) -> BuildEvent {
     BuildEvent {
       build_id:     Uuid::nil(),
+      build_url:    None,
       status:       BuildStatus::Succeeded,
       job_name:     job_name.to_string(),
       drv_path:     "/nix/store/x.drv".to_string(),
@@ -175,5 +186,17 @@ mod tests {
   #[test]
   fn drv_prefixed_job_is_a_dependency() {
     assert!(event_with_job("drv:abc-foo-1.0").is_dependency());
+  }
+
+  #[test]
+  #[expect(clippy::unwrap_used, reason = "The URL is a fixed test input")]
+  fn build_page_url_uses_configured_public_url() {
+    let public_url = Url::parse("https://circus.example.org///").unwrap();
+
+    assert_eq!(
+      build_page_url(Some(&public_url), Uuid::nil()),
+      Some(format!("https://circus.example.org/build/{}", Uuid::nil()))
+    );
+    assert_eq!(build_page_url(None, Uuid::nil()), None);
   }
 }

@@ -712,6 +712,7 @@ mod tests {
 
     let event = BuildEvent {
       build_id:     uuid::Uuid::nil(),
+      build_url:    None,
       status:       BuildStatus::Succeeded,
       job_name:     "job".into(),
       drv_path:     "/nix/store/x.drv".into(),

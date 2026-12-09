@@ -75,6 +75,7 @@ redact_debug!(OidcProviderConfig {
 });
 
 redact_debug!(NotificationsConfig {
+  public_url:          visible,
   webhook_url:         optional_secret,
   webhook_url_file:    visible,
   github_token:        optional_secret,

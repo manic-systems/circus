@@ -317,6 +317,7 @@ configuration or the Nix store.
 | `cache_upload`       | `fail_build_on_upload_error`                           | `false`                                             | Mark build failed on upload error                                         |
 | `cache_upload`       | `compression`                                          | `zstd`                                              | Agent presigned-upload NAR compression                                    |
 | `notifications`      | `webhook_url`                                          | none                                                | HTTP endpoint for build status JSON                                       |
+| `notifications`      | `public_url`                                           | none                                                | Public Circus base URL for links in forge commit statuses                 |
 | `notifications`      | `webhook_url_file`                                     | none                                                | File containing generic webhook URL                                       |
 | `notifications`      | `github_token`                                         | none                                                | GitHub token for commit status updates                                    |
 | `notifications`      | `github_token_file`                                    | none                                                | File containing GitHub token                                              |
