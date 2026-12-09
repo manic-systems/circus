@@ -29,3 +29,17 @@ pub async fn is_interval_rebuild(pool: &PgPool, build: &Build) -> bool {
     },
   }
 }
+
+pub async fn auto_promote_channels_for_build(pool: &PgPool, build: &Build) {
+  if build.status.is_success()
+    && let Ok(eval) = repo::evaluations::get(pool, build.evaluation_id).await
+    && let Err(error) =
+      repo::channels::auto_promote_if_complete(pool, eval.jobset_id, eval.id)
+        .await
+  {
+    tracing::warn!(
+      build_id = %build.id,
+      "Failed to auto-promote channels: {error}"
+    );
+  }
+}
