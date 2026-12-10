@@ -44,6 +44,8 @@ public class GetCiGraph implements RestReadView<RevisionResource> {
     public String id;
     public String job;
     public String system;
+    /** The row of a check, or null for a dependency, which is drawn beside its dependents. */
+    public String lane;
     public String status;
     public String startedAt;
     public String completedAt;
@@ -87,7 +89,7 @@ public class GetCiGraph implements RestReadView<RevisionResource> {
       response.lanes = List.of();
       return Response.ok(response);
     }
-    response.lanes = ci.get().lanes();
+    response.lanes = ci.get().laneTitles();
     String logs =
         webUrl == null
             ? null
@@ -107,6 +109,9 @@ public class GetCiGraph implements RestReadView<RevisionResource> {
       graph.nodes = new ArrayList<>();
       for (CiNodeInfo node : nodesOf(run.evaluation)) {
         CiNodeInfo shown = copy(node);
+        if (!node.job.startsWith("drv:")) {
+          shown.lane = ci.get().laneOf(node.job, node.system);
+        }
         if (logs != null) {
           shown.logUrl = logs + node.id;
         }

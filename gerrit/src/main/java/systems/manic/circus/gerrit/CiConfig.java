@@ -9,8 +9,10 @@ import com.google.gerrit.server.config.PluginConfigFactory;
 import com.google.gerrit.server.project.NoSuchProjectException;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * The settings of a project whose changes circus evaluates, from the plugin's section of its
@@ -30,6 +32,29 @@ public record CiConfig(
     @Nullable String trustedGroup,
     @Nullable String releaseProject,
     List<String> lanes) {
+  /** Returns the titles of the configured rows, in order. */
+  public List<String> laneTitles() {
+    List<String> titles = new ArrayList<>();
+    for (String lane : lanes) {
+      int space = lane.indexOf(' ');
+      if (space > 0) {
+        titles.add(lane.substring(space + 1));
+      }
+    }
+    return titles;
+  }
+
+  /** Returns the title of the row that a job is drawn in. */
+  public String laneOf(String job, @Nullable String system) {
+    for (String lane : lanes) {
+      int space = lane.indexOf(' ');
+      if (space > 0 && Pattern.compile(lane.substring(0, space)).matcher(job).find()) {
+        return lane.substring(space + 1);
+      }
+    }
+    return system == null ? "builds" : system;
+  }
+
   /** Reads the settings of projects. */
   @Singleton
   public static class Loader {
