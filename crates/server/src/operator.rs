@@ -260,7 +260,10 @@ impl OperatorWorker {
     let worker_sessions =
       circus_common::repo::builder_sessions::list(&state.pool)
         .await
-        .map_err(ApiError)?;
+        .map_err(ApiError)?
+        .into_iter()
+        .filter(|session| session.revoked_at.is_none())
+        .collect::<Vec<_>>();
     let worker_total = worker_sessions.len() as i64;
     let worker_online =
       worker_sessions.iter().filter(|w| w.connected).count() as i64;
