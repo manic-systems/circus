@@ -428,7 +428,7 @@ async fn recent_builds_table(
                   <td class="truncate" title=(build.project_name.clone())>
                     entity_link(kind: "project", id: build.project_id, name: build.project_name)
                   </td>
-                  <td class="mono truncate" title=(build.job_name.clone())>(build.job_name)</td>
+                  <td class="mono truncate" title=(build.job_name.clone())>(derivation_name(&build.job_name))</td>
                   <td class="mono nowrap">(build.system)</td>
                   <td>
                     <span class=(format!("status status-{}", build.status_class))>(build.status_text)</span>
@@ -811,7 +811,7 @@ async fn builds_table(
                     entity_link(kind: "jobset", id: build.jobset_id, name: build.jobset_name)
                   </td>
                   <td class="mono truncate" title=(build.job_name.clone())>
-                    <a href=(format!("/build/{}", build.id))>(build.job_name)</a>
+                    <a href=(format!("/build/{}", build.id))>(derivation_name(&build.job_name))</a>
                   </td>
                   <td class="mono nowrap">(build.system)</td>
                   <td>
