@@ -411,7 +411,7 @@ async fn prepare_effect(
     builder,
     &derivation.args,
     &env,
-  )?;
+  );
 
   let PreparedEffect {
     task_dir,
