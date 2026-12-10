@@ -1,5 +1,5 @@
 use std::{
-  collections::HashMap,
+  collections::{HashMap, HashSet},
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -21,11 +21,12 @@ use circus_common::{
     JobsetInput,
     JobsetState,
     JobsetTriggerMode,
+    Project,
   },
   repo,
 };
 use circus_config::{DeclarativeJobset, EvaluatorConfig, NotificationsConfig};
-use futures::stream::{self, StreamExt};
+use futures::stream::{FuturesUnordered, StreamExt};
 use jiff::Timestamp;
 use misstep::ResultExt;
 use tokio::{
@@ -51,7 +52,7 @@ const BATCH_WINDOW: Duration = Duration::from_secs(5);
 ///
 /// # Errors
 ///
-/// Returns error if evaluation cycle fails and `strict_errors` is enabled.
+/// Returns error if scheduling fails and `strict_errors` is enabled.
 pub async fn run(
   pool: PgPool,
   config: EvaluatorConfig,
@@ -60,29 +61,82 @@ pub async fn run(
   wakeup: Arc<Notify>,
 ) -> misstep::Result<()> {
   let poll_interval = Duration::from_secs(config.poll_interval);
-  let nix_timeout = Duration::from_secs(config.nix_timeout);
-  let git_timeout = Duration::from_secs(config.git_timeout);
-
-  let strict = config.strict_errors;
+  let ctx = EvalContext {
+    pool:                    &pool,
+    config:                  &config,
+    notifications_config:    &notifications_config,
+    notification_secret_key: notification_secret_key.as_deref(),
+    nix_timeout:             Duration::from_secs(config.nix_timeout),
+    git_timeout:             Duration::from_secs(config.git_timeout),
+  };
+  let mut in_flight = FuturesUnordered::new();
+  let mut busy_projects = HashSet::new();
+  let mut retry_after = HashMap::new();
 
   loop {
-    if let Err(e) = run_cycle(
-      &pool,
-      &config,
-      &notifications_config,
-      notification_secret_key.as_deref(),
-      nix_timeout,
-      git_timeout,
-    )
-    .await
-    {
-      if strict {
-        return Err(e);
+    let mut finished = Vec::new();
+    let now = Instant::now();
+    retry_after.retain(|_, deadline| *deadline > now);
+
+    // Keep polling running groups while scheduling queries the database.
+    let scheduled = {
+      let scheduling = dispatch(&ctx, &mut busy_projects, &retry_after);
+      tokio::pin!(scheduling);
+      loop {
+        tokio::select! {
+          scheduled = &mut scheduling => break scheduled,
+          Some(done) = in_flight.next() => finished.push(done),
+        }
       }
-      tracing::error!("Evaluation cycle failed: {e}");
+    };
+
+    match scheduled {
+      Ok(groups) => {
+        in_flight.extend(groups.into_iter().map(|group| run_group(ctx, group)));
+      },
+      Err(e) if config.strict_errors => return Err(e),
+      Err(e) => tracing::error!("Evaluation scheduling failed: {e}"),
     }
-    // Wake on NOTIFY or fall back to regular poll interval
-    let _ = tokio::time::timeout(poll_interval, wakeup.notified()).await;
+
+    // Wake on NOTIFY, on finished work, or after the poll interval.
+    if finished.is_empty() {
+      tokio::select! {
+        _ = tokio::time::timeout(poll_interval, wakeup.notified()) => {},
+        Some(done) = in_flight.next() => finished.push(done),
+      }
+    }
+
+    for (project, back_off) in finished {
+      busy_projects.remove(&project);
+      if back_off {
+        retry_after.insert(project, Instant::now() + poll_interval);
+      }
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct EvalContext<'a> {
+  pool:                    &'a PgPool,
+  config:                  &'a EvaluatorConfig,
+  notifications_config:    &'a NotificationsConfig,
+  notification_secret_key: Option<&'a str>,
+  nix_timeout:             Duration,
+  git_timeout:             Duration,
+}
+
+enum Work {
+  Pending(Box<Evaluation>, ActiveJobset),
+  Poll(ActiveJobset),
+  Discover(Project),
+}
+
+impl Work {
+  fn project_name(&self) -> &str {
+    match self {
+      Self::Pending(_, jobset) | Self::Poll(jobset) => &jobset.project_name,
+      Self::Discover(project) => &project.name,
+    }
   }
 }
 
@@ -114,26 +168,23 @@ async fn sweep_orphaned_evaluations(pool: &PgPool, worst_case: Duration) {
   }
 }
 
-async fn run_cycle(
-  pool: &PgPool,
-  config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
-  nix_timeout: Duration,
-  git_timeout: Duration,
-) -> misstep::Result<()> {
-  sweep_orphaned_evaluations(pool, git_timeout + nix_timeout).await;
+/// Pick due work for projects that have nothing in flight. Evaluations
+/// already running keep going, so a slow one never holds up other projects.
+async fn dispatch(
+  ctx: &EvalContext<'_>,
+  busy_projects: &mut HashSet<String>,
+  retry_after: &HashMap<String, Instant>,
+) -> misstep::Result<Vec<Vec<Work>>> {
+  let pool = ctx.pool;
+  sweep_orphaned_evaluations(pool, ctx.git_timeout + ctx.nix_timeout).await;
 
   let active = repo::jobsets::list_active(pool).await?;
   let active_by_id: HashMap<Uuid, ActiveJobset> =
     active.iter().cloned().map(|j| (j.id, j)).collect();
 
-  let max_concurrent = config.max_concurrent_evals;
-
-  // First drain push-driven work. Webhooks and /evaluations/trigger
-  // insert pending eval rows with a specific commit_hash (push commit,
-  // PR head). Each one is evaluated at exactly that commit, independent
-  // of jobset check_interval and independent of the branch tip.
+  // Webhooks and /evaluations/trigger insert pending rows with a specific
+  // commit_hash (push commit, PR head). Each one is evaluated at exactly
+  // that commit, independent of jobset check_interval and the branch tip.
   let pending =
     repo::evaluations::list_pending(pool)
       .await
@@ -142,9 +193,8 @@ async fn run_cycle(
         Vec::new()
       });
 
-  let mut pending_jobset_ids: std::collections::HashSet<Uuid> =
-    std::collections::HashSet::new();
-  let mut pending_tasks = Vec::new();
+  let mut pending_jobset_ids = HashSet::new();
+  let mut work = Vec::new();
 
   for eval in pending {
     let Some(jobset) = active_by_id.get(&eval.jobset_id) else {
@@ -153,7 +203,9 @@ async fn run_cycle(
 
     if accepts_pending_evaluation(jobset.trigger_mode, eval.trigger_kind) {
       pending_jobset_ids.insert(eval.jobset_id);
-      pending_tasks.push((eval, jobset.clone()));
+      if !busy_projects.contains(&jobset.project_name) {
+        work.push(Work::Pending(Box::new(eval), jobset.clone()));
+      }
     } else {
       let msg = "jobset trigger_mode is interval; source/manual pending \
                  evaluations are disabled";
@@ -170,109 +222,139 @@ async fn run_cycle(
     }
   }
 
-  if !pending_tasks.is_empty() {
-    tracing::info!(count = pending_tasks.len(), "Draining pending evaluations");
-  }
-
-  let pending_groups =
-    group_by_project(pending_tasks, |(_, jobset)| &jobset.project_name);
-  stream::iter(pending_groups)
-    .for_each_concurrent(max_concurrent, |group| {
-      async move {
-        for (eval, jobset) in group {
-          if let Err(e) = evaluate_pending_eval(
-            pool,
-            &eval,
-            &jobset,
-            config,
-            notifications_config,
-            notification_secret_key,
-            nix_timeout,
-            git_timeout,
-          )
-          .await
-          {
-            tracing::error!(
-                jobset_id = %jobset.id,
-                jobset_name = %jobset.name,
-                eval_id = %eval.id,
-                commit = %eval.commit_hash,
-                "Failed to process pending evaluation: {e}"
-            );
-
-            let msg = e.to_string();
-            if let Err(mark_err) = repo::evaluations::finish_running(
-              pool,
-              eval.id,
-              EvaluationStatus::Failed,
-              Some(&msg),
-            )
-            .await
-            {
-              tracing::warn!(
-                eval_id = %eval.id,
-                "Failed to record evaluation failure status: {mark_err}"
-              );
-            }
-
-            warn_on_disk_pressure(&msg);
-          }
-        }
-      }
-    })
-    .await;
-
-  // Then, git polling for jobsets due by check_interval, excluding any
-  // we just handled via the push path (their work is already current).
+  // Then git polling for jobsets due by check_interval, excluding any with
+  // pending push work (their work is already current).
   let now = Timestamp::now();
-  let ready: Vec<_> = active
+  let due = active
     .into_iter()
     .filter(|js| {
-      if pending_jobset_ids.contains(&js.id) {
-        return false;
-      }
-      js.last_checked_at.is_none_or(|last| {
-        let elapsed = now.duration_since(last).as_secs();
-        elapsed >= i64::from(js.check_interval)
-      })
+      !pending_jobset_ids.contains(&js.id)
+        && !busy_projects.contains(&js.project_name)
+        && !retry_after.contains_key(&js.project_name)
+        && js.last_checked_at.is_none_or(|last| {
+          now.duration_since(last).as_secs() >= i64::from(js.check_interval)
+        })
     })
-    .collect();
-
-  tracing::info!("Found {} jobsets due for evaluation", ready.len());
-
-  stream::iter(group_by_project(ready, |jobset| &jobset.project_name))
-    .for_each_concurrent(max_concurrent, |group| {
-      async move {
-        for jobset in group {
-          if let Err(e) = evaluate_jobset(
-            pool,
-            &jobset,
-            config,
-            notifications_config,
-            notification_secret_key,
-            nix_timeout,
-            git_timeout,
-          )
-          .await
-          {
-            tracing::error!(
-                jobset_id = %jobset.id,
-                jobset_name = %jobset.name,
-                "Failed to evaluate jobset: {e}"
-            );
-            warn_on_disk_pressure(&e.to_string());
-          }
-        }
-      }
-    })
-    .await;
+    .map(Work::Poll);
+  work.extend(due);
 
   // Clone projects with no active jobsets to discover their in-repo config.
   // This handles the case where a project is declared in the server config
   // without any jobsets and relies solely on .circus.toml to define them.
-  discover_projects_without_jobsets(pool, config, git_timeout).await;
+  match repo::projects::list_without_active_jobsets(pool).await {
+    Ok(projects) => {
+      work.extend(
+        projects
+          .into_iter()
+          .filter(|project| {
+            !busy_projects.contains(&project.name)
+              && !retry_after.contains_key(&project.name)
+          })
+          .map(Work::Discover),
+      );
+    },
+    Err(e) => {
+      tracing::warn!("Failed to list projects without active jobsets: {e}");
+    },
+  }
 
-  Ok(())
+  let mut groups = Vec::new();
+  for group in group_by_project(work, |item| item.project_name()) {
+    if busy_projects.len() >= ctx.config.max_concurrent_evals {
+      break;
+    }
+    busy_projects.insert(group[0].project_name().to_owned());
+    groups.push(group);
+  }
+
+  Ok(groups)
+}
+
+/// Run one project's work in order, then return the project so it can be
+/// scheduled again, and whether its polling and discovery should wait for
+/// the next poll interval.
+async fn run_group(ctx: EvalContext<'_>, group: Vec<Work>) -> (String, bool) {
+  let project = group[0].project_name().to_owned();
+  let mut back_off = false;
+  for item in group {
+    back_off |= run_work(&ctx, item).await;
+  }
+  (project, back_off)
+}
+
+/// Returns true when the work failed or found nothing to do, so retrying it
+/// on the next wakeup would repeat the same clone.
+async fn run_work(ctx: &EvalContext<'_>, item: Work) -> bool {
+  match item {
+    Work::Pending(eval, jobset) => {
+      let Err(e) = evaluate_pending_eval(
+        ctx.pool,
+        &eval,
+        &jobset,
+        ctx.config,
+        ctx.notifications_config,
+        ctx.notification_secret_key,
+        ctx.nix_timeout,
+        ctx.git_timeout,
+      )
+      .await
+      else {
+        return false;
+      };
+
+      tracing::error!(
+          jobset_id = %jobset.id,
+          jobset_name = %jobset.name,
+          eval_id = %eval.id,
+          commit = %eval.commit_hash,
+          "Failed to process pending evaluation: {e}"
+      );
+
+      let msg = e.to_string();
+      if let Err(mark_err) = repo::evaluations::finish_running(
+        ctx.pool,
+        eval.id,
+        EvaluationStatus::Failed,
+        Some(&msg),
+      )
+      .await
+      {
+        tracing::warn!(
+          eval_id = %eval.id,
+          "Failed to record evaluation failure status: {mark_err}"
+        );
+      }
+
+      warn_on_disk_pressure(&msg);
+      false
+    },
+    Work::Poll(jobset) => {
+      if let Err(e) = evaluate_jobset(
+        ctx.pool,
+        &jobset,
+        ctx.config,
+        ctx.notifications_config,
+        ctx.notification_secret_key,
+        ctx.nix_timeout,
+        ctx.git_timeout,
+      )
+      .await
+      {
+        tracing::error!(
+            jobset_id = %jobset.id,
+            jobset_name = %jobset.name,
+            "Failed to evaluate jobset: {e}"
+        );
+        warn_on_disk_pressure(&e.to_string());
+        return true;
+      }
+      false
+    },
+    Work::Discover(project) => {
+      discover_project(ctx.pool, ctx.config, ctx.git_timeout, &project).await;
+      true
+    },
+  }
 }
 
 /// Jobsets of one project share the checkout under `work_dir`, so they
@@ -1479,65 +1561,56 @@ async fn sync_repo_declarative_config(
   }
 }
 
-/// Clone each project that has no active jobsets and look for a `.circus.toml`.
+/// Clone a project that has no active jobsets and look for a `.circus.toml`.
 ///
 /// This handles the bootstrap case where a project is declared in the server
 /// config without any jobsets, relying entirely on the in-repo config to define
 /// them. Without this pass the repo would never be cloned and the in-repo
 /// config would never be discovered.
-async fn discover_projects_without_jobsets(
+async fn discover_project(
   pool: &PgPool,
   config: &EvaluatorConfig,
   git_timeout: Duration,
+  project: &Project,
 ) {
-  let projects = match repo::projects::list_without_active_jobsets(pool).await {
-    Ok(p) => p,
-    Err(e) => {
-      tracing::warn!("Failed to list projects without active jobsets: {e}");
+  let url = project.repository_url.clone();
+  let work_dir = config.work_dir.clone();
+  let project_name = project.name.clone();
+
+  let clone_result = tokio::time::timeout(
+    git_timeout,
+    tokio::task::spawn_blocking(move || {
+      crate::git::clone_or_fetch(&url, &work_dir, &project_name, None)
+    }),
+  )
+  .await;
+
+  let repo_path = match clone_result {
+    Ok(Ok(Ok((path, _commit)))) => path,
+    Ok(Ok(Err(e))) => {
+      tracing::warn!(
+        project = %project.name,
+        "Failed to clone for discovery: {e}"
+      );
+      return;
+    },
+    Ok(Err(e)) => {
+      tracing::warn!(
+        project = %project.name,
+        "Spawn error during discovery clone: {e}"
+      );
+      return;
+    },
+    Err(_) => {
+      tracing::warn!(
+        project = %project.name,
+        "Git clone timed out during discovery"
+      );
       return;
     },
   };
 
-  for project in projects {
-    let url = project.repository_url.clone();
-    let work_dir = config.work_dir.clone();
-    let project_name = project.name.clone();
-
-    let clone_result = tokio::time::timeout(
-      git_timeout,
-      tokio::task::spawn_blocking(move || {
-        crate::git::clone_or_fetch(&url, &work_dir, &project_name, None)
-      }),
-    )
-    .await;
-
-    let repo_path = match clone_result {
-      Ok(Ok(Ok((path, _commit)))) => path,
-      Ok(Ok(Err(e))) => {
-        tracing::warn!(
-          project = %project.name,
-          "Failed to clone for discovery: {e}"
-        );
-        continue;
-      },
-      Ok(Err(e)) => {
-        tracing::warn!(
-          project = %project.name,
-          "Spawn error during discovery clone: {e}"
-        );
-        continue;
-      },
-      Err(_) => {
-        tracing::warn!(
-          project = %project.name,
-          "Git clone timed out during discovery"
-        );
-        continue;
-      },
-    };
-
-    sync_repo_declarative_config(pool, &repo_path, project.id).await;
-  }
+  sync_repo_declarative_config(pool, &repo_path, project.id).await;
 }
 
 #[cfg(test)]
