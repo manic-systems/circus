@@ -711,11 +711,7 @@
       if (evaluations.length === 0) {
         root.append(el('p', {class: 'empty'}, 'circus has not evaluated this patch set.'));
       }
-      const lanes = (graph?.lanes ?? []).map(lane => {
-        const space = lane.indexOf(' ');
-        return {pattern: new RegExp(lane.slice(0, space)), title: lane.slice(space + 1)};
-      });
-      for (const evaluation of evaluations) root.append(...renderGraph(evaluation, lanes));
+      for (const evaluation of evaluations) root.append(...renderGraph(evaluation, graph?.lanes ?? []));
       const busy = evaluations.some(e => e.nodes.some(n => n.status === 'pending' || n.status === 'running'));
       if (busy) this.timer = window.setTimeout(() => this.load(), POLL_MS);
     }
@@ -739,7 +735,7 @@
       if (laneMemo.has(node.id)) return laneMemo.get(node.id);
       let lane;
       if (!isDependency(node)) {
-        lane = lanes.find(l => l.pattern.test(node.job))?.title ?? node.system ?? 'builds';
+        lane = node.lane;
       } else {
         const dependents = new Set(node.kids.map(kid => laneOf(nodes.get(kid))));
         lane = dependents.size === 1 ? [...dependents][0] : 'shared';
@@ -762,7 +758,7 @@
       return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
     };
 
-    const order = [...lanes.map(l => l.title)];
+    const order = [...lanes];
     for (const node of nodes.values()) if (!order.includes(laneOf(node))) order.push(laneOf(node));
     const box = el('div', {class: 'graph'});
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -848,7 +844,62 @@
     return [heading, box];
   }
 
+  /** Heads the change list's column of CI states. */
+  class GrCircusLanesHeader extends HTMLElement {
+    connectedCallback() {
+      this.textContent = 'CI';
+      this.style.cssText = 'display: block; padding: 0 var(--spacing-m, 8px)';
+    }
+  }
+
+  /** Shows one icon per graph row in a change list row, for the change's current patch set. */
+  class GrCircusLanes extends HTMLElement {
+    set change(change) {
+      if (change?._number === this.current?._number && change?.current_revision === this.current?.current_revision) return;
+      this.current = change;
+      this.load();
+    }
+
+    connectedCallback() {
+      this.load();
+    }
+
+    async load() {
+      const change = this.current;
+      if (!change || !this.plugin || !this.isConnected) return;
+      if (!this.shadowRoot) this.attachShadow({mode: 'open'});
+      const path =
+        `/changes/${encodeURIComponent(change.project)}~${change._number}/revisions/current` +
+        `/${encodeURIComponent(this.plugin.getPluginName())}~ci-lanes`;
+      let lanes;
+      try {
+        lanes = (await this.plugin.restApi().get(path)) ?? [];
+      } catch {
+        return;
+      }
+      if (change !== this.current) return;
+      const href = `${window.CANONICAL_PATH ?? ''}/c/${change.project}/+/${change._number}?tab=checks`;
+      const link = el('a', {href});
+      for (const lane of lanes) {
+        const [icon, color] = NODE_ICONS[lane.status] ?? ['error', 'var(--error-foreground, #e8615a)'];
+        const mark = el('span', {class: 'icon', title: `${lane.lane}: ${lane.passed} of ${lane.total} passed`}, icon);
+        mark.style.color = color;
+        link.append(mark);
+      }
+      this.shadowRoot.replaceChildren(el('style', {}, LANES_STYLE), link);
+    }
+  }
+
+  const LANES_STYLE = `
+    :host { display: block; padding: 0 var(--spacing-m, 8px); white-space: nowrap; }
+    a { display: inline-flex; gap: 2px; text-decoration: none; }
+    .icon { font-family: 'Material Symbols Outlined'; font-size: 16px; line-height: 1;
+      font-variation-settings: 'FILL' 1; }
+  `;
+
   customElements.define('gr-circus-ci-queue', GrCircusCiQueue);
+  customElements.define('gr-circus-lanes', GrCircusLanes);
+  customElements.define('gr-circus-lanes-header', GrCircusLanesHeader);
   customElements.define('gr-circus-graph', GrCircusGraph);
   customElements.define('gr-circus-log', GrCircusLog);
   customElements.define('gr-circus-result', GrCircusResult);
@@ -859,5 +910,7 @@
     plugin.screen('log', 'gr-circus-log');
     plugin.registerCustomComponent('check-result-expanded', 'gr-circus-result', {replace: true});
     plugin.registerCustomComponent('checks-runs', 'gr-circus-graph', {replace: true});
+    plugin.registerDynamicCustomComponent('change-list-header', 'gr-circus-lanes-header');
+    plugin.registerDynamicCustomComponent('change-list-item-cell', 'gr-circus-lanes');
   });
 })();
