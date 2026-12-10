@@ -270,16 +270,12 @@ fn helper_command(target: &Command) -> Command {
 
 /// Run the effect in its own process group.
 #[cfg(not(target_os = "linux"))]
-#[allow(
-  clippy::unnecessary_wraps,
-  reason = "the Linux variant resolves the helper executable and can fail"
-)]
 pub(crate) fn effect_command(
   opts: EffectSandboxOptions<'_>,
   program: &Path,
   args: &[String],
   env: &BTreeMap<String, String>,
-) -> io::Result<Command> {
+) -> Command {
   let mut cmd = Command::new(program);
   cmd
     .args(args)
@@ -297,7 +293,7 @@ pub(crate) fn effect_command(
       Ok(())
     });
   }
-  Ok(cmd)
+  cmd
 }
 
 #[cfg(target_os = "linux")]
@@ -306,8 +302,8 @@ pub(crate) fn effect_command(
   program: &Path,
   args: &[String],
   env: &BTreeMap<String, String>,
-) -> io::Result<Command> {
-  let mut cmd = Command::new(std::env::current_exe()?);
+) -> Command {
+  let mut cmd = Command::new(SELF_EXE);
   cmd
     .arg(EFFECT_HELPER_ARG)
     .arg(if opts.rootless { "1" } else { "0" })
@@ -339,7 +335,7 @@ pub(crate) fn effect_command(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-  Ok(cmd)
+  cmd
 }
 
 /// Run in the sandbox when the hidden `--circus-sandbox` flag is used.
