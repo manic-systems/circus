@@ -871,16 +871,21 @@
       const path =
         `/changes/${encodeURIComponent(change.project)}~${change._number}/revisions/current` +
         `/${encodeURIComponent(this.plugin.getPluginName())}~ci-lanes`;
-      let lanes;
+      let ci;
       try {
-        lanes = (await this.plugin.restApi().get(path)) ?? [];
+        ci = await this.plugin.restApi().get(path);
       } catch {
         return;
       }
-      if (change !== this.current) return;
+      if (change !== this.current || !ci) return;
       const href = `${window.CANONICAL_PATH ?? ''}/c/${change.project}/+/${change._number}?tab=checks`;
       const link = el('a', {href});
-      for (const lane of lanes) {
+      if (ci.state === 'unevaluated') {
+        link.append(el('span', {class: 'icon waiting', title: 'No CI run yet, circus starts once a ci-trusted member uploads or votes Code-Review +1'}, 'hourglass_empty'));
+      } else if (ci.state === 'evaluating') {
+        link.append(el('span', {class: 'icon waiting', title: 'circus is evaluating this patch set'}, 'schedule'));
+      }
+      for (const lane of ci.lanes) {
         const [icon, color] = NODE_ICONS[lane.status] ?? ['error', 'var(--error-foreground, #e8615a)'];
         const mark = el('span', {class: 'icon', title: `${lane.lane}: ${lane.passed} of ${lane.total} passed`}, icon);
         mark.style.color = color;
@@ -895,6 +900,7 @@
     a { display: inline-flex; gap: 2px; text-decoration: none; }
     .icon { font-family: 'Material Symbols Outlined'; font-size: 16px; line-height: 1;
       font-variation-settings: 'FILL' 1; }
+    .waiting { color: var(--deemphasized-text-color); font-variation-settings: 'FILL' 0; }
   `;
 
   customElements.define('gr-circus-ci-queue', GrCircusCiQueue);
