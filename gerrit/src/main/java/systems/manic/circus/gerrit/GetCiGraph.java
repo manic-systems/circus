@@ -117,7 +117,7 @@ public class GetCiGraph implements RestReadView<RevisionResource> {
     return Response.ok(response);
   }
 
-  private List<CiNodeInfo> nodesOf(String evaluation) throws Exception {
+  List<CiNodeInfo> nodesOf(String evaluation) throws Exception {
     try {
       return nodesByEvaluation.get(evaluation, () -> fetch(evaluation));
     } catch (ExecutionException e) {
