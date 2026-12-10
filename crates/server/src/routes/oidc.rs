@@ -354,10 +354,11 @@ async fn discover(config: &OidcProviderConfig) -> Result<Provider, LoginError> {
     )));
   }
 
-  let methods = &metadata.token_endpoint_auth_methods_supported;
-  let post_only = !methods.is_empty()
-    && !methods.iter().any(|method| method == "client_secret_basic")
-    && methods.iter().any(|method| method == "client_secret_post");
+  // Kanidm compares Basic credentials without form-decoding them.
+  let prefers_post = metadata
+    .token_endpoint_auth_methods_supported
+    .iter()
+    .any(|method| method == "client_secret_post");
   let client = AuthCodeClient {
     client_id:     config.client_id.clone(),
     client_secret: config.client_secret.clone(),
@@ -366,7 +367,7 @@ async fn discover(config: &OidcProviderConfig) -> Result<Provider, LoginError> {
     token_url:     Url::parse(&metadata.token_endpoint)
       .map_err(LoginError::unavailable)?,
     redirect_uri:  config.redirect_uri.clone(),
-    auth:          if post_only {
+    auth:          if prefers_post {
       ClientAuth::RequestBody
     } else {
       ClientAuth::Basic
