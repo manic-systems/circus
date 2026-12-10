@@ -631,12 +631,13 @@
   }
 
   const GRAPH_STYLE = `
-    :host { display: block; padding: var(--spacing-l, 12px) var(--spacing-xl, 16px); }
+    :host { display: block; flex: 1 1 auto; min-width: 0; overflow-x: auto;
+      padding: var(--spacing-l, 12px) var(--spacing-xl, 16px); }
     .empty { color: var(--deemphasized-text-color); }
     h3 { margin: 0 0 var(--spacing-m, 8px); font-weight: var(--font-weight-normal, 400); }
     h3 a { color: inherit; }
     h3 span { color: var(--deemphasized-text-color); margin-left: 12px; font-size: var(--font-size-small, 12px); }
-    .graph { position: relative; overflow-x: auto; margin-bottom: var(--spacing-xl, 16px); }
+    .graph { position: relative; margin-bottom: var(--spacing-xl, 16px); }
     .lane { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border-color); }
     .lane span { position: absolute; left: 4px; top: 6px; color: var(--deemphasized-text-color);
       font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
@@ -810,6 +811,7 @@
       top += LANE_PAD + Math.max(...[...columns.values()].map(list => list.length)) * ROW_H + 8;
     }
     box.style.height = `${top}px`;
+    box.style.width = `${width}px`;
     svg.setAttribute('width', width);
     svg.setAttribute('height', top);
     const paths = [];
