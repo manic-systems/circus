@@ -282,6 +282,24 @@ pub async fn list_for_evaluation(
   rows.into_iter().map(Build::try_from).collect()
 }
 
+/// Whether any build of the evaluation is still pending or running.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn has_active_for_evaluation(
+  pool: &PgPool,
+  evaluation_id: Uuid,
+) -> Result<bool> {
+  let client = pool.get().await?;
+  Ok(
+    q::has_active_for_evaluation()
+      .bind(&client, &evaluation_id)
+      .one()
+      .await?,
+  )
+}
+
 /// List builds for a jobset across a bounded set of evaluations.
 ///
 /// # Errors
