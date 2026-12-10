@@ -243,6 +243,17 @@ WHERE j.project_id = :project_id
 ORDER BY b.created_at DESC
 LIMIT :limit OFFSET :offset;
 
+--! list_recent_jobs_for_project : BuildRow
+SELECT b.*
+FROM builds b
+JOIN evaluations e ON b.evaluation_id = e.id
+JOIN jobsets j ON e.jobset_id = j.id
+WHERE j.project_id = :project_id
+  AND NOT starts_with(b.job_name, :dependency_prefix)
+  AND (:include_hidden::boolean OR e.hidden = false)
+ORDER BY b.created_at DESC
+LIMIT :limit;
+
 --! project_build_summary : (failing, queued, systems)
 SELECT
   COUNT(*) FILTER (WHERE b.status = ANY(:failed_statuses))::bigint AS failing,

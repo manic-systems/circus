@@ -3,7 +3,14 @@
 use std::cmp::Reverse;
 
 use circus_common::{
-  models::{CreateJobset, Evaluation, Jobset, JobsetTriggerMode, Project},
+  models::{
+    Build,
+    CreateJobset,
+    Evaluation,
+    Jobset,
+    JobsetTriggerMode,
+    Project,
+  },
   validate::Validate,
 };
 use serde::Deserialize;
@@ -149,6 +156,14 @@ async fn project_view(
       .await
       .unwrap_or_default();
   let evals = recent_evaluations(state, &jobsets, viewer.is_admin).await;
+  let builds = circus_common::repo::builds::list_recent_jobs_for_project(
+    &state.pool,
+    id,
+    10,
+    viewer.is_admin,
+  )
+  .await
+  .unwrap_or_default();
   let mutable = crate::routes::declarative::project_is_mutable(state, &project);
   let admin = viewer.is_admin;
   let csrf_token = viewer.csrf_token.clone();
@@ -181,6 +196,7 @@ async fn project_view(
         admin: admin,
         csrf_token: &csrf_token,
       )
+      builds_panel(builds: builds)
     )
   })
 }
@@ -481,6 +497,53 @@ async fn jobset_row(
         </td>
       }
     </tr>
+  })
+}
+
+#[component]
+async fn builds_panel(cx: &Cx, builds: Vec<Build>) -> Result<impl View> {
+  Ok(view! {
+    <section class="panel" style="margin-top: 14px">
+      <div class="panel-header">
+        <h2 id="builds">"Recent Builds"</h2>
+      </div>
+      if builds.is_empty() {
+        <div class="empty compact-empty">
+          <div class="empty-title">"No builds yet"</div>
+          <div class="empty-hint">"Builds appear once an evaluation produces jobs."</div>
+        </div>
+      } else {
+        <div class="table-wrap compact-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>"Job"</th>
+                <th>"System"</th>
+                <th>"Status"</th>
+                <th>"Created"</th>
+              </tr>
+            </thead>
+            <tbody>
+              #[key(build.id.as_u128())]
+              for build in builds {
+                <tr>
+                  <td class="mono truncate" title=(build.job_name.clone())>
+                    <a href=(format!("/build/{}", build.id))>(build.job_name)</a>
+                  </td>
+                  <td class="mono nowrap">(build.system.unwrap_or_else(|| "-".into()))</td>
+                  <td>
+                    <span class=(format!("badge badge-{}", build.status.badge().1))>
+                      (build.status.badge().0)
+                    </span>
+                  </td>
+                  <td>local_time(at: build.created_at, zone: false)</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </section>
   })
 }
 
