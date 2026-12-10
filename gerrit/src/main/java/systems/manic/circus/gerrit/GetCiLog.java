@@ -27,6 +27,7 @@ import org.kohsuke.args4j.Option;
 public class GetCiLog implements RestReadView<RevisionResource> {
   private final CiConfig.Loader ciConfigs;
   private final GetCiRuns ciRuns;
+  private final GetCiGraph ciGraph;
   private final CircusApi circus;
   private String build;
   private boolean ansi;
@@ -42,9 +43,10 @@ public class GetCiLog implements RestReadView<RevisionResource> {
   }
 
   @Inject
-  GetCiLog(CiConfig.Loader ciConfigs, GetCiRuns ciRuns, CircusApi circus) {
+  GetCiLog(CiConfig.Loader ciConfigs, GetCiRuns ciRuns, GetCiGraph ciGraph, CircusApi circus) {
     this.ciConfigs = ciConfigs;
     this.ciRuns = ciRuns;
+    this.ciGraph = ciGraph;
     this.circus = circus;
   }
 
@@ -64,9 +66,14 @@ public class GetCiLog implements RestReadView<RevisionResource> {
             .of(revision.getProject())
             .orElseThrow(() -> new ResourceNotFoundException("circus does not run this project"));
     // Only the builds shown on this patch set are served, so the plugin's token reads nothing else.
-    boolean ofPatchSet =
-        ciRuns.runsShown(ci, revision).stream()
-            .anyMatch(run -> id.equals(run.build));
+    boolean ofPatchSet = false;
+    for (GetCiRuns.CiRunInfo run : ciRuns.runsShown(ci, revision)) {
+      if (run.build == null
+          && ciGraph.nodesOf(run.evaluation).stream().anyMatch(node -> id.equals(node.id))) {
+        ofPatchSet = true;
+        break;
+      }
+    }
     if (!ofPatchSet) {
       throw new ResourceNotFoundException("no build " + id + " of this patch set");
     }
