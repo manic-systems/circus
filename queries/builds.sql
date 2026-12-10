@@ -48,6 +48,12 @@ SELECT * FROM builds
 WHERE evaluation_id = :evaluation_id
 ORDER BY created_at DESC;
 
+--! has_active_for_evaluation
+SELECT EXISTS (
+  SELECT 1 FROM builds
+  WHERE evaluation_id = :evaluation_id AND status IN ('pending', 'running')
+);
+
 --! list_for_jobset_evaluations : BuildRow
 SELECT b.*
 FROM builds b

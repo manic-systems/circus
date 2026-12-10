@@ -63,6 +63,9 @@ use crate::{routes::declarative::project_is_mutable, state::AppState};
 /// the database every third tick.
 const TICK: Duration = Duration::from_secs(1);
 const RELOAD_EVERY: u32 = 3;
+/// A finished evaluation with builds still going checks every 15 ticks whether
+/// they are done.
+const BUILDS_CHECK_EVERY: u32 = 15;
 
 path_param!(id: Uuid else not_found);
 
@@ -552,6 +555,8 @@ struct EvaluationData {
   failed:             usize,
   running:            usize,
   pending:            usize,
+  builds_since:       Option<i64>,
+  total:              String,
 }
 
 async fn load_evaluation(
@@ -589,6 +594,23 @@ async fn load_evaluation(
       .count()
   };
 
+  let eval_running = eval.status == EvaluationStatus::Running;
+  let builds_active = builds.iter().any(|build| {
+    matches!(build.status, BuildStatus::Pending | BuildStatus::Running)
+  });
+  let builds_since = if !eval_running && builds_active {
+    eval.started_at.map(Timestamp::as_second)
+  } else {
+    None
+  };
+  let total = if eval_running || builds_active {
+    String::new()
+  } else {
+    let last_completed =
+      builds.iter().filter_map(|build| build.completed_at).max();
+    format_duration(eval.started_at.as_ref(), last_completed.as_ref())
+  };
+
   let view = EvalView {
     commit_url: commit_url(&project.repository_url, &eval.commit_hash),
     ..eval_view(&eval)
@@ -609,6 +631,8 @@ async fn load_evaluation(
     eval: view,
     project,
     jobset,
+    builds_since,
+    total,
   })
 }
 
@@ -662,18 +686,29 @@ async fn evaluation_body(cx: &Cx, id: String) -> Result<impl View> {
         evaluation_details(data: &data, is_admin: ctx.is_admin, csrf_token: &ctx.csrf_token)
       }?;
 
-      if !running || !connected(cx) {
+      if !(running || data.builds_since.is_some()) || !connected(cx) {
         break Ok(token);
       }
 
       tokio::time::sleep(TICK).await;
       tick += 1;
-      if tick.is_multiple_of(RELOAD_EVERY) {
+      let check_every = if running { RELOAD_EVERY } else { BUILDS_CHECK_EVERY };
+      if tick.is_multiple_of(check_every) {
+        let was_admin = ctx.is_admin;
         ctx = shard_viewer(cx, DashboardPage::Evaluation).await?;
-        if let Some(eval) = still_running(state, id, ctx.is_admin).await {
+        let lost_admin = was_admin && !ctx.is_admin;
+        if running && let Some(eval) = still_running(state, id, ctx.is_admin).await {
           data.eval.running_since = eval_running_since(&eval);
           data.eval.progress = eval_progress(&eval);
-        } else {
+        } else if running
+          || lost_admin
+          || !circus_common::repo::builds::has_active_for_evaluation(
+            &state.pool,
+            id,
+          )
+          .await
+          .unwrap_or(false)
+        {
           let Some(fresh) = load_evaluation(state, id, ctx.is_admin).await else {
             break Ok(token);
           };
@@ -754,8 +789,20 @@ async fn evaluation_details(
         </div>,
         None => if !eval.duration.is_empty() {
           <div class="build-meta-item">
-            <span class="build-meta-label">"Duration"</span>
+            <span class="build-meta-label">"Eval Time"</span>
             <span class="build-meta-value">(eval.duration.clone())</span>
+          </div>
+        },
+      }
+      match data.builds_since {
+        Some(since) => <div class="build-meta-item">
+          <span class="build-meta-label">"Total"</span>
+          <span class="build-meta-value">(elapsed_since(since))</span>
+        </div>,
+        None => if !data.total.is_empty() {
+          <div class="build-meta-item">
+            <span class="build-meta-label">"Total"</span>
+            <span class="build-meta-value">(data.total.clone())</span>
           </div>
         },
       }
