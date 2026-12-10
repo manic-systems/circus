@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::{error::ApiError, state::AppState};
 
+mod brewery;
 mod forgejo;
 mod gitea;
 mod gitea_compatible;
@@ -52,6 +53,10 @@ pub fn router() -> Router<AppState> {
     .route(
       "/api/v1/webhooks/{project_id}/gitlab",
       post(gitlab::handle_webhook),
+    )
+    .route(
+      "/api/v1/webhooks/{project_id}/brewery",
+      post(brewery::handle_webhook),
     )
     .route_layer(middleware::from_fn(rate_limit::middleware))
     .layer(Extension(Arc::new(rate_limit::WebhookRateLimiter::new())))
@@ -284,12 +289,11 @@ async fn trigger_change_request_evaluations(
 }
 
 /// Verify HMAC-SHA256 webhook signature.
-/// The `secret` parameter is the raw webhook secret stored in DB.
-fn verify_signature(secret: &str, body: &[u8], signature: &str) -> bool {
+fn verify_signature(key: &[u8], body: &[u8], signature: &str) -> bool {
   use hmac::{Hmac, Mac};
   use sha2::Sha256;
 
-  let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
+  let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
     return false;
   };
   mac.update(body);

@@ -2276,6 +2276,29 @@
         }
       }
     },
+    "/webhooks/{project_id}/brewery": {
+      "post": {
+        "summary": "Brewery webhook receiver",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Webhook accepted"
+          },
+          "401": {
+            "description": "Invalid signature"
+          }
+        }
+      }
+    },
     "/webhooks/{project_id}/forgejo": {
       "post": {
         "summary": "Forgejo webhook receiver",

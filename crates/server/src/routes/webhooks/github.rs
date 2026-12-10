@@ -90,7 +90,7 @@ pub(super) async fn handle_webhook(
     return Ok(webhook_not_configured(DISPLAY_NAME));
   };
   let signature = header_value(&headers, SIGNATURE_HEADER);
-  if !verify_signature(secret, &body, signature) {
+  if !verify_signature(secret.as_bytes(), &body, signature) {
     return Ok(invalid_signature_response());
   }
 
