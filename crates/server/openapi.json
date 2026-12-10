@@ -1308,6 +1308,26 @@
         }
       }
     },
+    "/evaluations/{id}/dependencies": {
+      "get": {
+        "summary": "List the dependency edges between the builds of an evaluation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Edges, each a build and a build it depends on"
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Health check with database and service status",

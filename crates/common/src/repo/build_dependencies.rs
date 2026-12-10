@@ -132,6 +132,23 @@ pub async fn list_for_build(
   Ok(rows.into_iter().map(BuildDependency::from).collect())
 }
 
+/// List every dependency edge between the builds of an evaluation.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn list_for_evaluation(
+  pool: &PgPool,
+  evaluation_id: Uuid,
+) -> Result<Vec<BuildDependency>> {
+  let client = pool.get().await?;
+  let rows = q::list_for_evaluation()
+    .bind(&client, &evaluation_id)
+    .all()
+    .await?;
+  Ok(rows.into_iter().map(BuildDependency::from).collect())
+}
+
 /// List the build records that a build depends on.
 ///
 /// # Errors
