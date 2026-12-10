@@ -55,7 +55,9 @@ pub(super) struct WebhookRateLimiter {
   last_cleanup: Mutex<Instant>,
 }
 
-pub(super) const WEBHOOK_PROJECT_RATE_LIMIT: u32 = 10;
+// Gerrit sends one event per change of an uploaded stack at once, and stacks
+// of 20 changes, each followed by a vote, are common.
+pub(super) const WEBHOOK_PROJECT_RATE_LIMIT: u32 = 120;
 pub(super) const WEBHOOK_RATE_LIMIT_WINDOW: Duration = Duration::from_mins(1);
 const WEBHOOK_BUCKET_TTL: Duration = Duration::from_mins(5);
 const WEBHOOK_BUCKET_CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
