@@ -673,7 +673,7 @@ in {
           after = ["network.target"] ++ optional cfg.database.createLocally "postgresql.target";
           requires = optional cfg.database.createLocally "postgresql.target";
 
-          path = [config.nix.package pkgs.zstd];
+          path = [config.nix.package pkgs.git pkgs.zstd];
 
           serviceConfig = {
             ExecStartPre = "${getExe' cfg.migratePackage "circusctl"} migrate up ${cfg.settings.database.url}";
