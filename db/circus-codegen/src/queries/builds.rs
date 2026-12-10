@@ -198,6 +198,7 @@ pub struct BuildRow {
     pub effective_features: Option<Vec<String>>,
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
+    pub attempt: i32,
 }
 pub struct BuildRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -234,6 +235,7 @@ pub struct BuildRowBorrowed<'a> {
     pub effective_features: Option<crate::ArrayIterator<'a, &'a str>>,
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
+    pub attempt: i32,
 }
 impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
     fn from(
@@ -272,6 +274,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             effective_features,
             agent_losses,
             closure_size,
+            attempt,
         }: BuildRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -309,6 +312,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             effective_features: effective_features.map(|v| v.map(|v| v.into()).collect()),
             agent_losses,
             closure_size,
+            attempt,
         }
     }
 }
@@ -1402,6 +1406,7 @@ impl CreateStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -1543,6 +1548,7 @@ impl AdoptDependencyStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -1647,6 +1653,7 @@ impl GetCompletedByDrvPathStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -1712,6 +1719,7 @@ impl GetStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -1840,6 +1848,7 @@ impl ListForEvaluationStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -1939,6 +1948,7 @@ impl ListForJobsetEvaluationsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2028,6 +2038,7 @@ impl ListPendingStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2120,6 +2131,7 @@ impl StartStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2218,6 +2230,7 @@ impl RequeueStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2352,6 +2365,7 @@ impl CompleteStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2455,6 +2469,7 @@ impl CompleteDependencyFailedStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2544,6 +2559,7 @@ impl ListPendingInSchedulerOrderStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2643,6 +2659,7 @@ impl ListPendingForSystemsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2749,6 +2766,7 @@ impl BumpPriorityStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2835,6 +2853,7 @@ impl ListRecentStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2905,6 +2924,7 @@ impl ListForProjectStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2994,6 +3014,7 @@ impl ListRecentJobsForProjectStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3268,6 +3289,7 @@ impl ListPendingWithFailedDepsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3349,6 +3371,7 @@ impl ListFilteredStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3538,6 +3561,7 @@ impl CancelStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3577,7 +3601,7 @@ impl CancelCascadeDependentsStmt {
 pub struct RestartStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn restart() -> RestartStmt {
     RestartStmt(
-        "UPDATE builds SET status = 'pending', started_at = NULL, completed_at = NULL, log_path = NULL, build_output_path = NULL, error_message = NULL, started_notified_at = NULL, effective_features = NULL, retry_count = 0, agent_losses = 0 WHERE id = $1 AND status IN ('failed', 'succeeded', 'cancelled', 'cached_failure', 'dependency_failed') RETURNING *",
+        "UPDATE builds SET status = 'pending', started_at = NULL, completed_at = NULL, log_path = NULL, build_output_path = NULL, error_message = NULL, started_notified_at = NULL, effective_features = NULL, retry_count = 0, agent_losses = 0, attempt = attempt + 1 WHERE id = $1 AND status IN ('failed', 'succeeded', 'cancelled', 'cached_failure', 'dependency_failed') RETURNING *",
         None,
     )
 }
@@ -3636,6 +3660,7 @@ impl RestartStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3645,7 +3670,7 @@ impl RestartStmt {
 pub struct ResetDependencyFailedDependentsStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn reset_dependency_failed_dependents() -> ResetDependencyFailedDependentsStmt {
     ResetDependencyFailedDependentsStmt(
-        "WITH RECURSIVE dependents AS ( SELECT bd.build_id FROM build_dependencies bd WHERE bd.dependency_build_id = $1 UNION SELECT bd.build_id FROM build_dependencies bd JOIN dependents d ON bd.dependency_build_id = d.build_id ) UPDATE builds SET status = 'pending', started_at = NULL, completed_at = NULL, log_path = NULL, build_output_path = NULL, error_message = NULL, started_notified_at = NULL, effective_features = NULL WHERE id IN (SELECT build_id FROM dependents) AND status = 'dependency_failed' RETURNING *",
+        "WITH RECURSIVE dependents AS ( SELECT bd.build_id FROM build_dependencies bd WHERE bd.dependency_build_id = $1 UNION SELECT bd.build_id FROM build_dependencies bd JOIN dependents d ON bd.dependency_build_id = d.build_id ) UPDATE builds SET status = 'pending', started_at = NULL, completed_at = NULL, log_path = NULL, build_output_path = NULL, error_message = NULL, started_notified_at = NULL, effective_features = NULL, attempt = attempt + 1 WHERE id IN (SELECT build_id FROM dependents) AND status = 'dependency_failed' RETURNING *",
         None,
     )
 }
@@ -3704,6 +3729,7 @@ impl ResetDependencyFailedDependentsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3895,6 +3921,7 @@ impl GetCompletedByDrvPathsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4020,6 +4047,7 @@ impl SetKeepStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4195,6 +4223,7 @@ impl ListConstituentsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),

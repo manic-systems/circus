@@ -1,6 +1,7 @@
 use std::{
   collections::HashSet,
   path::{Path, PathBuf},
+  str::FromStr,
   sync::atomic::AtomicBool,
 };
 
@@ -128,6 +129,36 @@ const MIRRORED_NAMESPACES: &[&str] = &[
 
 const DEFAULT_BRANCH_REF: &str = "refs/circus/remote-head";
 
+const BREWERY_PULL_REF: &str = "refs/circus/brewery-pull";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreweryPullRef(String);
+
+impl FromStr for BreweryPullRef {
+  type Err = CiError;
+
+  fn from_str(s: &str) -> Result<Self> {
+    let parts = s
+      .strip_prefix("refs/brewery/pulls/")
+      .map(|rest| rest.split('/').collect::<Vec<_>>());
+    let valid = matches!(
+      parts.as_deref(),
+      Some([pull, revision, sha])
+        if pull.parse::<u64>().is_ok()
+          && revision.parse::<u64>().is_ok()
+          && matches!(sha.len(), 40 | 64)
+          && sha.bytes().all(|b| b.is_ascii_hexdigit())
+    );
+    if valid {
+      Ok(Self(s.to_owned()))
+    } else {
+      Err(CiError::Validation(format!(
+        "invalid Brewery pull ref '{s}'"
+      )))
+    }
+  }
+}
+
 /// Reflog entries need a committer, which the evaluator's service user rarely
 /// configures.
 const CONFIG_OVERRIDES: &[&str] = &[
@@ -143,10 +174,17 @@ fn open(repo_path: &Path) -> Result<Repository> {
   )?)
 }
 
-fn fetch(repo: &Repository, url: &str, interrupt: &AtomicBool) -> Result<()> {
+fn fetch(
+  repo: &Repository,
+  url: &str,
+  pull: Option<&BreweryPullRef>,
+  interrupt: &AtomicBool,
+) -> Result<()> {
+  let pull_spec = pull.map(|pull| format!("+{}:{BREWERY_PULL_REF}", pull.0));
+  let refspecs = FETCH_REFSPECS.iter().copied().chain(pull_spec.as_deref());
   let outcome = repo
     .remote_at(url)?
-    .with_refspecs(FETCH_REFSPECS, Direction::Fetch)?
+    .with_refspecs(refspecs, Direction::Fetch)?
     .connect(Direction::Fetch)?
     .prepare_fetch(Discard, gix::remote::ref_map::Options::default())?
     .receive(Discard, interrupt)?;
@@ -301,6 +339,7 @@ fn clone_or_open_and_fetch(
   url: &str,
   work_dir: &Path,
   project_name: &str,
+  pull: Option<&BreweryPullRef>,
   interrupt: &AtomicBool,
 ) -> Result<(PathBuf, Repository)> {
   let repo_path = work_dir.join(project_name);
@@ -308,7 +347,7 @@ fn clone_or_open_and_fetch(
     gix::init(&repo_path)?;
   }
   let repo = open(&repo_path)?;
-  fetch(&repo, &clone_url(url), interrupt)?;
+  fetch(&repo, &clone_url(url), pull, interrupt)?;
   Ok((repo_path, repo))
 }
 
@@ -330,6 +369,7 @@ pub fn list_matching_refs(
     url,
     work_dir,
     project_name,
+    None,
     &AtomicBool::new(false),
   )?;
   let mut refs = Vec::new();
@@ -490,7 +530,7 @@ pub fn source_contains_commit(
   interrupt: &AtomicBool,
 ) -> Result<bool> {
   let (_repo_path, repo) =
-    clone_or_open_and_fetch(url, work_dir, project_name, interrupt)?;
+    clone_or_open_and_fetch(url, work_dir, project_name, None, interrupt)?;
   let tip = match branch {
     Some(branch) => {
       let git_ref = format!("refs/remotes/origin/{branch}");
@@ -522,6 +562,7 @@ pub fn clone_or_fetch(
     url,
     work_dir,
     project_name,
+    None,
     &AtomicBool::new(false),
   )?;
   let (hash, oid) = resolve_source_commit(&repo, url, branch)?;
@@ -554,6 +595,7 @@ pub fn checkout_named_ref(
     url,
     work_dir,
     project_name,
+    None,
     &AtomicBool::new(false),
   )?;
   let (hash, oid) = resolve_ref(&repo, &git_ref).map_err(|e| {
@@ -579,11 +621,13 @@ pub fn fetch_and_checkout_commit(
   work_dir: &Path,
   project_name: &str,
   commit_sha: &str,
+  pull: Option<&BreweryPullRef>,
 ) -> Result<PathBuf> {
   let (repo_path, repo) = clone_or_open_and_fetch(
     url,
     work_dir,
     project_name,
+    pull,
     &AtomicBool::new(false),
   )?;
   checkout(&repo, parse_commit(&repo, commit_sha)?)?;

@@ -17,24 +17,38 @@ pub enum SourceOrder<'a> {
   Unchecked,
   First,
   After(&'a str),
+  /// A forge-assigned revision number that only grows.
+  Revision(i64),
 }
 
 impl SourceOrder<'_> {
-  fn accepts(self, latest_commit: Option<&str>) -> bool {
+  fn accepts(self, latest: Option<&q::GetSourceHead>) -> bool {
     match self {
       Self::Unchecked => true,
-      Self::First => latest_commit.is_none(),
+      Self::First => latest.is_none(),
       Self::After(previous) => {
-        latest_commit.is_none_or(|commit| commit == previous)
+        latest.is_none_or(|head| head.commit_hash == previous)
+      },
+      Self::Revision(revision) => {
+        latest
+          .and_then(|head| head.revision)
+          .is_none_or(|latest| revision >= latest)
       },
     }
   }
 
   fn base_commit(self, latest_commit: Option<String>) -> Option<String> {
     match self {
-      Self::Unchecked => latest_commit,
+      Self::Unchecked | Self::Revision(_) => latest_commit,
       Self::First => None,
       Self::After(previous) => Some(previous.to_owned()),
+    }
+  }
+
+  const fn revision(self) -> Option<i64> {
+    match self {
+      Self::Revision(revision) => Some(revision),
+      Self::Unchecked | Self::First | Self::After(_) => None,
     }
   }
 }
@@ -227,16 +241,17 @@ async fn create_automated(
     })?;
 
   let scope = Some(source_scope);
-  let latest_commit = q::get_source_head()
+  let latest = q::get_source_head()
     .bind(&tx, &input.jobset_id, &source_scope)
     .opt()
     .await?;
-  if only_build_latest && !source_order.accepts(latest_commit.as_deref()) {
+  if only_build_latest && !source_order.accepts(latest.as_ref()) {
     return Err(CiError::Conflict(format!(
       "Source update for '{source_scope}' is older than the current revision"
     )));
   }
-  let source_base_commit = source_order.base_commit(latest_commit);
+  let source_base_commit =
+    source_order.base_commit(latest.map(|head| head.commit_hash));
   let row = q::create_with_kind()
     .bind(
       &tx,
@@ -270,6 +285,7 @@ async fn create_automated(
       &evaluation.jobset_id,
       &source_scope,
       &evaluation.commit_hash,
+      &source_order.revision(),
     )
     .await?;
 

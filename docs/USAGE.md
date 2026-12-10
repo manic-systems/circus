@@ -780,13 +780,14 @@ POST /api/v1/admin/notification-tasks/{id}/retry
 ### Webhooks
 
 Webhooks let forges trigger evaluations without waiting for polling. Supported
-receivers are GitHub, GitLab, Gitea, and Forgejo:
+receivers are GitHub, GitLab, Gitea, Forgejo, and Brewery:
 
 ```text
 POST /api/v1/webhooks/{project_id}/github
 POST /api/v1/webhooks/{project_id}/gitlab
 POST /api/v1/webhooks/{project_id}/gitea
 POST /api/v1/webhooks/{project_id}/forgejo
+POST /api/v1/webhooks/{project_id}/brewery
 ```
 
 Webhook configs are managed per project:
@@ -802,6 +803,31 @@ Create a webhook config with a `forge_type` of `github`, `gitlab`, `gitea`, or
 signatures from that secret; GitLab compares the configured secret against its
 token header. Webhooks trigger only source-change jobsets whose branch matches
 the event branch or merge-request target.
+
+#### Brewery
+
+Create a Brewery CI integration whose `webhook_url` is this project's
+`/api/v1/webhooks/<project_id>/brewery` URL, then store the returned `secret`
+unchanged as a `brewery` webhook config. Circus decodes it from base64url before
+checking `X-Brewery-Signature-256`. Pushes to branches and tags run like any
+other forge. An opened, synchronized, or reopened pull runs its candidate
+commit, which Circus fetches from the pull's `refs/brewery/pulls/...` ref. Only
+pulls Brewery marks `trusted` run, which means their author can write to the
+repository or a writer approved the current revision. A writer's approval runs a
+pull that was skipped.
+
+To show results on Brewery, add a `brewery_check` notification with the same
+secret and the integration's `callback_url` joined to the Brewery base URL:
+
+```json
+{
+  "callback_url": "https://git.example.org/api/v1/repos/alice/demo/ci-integrations/7/checks/{external_id}",
+  "secret": "<integration secret>"
+}
+```
+
+Each build reports as the `circus/<job>` context. Restarting a finished build
+reports under a new run ID, so Brewery's merge gate sees the newest attempt.
 
 ### Channels and Releases
 

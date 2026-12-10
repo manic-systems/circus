@@ -47,6 +47,7 @@ pub struct BuildRow {
     pub effective_features: Option<Vec<String>>,
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
+    pub attempt: i32,
 }
 pub struct BuildRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -83,6 +84,7 @@ pub struct BuildRowBorrowed<'a> {
     pub effective_features: Option<crate::ArrayIterator<'a, &'a str>>,
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
+    pub attempt: i32,
 }
 impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
     fn from(
@@ -121,6 +123,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             effective_features,
             agent_losses,
             closure_size,
+            attempt,
         }: BuildRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -158,6 +161,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             effective_features: effective_features.map(|v| v.map(|v| v.into()).collect()),
             agent_losses,
             closure_size,
+            attempt,
         }
     }
 }
@@ -574,6 +578,7 @@ impl ListDependencyBuildsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -642,6 +647,7 @@ impl ListDependentBuildsStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -770,6 +776,7 @@ impl ListFailedDependenciesStmt {
                         effective_features: row.try_get(31)?,
                         agent_losses: row.try_get(32)?,
                         closure_size: row.try_get(33)?,
+                        attempt: row.try_get(34)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),

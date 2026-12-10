@@ -254,6 +254,7 @@ async fn handle_merge_request(
     &ChangeRequestEvaluation {
       commit:          commit.clone(),
       previous_commit: attrs.oldrev,
+      revision:        None,
       first:           action == "open",
       number:          pr_number,
       head_branch:     pr_head_branch,

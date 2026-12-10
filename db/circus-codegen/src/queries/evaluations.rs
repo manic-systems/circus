@@ -83,6 +83,7 @@ pub struct SetSourceHeadParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub jobset_id: uuid::Uuid,
     pub source_scope: T1,
     pub commit_hash: T2,
+    pub revision: Option<i64>,
 }
 #[derive(Debug)]
 pub struct GetByJobsetAndCommitParams<T1: crate::StringSql> {
@@ -249,6 +250,28 @@ impl<'a> From<EvaluationRowBorrowed<'a>> for EvaluationRow {
             commit_subject: commit_subject.map(|v| v.into()),
             attrs_done,
             attrs_total,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct GetSourceHead {
+    pub commit_hash: String,
+    pub revision: Option<i64>,
+}
+pub struct GetSourceHeadBorrowed<'a> {
+    pub commit_hash: &'a str,
+    pub revision: Option<i64>,
+}
+impl<'a> From<GetSourceHeadBorrowed<'a>> for GetSourceHead {
+    fn from(
+        GetSourceHeadBorrowed {
+            commit_hash,
+            revision,
+        }: GetSourceHeadBorrowed<'a>,
+    ) -> Self {
+        Self {
+            commit_hash: commit_hash.into(),
+            revision,
         }
     }
 }
@@ -483,20 +506,23 @@ where
         Ok(mapped)
     }
 }
-pub struct StringQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
+pub struct GetSourceHeadQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
-    extractor: fn(&tokio_postgres::Row) -> Result<&str, tokio_postgres::Error>,
-    mapper: fn(&str) -> T,
+    extractor: fn(&tokio_postgres::Row) -> Result<GetSourceHeadBorrowed, tokio_postgres::Error>,
+    mapper: fn(GetSourceHeadBorrowed) -> T,
 }
-impl<'c, 'a, 's, C, T: 'c, const N: usize> StringQuery<'c, 'a, 's, C, T, N>
+impl<'c, 'a, 's, C, T: 'c, const N: usize> GetSourceHeadQuery<'c, 'a, 's, C, T, N>
 where
     C: GenericClient,
 {
-    pub fn map<R>(self, mapper: fn(&str) -> R) -> StringQuery<'c, 'a, 's, C, R, N> {
-        StringQuery {
+    pub fn map<R>(
+        self,
+        mapper: fn(GetSourceHeadBorrowed) -> R,
+    ) -> GetSourceHeadQuery<'c, 'a, 's, C, R, N> {
+        GetSourceHeadQuery {
             client: self.client,
             params: self.params,
             query: self.query,
@@ -564,6 +590,70 @@ where
         mapper: fn(BuildContextRowBorrowed) -> R,
     ) -> BuildContextRowQuery<'c, 'a, 's, C, R, N> {
         BuildContextRowQuery {
+            client: self.client,
+            params: self.params,
+            query: self.query,
+            cached: self.cached,
+            extractor: self.extractor,
+            mapper,
+        }
+    }
+    pub async fn one(self) -> Result<T, tokio_postgres::Error> {
+        let row =
+            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        Ok((self.mapper)((self.extractor)(&row)?))
+    }
+    pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
+        self.iter().await?.try_collect().await
+    }
+    pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
+        let opt_row =
+            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        Ok(opt_row
+            .map(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+            .transpose()?)
+    }
+    pub async fn iter(
+        self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<T, tokio_postgres::Error>> + 'c,
+        tokio_postgres::Error,
+    > {
+        let stream = crate::client::async_::raw(
+            self.client,
+            self.query,
+            crate::slice_iter(&self.params),
+            self.cached,
+        )
+        .await?;
+        let mapped = stream
+            .map(move |res| {
+                res.and_then(|row| {
+                    let extracted = (self.extractor)(&row)?;
+                    Ok((self.mapper)(extracted))
+                })
+            })
+            .into_stream();
+        Ok(mapped)
+    }
+}
+pub struct StringQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
+    client: &'c C,
+    params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    query: &'static str,
+    cached: Option<&'s tokio_postgres::Statement>,
+    extractor: fn(&tokio_postgres::Row) -> Result<&str, tokio_postgres::Error>,
+    mapper: fn(&str) -> T,
+}
+impl<'c, 'a, 's, C, T: 'c, const N: usize> StringQuery<'c, 'a, 's, C, T, N>
+where
+    C: GenericClient,
+{
+    pub fn map<R>(self, mapper: fn(&str) -> R) -> StringQuery<'c, 'a, 's, C, R, N> {
+        StringQuery {
             client: self.client,
             params: self.params,
             query: self.query,
@@ -1660,7 +1750,7 @@ impl ListJobsetsWithPendingStmt {
 pub struct GetSourceHeadStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn get_source_head() -> GetSourceHeadStmt {
     GetSourceHeadStmt(
-        "SELECT commit_hash FROM evaluation_source_heads WHERE jobset_id = $1 AND source_scope = $2",
+        "SELECT commit_hash, revision FROM evaluation_source_heads WHERE jobset_id = $1 AND source_scope = $2",
         None,
     )
 }
@@ -1677,14 +1767,20 @@ impl GetSourceHeadStmt {
         client: &'c C,
         jobset_id: &'a uuid::Uuid,
         source_scope: &'a T1,
-    ) -> StringQuery<'c, 'a, 's, C, String, 2> {
-        StringQuery {
+    ) -> GetSourceHeadQuery<'c, 'a, 's, C, GetSourceHead, 2> {
+        GetSourceHeadQuery {
             client,
             params: [jobset_id, source_scope],
             query: self.0,
             cached: self.1.as_ref(),
-            extractor: |row| Ok(row.try_get(0)?),
-            mapper: |it| it.into(),
+            extractor:
+                |row: &tokio_postgres::Row| -> Result<GetSourceHeadBorrowed, tokio_postgres::Error> {
+                    Ok(GetSourceHeadBorrowed {
+                        commit_hash: row.try_get(0)?,
+                        revision: row.try_get(1)?,
+                    })
+                },
+            mapper: |it| GetSourceHead::from(it),
         }
     }
 }
@@ -1694,7 +1790,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
         'a,
         's,
         GetSourceHeadParams<T1>,
-        StringQuery<'c, 'a, 's, C, String, 2>,
+        GetSourceHeadQuery<'c, 'a, 's, C, GetSourceHead, 2>,
         C,
     > for GetSourceHeadStmt
 {
@@ -1702,14 +1798,14 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
         &'s self,
         client: &'c C,
         params: &'a GetSourceHeadParams<T1>,
-    ) -> StringQuery<'c, 'a, 's, C, String, 2> {
+    ) -> GetSourceHeadQuery<'c, 'a, 's, C, GetSourceHead, 2> {
         self.bind(client, &params.jobset_id, &params.source_scope)
     }
 }
 pub struct SetSourceHeadStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn set_source_head() -> SetSourceHeadStmt {
     SetSourceHeadStmt(
-        "INSERT INTO evaluation_source_heads (jobset_id, source_scope, commit_hash) VALUES ($1, $2, $3) ON CONFLICT (jobset_id, source_scope) DO UPDATE SET commit_hash = EXCLUDED.commit_hash",
+        "INSERT INTO evaluation_source_heads (jobset_id, source_scope, commit_hash, revision) VALUES ($1, $2, $3, $4) ON CONFLICT (jobset_id, source_scope) DO UPDATE SET commit_hash = EXCLUDED.commit_hash, revision = EXCLUDED.revision",
         None,
     )
 }
@@ -1727,9 +1823,10 @@ impl SetSourceHeadStmt {
         jobset_id: &'a uuid::Uuid,
         source_scope: &'a T1,
         commit_hash: &'a T2,
+        revision: &'a Option<i64>,
     ) -> Result<u64, tokio_postgres::Error> {
         client
-            .execute(self.0, &[jobset_id, source_scope, commit_hash])
+            .execute(self.0, &[jobset_id, source_scope, commit_hash, revision])
             .await
     }
 }
@@ -1757,6 +1854,7 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql, T2: crate::String
             &params.jobset_id,
             &params.source_scope,
             &params.commit_hash,
+            &params.revision,
         ))
     }
 }

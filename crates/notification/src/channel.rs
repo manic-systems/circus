@@ -27,7 +27,7 @@ use circus_common::{
 };
 use circus_config::EmailConfig;
 use circus_http::guard::is_internal_host;
-use data_encoding::HEXLOWER;
+use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::BuildEvent;
@@ -36,6 +36,7 @@ mod delivery;
 
 /// HTTP header carrying the HMAC-SHA256 signature of a webhook body.
 const SIGNATURE_HEADER: &str = "X-Circus-Signature";
+const BREWERY_EXTERNAL_ID: &str = "{external_id}";
 /// Header names a caller may not override via custom `headers`.
 const RESERVED_HEADERS: &[&str] = &["content-type", SIGNATURE_HEADER];
 
@@ -93,6 +94,33 @@ pub struct SlackChannel {
   pub on_failure_only: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BreweryCheckChannel {
+  pub callback_url: String,
+  pub secret:       String,
+}
+
+impl BreweryCheckChannel {
+  pub(crate) fn key(&self) -> CiResult<Vec<u8>> {
+    BASE64URL_NOPAD
+      .decode(self.secret.trim().as_bytes())
+      .map_err(|e| {
+        CiError::Validation(format!(
+          "brewery_check secret is not unpadded base64url: {e}"
+        ))
+      })
+  }
+}
+
+impl Debug for BreweryCheckChannel {
+  fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+    f.debug_struct("BreweryCheckChannel")
+      .field("callback_url", &self.callback_url)
+      .field("secret", &"[REDACTED]")
+      .finish()
+  }
+}
+
 /// A resolved notification channel for a project.
 #[derive(Debug, Clone)]
 pub enum NotificationChannel {
@@ -102,6 +130,7 @@ pub enum NotificationChannel {
   GitlabStatus(GitlabStatusChannel),
   Slack(SlackChannel),
   Email(EmailConfig),
+  BreweryCheck(BreweryCheckChannel),
 }
 
 impl Debug for GithubStatusChannel {
@@ -216,16 +245,21 @@ impl NotificationChannel {
       Self::GitlabStatus(_) => NotificationType::GitlabStatus,
       Self::Slack(_) => NotificationType::Slack,
       Self::Email(_) => NotificationType::Email,
+      Self::BreweryCheck(_) => NotificationType::BreweryCheck,
     }
   }
 
-  /// True for commit-status channels (`github`/`gitea`/`gitlab`), which are the
-  /// only channels dispatched on build-created and build-started transitions.
+  /// True for commit-status channels (`github`/`gitea`/`gitlab`/`brewery`),
+  /// which are the only channels dispatched on build-created and
+  /// build-started transitions.
   #[must_use]
   pub const fn is_commit_status(&self) -> bool {
     matches!(
       self,
-      Self::GithubStatus(_) | Self::GiteaStatus(_) | Self::GitlabStatus(_)
+      Self::GithubStatus(_)
+        | Self::GiteaStatus(_)
+        | Self::GitlabStatus(_)
+        | Self::BreweryCheck(_)
     )
   }
 
@@ -239,6 +273,7 @@ impl NotificationChannel {
       Self::GitlabStatus(c) => c.applies_to(event),
       Self::Slack(c) => c.applies_to(event),
       Self::Email(c) => c.applies_to(event),
+      Self::BreweryCheck(c) => c.applies_to(event),
     }
   }
 
@@ -259,6 +294,7 @@ impl NotificationChannel {
       Self::GitlabStatus(c) => c.deliver(event, origin).await,
       Self::Slack(c) => c.deliver(event, origin).await,
       Self::Email(c) => c.deliver(event, origin).await,
+      Self::BreweryCheck(c) => c.deliver(event, origin).await,
     }
   }
 
@@ -324,6 +360,14 @@ impl NotificationChannel {
           origin,
         )?))
       },
+      NotificationType::BreweryCheck => {
+        Ok(Self::BreweryCheck(from_stored_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+        )?))
+      },
     }
   }
 
@@ -344,6 +388,7 @@ impl NotificationChannel {
       Self::GitlabStatus(c) => to_stored_value(c, key)?,
       Self::Slack(c) => to_stored_value(c, key)?,
       Self::Email(c) => to_stored_value(c, key)?,
+      Self::BreweryCheck(c) => to_stored_value(c, key)?,
     };
     Ok((self.notification_type(), value))
   }
@@ -493,6 +538,30 @@ impl StoredChannel for EmailConfig {
   }
 }
 
+impl StoredChannel for BreweryCheckChannel {
+  fn validate_stored(&self, origin: Origin) -> CiResult<()> {
+    if !self.callback_url.contains(BREWERY_EXTERNAL_ID) {
+      return Err(CiError::Validation(format!(
+        "brewery_check callback_url needs a {BREWERY_EXTERNAL_ID} placeholder"
+      )));
+    }
+
+    self.key()?;
+    let url = self.callback_url.replace(BREWERY_EXTERNAL_ID, "run");
+    validate_url(&url, origin, validate_https_webhook_url)
+  }
+
+  fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.secret = encrypt_secret(&self.secret, key)?;
+    Ok(())
+  }
+
+  fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.secret = decrypt_secret(&self.secret, key)?;
+    Ok(())
+  }
+}
+
 fn validate_url(
   url: &str,
   origin: Origin,
@@ -506,11 +575,11 @@ fn validate_url(
 }
 
 /// Compute the `sha256=<hex>` HMAC signature of a webhook body.
-fn sign_body(secret: &str, body: &[u8]) -> Result<String, String> {
+fn sign_body(key: &[u8], body: &[u8]) -> Result<String, String> {
   use hmac::{Hmac, KeyInit, Mac};
   use sha2::Sha256;
 
-  let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+  let mut mac = Hmac::<Sha256>::new_from_slice(key)
     .map_err(|e| format!("Invalid webhook signing key: {e}"))?;
   mac.update(body);
   Ok(format!(
@@ -696,9 +765,9 @@ mod tests {
   #[test]
   fn signature_is_deterministic_and_key_sensitive() {
     let body = br#"{"build":"abc"}"#;
-    let a = sign_body("secret", body).unwrap();
-    let b = sign_body("secret", body).unwrap();
-    let c = sign_body("other", body).unwrap();
+    let a = sign_body(b"secret", body).unwrap();
+    let b = sign_body(b"secret", body).unwrap();
+    let c = sign_body(b"other", body).unwrap();
     assert_eq!(a, b);
     assert_ne!(a, c);
     assert!(a.starts_with("sha256="));
@@ -720,6 +789,7 @@ mod tests {
       project_name: "proj".into(),
       project_url:  "https://github.com/o/r".into(),
       commit_hash:  "abc".into(),
+      attempt:      0,
     };
     let only_failures = NotificationChannel::Slack(SlackChannel {
       webhook_url:     "https://hooks.slack.com/x".into(),
