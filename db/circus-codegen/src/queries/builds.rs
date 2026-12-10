@@ -94,6 +94,13 @@ pub struct ListForProjectParams {
     pub offset: i64,
 }
 #[derive(Debug)]
+pub struct ListRecentJobsForProjectParams<T1: crate::StringSql> {
+    pub project_id: uuid::Uuid,
+    pub dependency_prefix: T1,
+    pub include_hidden: bool,
+    pub limit: i64,
+}
+#[derive(Debug)]
 pub struct ProjectBuildSummaryParams<T1: crate::StringSql, T2: crate::ArraySql<Item = T1>> {
     pub failed_statuses: T2,
     pub project_id: uuid::Uuid,
@@ -2825,6 +2832,101 @@ impl<'c, 'a, 's, C: GenericClient>
         params: &'a ListForProjectParams,
     ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 3> {
         self.bind(client, &params.project_id, &params.limit, &params.offset)
+    }
+}
+pub struct ListRecentJobsForProjectStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn list_recent_jobs_for_project() -> ListRecentJobsForProjectStmt {
+    ListRecentJobsForProjectStmt(
+        "SELECT b.* FROM builds b JOIN evaluations e ON b.evaluation_id = e.id JOIN jobsets j ON e.jobset_id = j.id WHERE j.project_id = $1 AND NOT starts_with(b.job_name, $2) AND ($3::boolean OR e.hidden = false) ORDER BY b.created_at DESC LIMIT $4",
+        None,
+    )
+}
+impl ListRecentJobsForProjectStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
+        &'s self,
+        client: &'c C,
+        project_id: &'a uuid::Uuid,
+        dependency_prefix: &'a T1,
+        include_hidden: &'a bool,
+        limit: &'a i64,
+    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 4> {
+        BuildRowQuery {
+            client,
+            params: [project_id, dependency_prefix, include_hidden, limit],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor:
+                |row: &tokio_postgres::Row| -> Result<BuildRowBorrowed, tokio_postgres::Error> {
+                    Ok(BuildRowBorrowed {
+                        id: row.try_get(0)?,
+                        evaluation_id: row.try_get(1)?,
+                        job_name: row.try_get(2)?,
+                        drv_path: row.try_get(3)?,
+                        status: row.try_get(4)?,
+                        started_at: row.try_get(5)?,
+                        completed_at: row.try_get(6)?,
+                        log_path: row.try_get(7)?,
+                        build_output_path: row.try_get(8)?,
+                        error_message: row.try_get(9)?,
+                        priority: row.try_get(10)?,
+                        retry_count: row.try_get(11)?,
+                        max_retries: row.try_get(12)?,
+                        notification_pending_since: row.try_get(13)?,
+                        outputs: row.try_get(14)?,
+                        is_aggregate: row.try_get(15)?,
+                        constituents: row.try_get(16)?,
+                        builder_id: row.try_get(17)?,
+                        signed: row.try_get(18)?,
+                        system: row.try_get(19)?,
+                        keep: row.try_get(20)?,
+                        created_at: row.try_get(21)?,
+                        is_fod: row.try_get(22)?,
+                        fod_hash: row.try_get(23)?,
+                        meta_description: row.try_get(24)?,
+                        meta_license: row.try_get(25)?,
+                        meta_homepage: row.try_get(26)?,
+                        meta_maintainers: row.try_get(27)?,
+                        required_features: row.try_get(28)?,
+                        agent_machine_id: row.try_get(29)?,
+                        started_notified_at: row.try_get(30)?,
+                        effective_features: row.try_get(31)?,
+                        agent_losses: row.try_get(32)?,
+                        closure_size: row.try_get(33)?,
+                    })
+                },
+            mapper: |it| BuildRow::from(it),
+        }
+    }
+}
+impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
+    crate::client::async_::Params<
+        'c,
+        'a,
+        's,
+        ListRecentJobsForProjectParams<T1>,
+        BuildRowQuery<'c, 'a, 's, C, BuildRow, 4>,
+        C,
+    > for ListRecentJobsForProjectStmt
+{
+    fn params(
+        &'s self,
+        client: &'c C,
+        params: &'a ListRecentJobsForProjectParams<T1>,
+    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 4> {
+        self.bind(
+            client,
+            &params.project_id,
+            &params.dependency_prefix,
+            &params.include_hidden,
+            &params.limit,
+        )
     }
 }
 pub struct ProjectBuildSummaryStmt(&'static str, Option<tokio_postgres::Statement>);

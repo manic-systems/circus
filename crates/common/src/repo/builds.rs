@@ -19,7 +19,13 @@ use crate::{
     to_pg_timestamp,
   },
   error::{CiError, Result},
-  models::{Build, BuildStats, BuildStatus, CreateBuild},
+  models::{
+    Build,
+    BuildStats,
+    BuildStatus,
+    CreateBuild,
+    DEPENDENCY_JOB_PREFIX,
+  },
 };
 
 impl TryFrom<q::BuildRow> for Build {
@@ -633,6 +639,31 @@ pub async fn list_for_project(
   let client = pool.get().await?;
   let rows = q::list_for_project()
     .bind(&client, &project_id, &limit, &offset)
+    .all()
+    .await?;
+  rows.into_iter().map(Build::try_from).collect()
+}
+
+/// The newest top-level job builds of a project, skipping dependency builds.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn list_recent_jobs_for_project(
+  pool: &PgPool,
+  project_id: Uuid,
+  limit: i64,
+  include_hidden: bool,
+) -> Result<Vec<Build>> {
+  let client = pool.get().await?;
+  let rows = q::list_recent_jobs_for_project()
+    .bind(
+      &client,
+      &project_id,
+      &DEPENDENCY_JOB_PREFIX,
+      &include_hidden,
+      &limit,
+    )
     .all()
     .await?;
   rows.into_iter().map(Build::try_from).collect()
