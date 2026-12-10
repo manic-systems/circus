@@ -69,3 +69,12 @@ WHERE
   AND b.status NOT IN ('pending', 'running', 'succeeded')
 ORDER BY
   b.job_name;
+
+--! list_for_evaluation : BuildDependencyRow
+SELECT
+  bd.*
+FROM
+  build_dependencies bd
+  JOIN builds b ON b.id = bd.build_id
+WHERE
+  b.evaluation_id =:evaluation_id;

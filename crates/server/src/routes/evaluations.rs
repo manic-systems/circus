@@ -8,6 +8,7 @@ use axum::{
   routing::{get, post},
 };
 use circus_common::{
+  BuildDependency,
   CreateEvaluation,
   Evaluation,
   JobsetTriggerMode,
@@ -156,6 +157,19 @@ struct JobChange {
   new_status: String,
 }
 
+async fn list_evaluation_dependencies(
+  State(state): State<AppState>,
+  Path(id): Path<Uuid>,
+) -> Result<Json<Vec<BuildDependency>>, ApiError> {
+  circus_common::repo::evaluations::get(&state.pool, id).await?;
+  let edges = circus_common::repo::build_dependencies::list_for_evaluation(
+    &state.pool,
+    id,
+  )
+  .await?;
+  Ok(Json(edges))
+}
+
 async fn compare_evaluations(
   State(state): State<AppState>,
   Path(id): Path<Uuid>,
@@ -242,6 +256,10 @@ pub fn router() -> Router<AppState> {
     .route("/evaluations", get(list_evaluations))
     .route("/evaluations/{id}", get(get_evaluation))
     .route("/evaluations/{id}/compare", get(compare_evaluations))
+    .route(
+      "/evaluations/{id}/dependencies",
+      get(list_evaluation_dependencies),
+    )
     .route("/evaluations/{id}/restart", post(restart_evaluation))
     .route("/evaluations/trigger", post(trigger_evaluation))
 }

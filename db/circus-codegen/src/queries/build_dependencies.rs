@@ -776,3 +776,40 @@ impl ListFailedDependenciesStmt {
         }
     }
 }
+pub struct ListForEvaluationStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn list_for_evaluation() -> ListForEvaluationStmt {
+    ListForEvaluationStmt(
+        "SELECT bd.* FROM build_dependencies bd JOIN builds b ON b.id = bd.build_id WHERE b.evaluation_id =$1",
+        None,
+    )
+}
+impl ListForEvaluationStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        evaluation_id: &'a uuid::Uuid,
+    ) -> BuildDependencyRowQuery<'c, 'a, 's, C, BuildDependencyRow, 1> {
+        BuildDependencyRowQuery {
+            client,
+            params: [evaluation_id],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor:
+                |row: &tokio_postgres::Row| -> Result<BuildDependencyRow, tokio_postgres::Error> {
+                    Ok(BuildDependencyRow {
+                        id: row.try_get(0)?,
+                        build_id: row.try_get(1)?,
+                        dependency_build_id: row.try_get(2)?,
+                    })
+                },
+            mapper: |it| BuildDependencyRow::from(it),
+        }
+    }
+}
