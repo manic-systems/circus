@@ -642,24 +642,26 @@
     .lane span { position: absolute; left: 4px; top: 6px; color: var(--deemphasized-text-color);
       font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
     a.node { position: absolute; height: 30px; box-sizing: border-box; display: flex; align-items: center;
-      gap: 8px; padding: 0 10px; background: var(--background-color-secondary);
-      border: 1px solid var(--border-color); border-left-width: 4px; border-radius: 6px;
+      gap: 6px; padding: 0 8px; background: var(--background-color-secondary);
+      border: 1px solid var(--border-color); border-radius: 4px;
       white-space: nowrap; text-decoration: none; color: var(--primary-text-color); }
-    a.node:hover { border-color: var(--link-color); }
-    a.node.cached { opacity: .6; }
+    a.node:hover { background: var(--hover-background-color); border-color: var(--link-color); }
+    a.node.failed { border-color: var(--error-foreground, #e8615a); }
+    a.node.cached .name { color: var(--deemphasized-text-color); }
     a.node .name { overflow: hidden; text-overflow: ellipsis; }
     a.node .time { margin-left: auto; color: var(--deemphasized-text-color); font-size: 11px;
       font-variant-numeric: tabular-nums; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+    .icon { font-family: 'Material Symbols Outlined'; font-size: 16px; line-height: 1; flex: none;
+      font-variation-settings: 'FILL' 1; }
     svg { position: absolute; left: 0; top: 0; pointer-events: none; }
     path { fill: none; stroke: var(--border-color); stroke-width: 1.4; }
     path.hot { stroke: var(--link-color); stroke-width: 2; }
   `;
 
-  const NODE_COLORS = {
-    succeeded: 'var(--success-foreground, #4caf72)',
-    running: 'var(--link-color, #8ab4f8)',
-    pending: 'var(--deemphasized-text-color, #7c7f86)',
+  const NODE_ICONS = {
+    succeeded: ['check_circle', 'var(--success-foreground, #4caf72)'],
+    running: ['timelapse', 'var(--link-color, #8ab4f8)'],
+    pending: ['schedule', 'var(--deemphasized-text-color, #7c7f86)'],
   };
   const COL_W = 236;
   const NODE_W = 210;
@@ -789,20 +791,20 @@
           positions.set(node.id, {x, y});
           width = Math.max(width, x + NODE_W);
           const time = durationOf(node);
+          const [icon, color] = NODE_ICONS[node.status] ?? ['error', 'var(--error-foreground, #e8615a)'];
           const link = el(
             'a',
             {
-              class: `node${time === 'cached' ? ' cached' : ''}`,
+              class: `node${time === 'cached' ? ' cached' : ''}${NODE_ICONS[node.status] ? '' : ' failed'}`,
               href: node.log_url ?? node.url,
               title: `${node.job}\n${node.status.replaceAll('_', ' ')}${time ? `, ${time}` : ''}`,
             },
-            el('span', {class: 'dot'}),
+            el('span', {class: 'icon'}, icon),
             el('span', {class: 'name'}, label(node)),
             el('span', {class: 'time'}, time),
           );
-          const color = NODE_COLORS[node.status] ?? 'var(--error-foreground, #e8615a)';
-          link.style.cssText = `left:${x}px;top:${y}px;width:${NODE_W}px;border-left-color:${color}`;
-          link.firstChild.style.background = color;
+          link.style.cssText = `left:${x}px;top:${y}px;width:${NODE_W}px`;
+          link.firstChild.style.color = color;
           link.addEventListener('mouseenter', () => highlight(node.id, true));
           link.addEventListener('mouseleave', () => highlight(node.id, false));
           box.append(link);
