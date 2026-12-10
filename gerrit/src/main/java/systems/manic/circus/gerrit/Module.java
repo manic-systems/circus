@@ -16,6 +16,7 @@ public class Module extends AbstractModule {
           @Override
           protected void configure() {
             get(RevisionResource.REVISION_KIND, "ci-runs").to(GetCiRuns.class);
+            get(RevisionResource.REVISION_KIND, "ci-graph").to(GetCiGraph.class);
             get(RevisionResource.REVISION_KIND, "log").to(GetCiLog.class);
             get(RevisionResource.REVISION_KIND, "ci-artifact").to(GetCiArtifact.class);
             post(RevisionResource.REVISION_KIND, "ci-rerun").to(PostCiRerun.class);
