@@ -307,7 +307,7 @@ async fn dispatch(
       },
       (false, Some(pool)) => {
         if channel.is_commit_status() {
-          match stale_commit_status_event(pool, &event).await {
+          match stale_commit_status_event(pool, channel, &event).await {
             Ok(true) => continue,
             Ok(false) => (),
             Err(e) => {
@@ -508,7 +508,7 @@ pub async fn process_notification_task(
   }
 
   if channel.is_commit_status()
-    && stale_commit_status_event(pool, &event).await?
+    && stale_commit_status_event(pool, &channel, &event).await?
   {
     info!(
       build_id = %event.build_id,
@@ -532,11 +532,20 @@ const fn status_rank(status: BuildStatus) -> u8 {
 
 async fn stale_commit_status_event(
   pool: &PgPool,
+  channel: &NotificationChannel,
   event: &BuildEvent,
 ) -> Result<bool, String> {
   let build = repo::builds::get(pool, event.build_id).await.map_err(|e| {
     format!("Failed to load build for notification freshness: {e}")
   })?;
+  // Brewery opens one run per attempt, so an earlier attempt still has to
+  // close its own run.
+  if event.attempt < build.attempt {
+    let closes_own_run =
+      matches!(channel, NotificationChannel::BreweryCheck(_))
+        && event.status.is_finished();
+    return Ok(!closes_own_run);
+  }
   if build.status == event.status {
     return Ok(false);
   }

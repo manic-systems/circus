@@ -81,15 +81,15 @@ SELECT * FROM evaluations WHERE status = 'pending' ORDER BY evaluation_time ASC;
 --! list_jobsets_with_pending
 SELECT DISTINCT jobset_id FROM evaluations WHERE status = 'pending';
 
---! get_source_head
-SELECT commit_hash FROM evaluation_source_heads
+--! get_source_head : (revision?)
+SELECT commit_hash, revision FROM evaluation_source_heads
 WHERE jobset_id = :jobset_id AND source_scope = :source_scope;
 
---! set_source_head
-INSERT INTO evaluation_source_heads (jobset_id, source_scope, commit_hash)
-VALUES (:jobset_id, :source_scope, :commit_hash)
+--! set_source_head (revision?)
+INSERT INTO evaluation_source_heads (jobset_id, source_scope, commit_hash, revision)
+VALUES (:jobset_id, :source_scope, :commit_hash, :revision)
 ON CONFLICT (jobset_id, source_scope)
-DO UPDATE SET commit_hash = EXCLUDED.commit_hash;
+DO UPDATE SET commit_hash = EXCLUDED.commit_hash, revision = EXCLUDED.revision;
 
 --! get_by_jobset_and_commit : EvaluationRow
 SELECT * FROM evaluations

@@ -358,6 +358,7 @@ pub struct Build {
   pub priority:                   i32,
   pub retry_count:                i32,
   pub max_retries:                i32,
+  pub attempt:                    i32,
   pub notification_pending_since: Option<Timestamp>,
   pub created_at:                 Timestamp,
   pub outputs:                    Option<serde_json::Value>,

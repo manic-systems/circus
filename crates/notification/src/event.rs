@@ -24,6 +24,8 @@ pub struct BuildEvent {
   /// The project's repository URL (used to derive forge owner/repo/project).
   pub project_url:  String,
   pub commit_hash:  String,
+  #[serde(default)]
+  pub attempt:      i32,
 }
 
 fn build_page_url(public_url: Option<&Url>, build_id: Uuid) -> Option<String> {
@@ -50,6 +52,7 @@ impl BuildEvent {
       project_name: project.name.clone(),
       project_url:  project.repository_url.clone(),
       commit_hash:  commit_hash.to_string(),
+      attempt:      build.attempt,
     }
   }
 
@@ -175,6 +178,7 @@ mod tests {
       project_name: "proj".to_string(),
       project_url:  "https://github.com/owner/repo".to_string(),
       commit_hash:  "abc".to_string(),
+      attempt:      0,
     }
   }
 

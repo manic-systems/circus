@@ -49,6 +49,7 @@ impl TryFrom<q::BuildRow> for Build {
       system: r.system,
       priority: r.priority,
       retry_count: r.retry_count,
+      attempt: r.attempt,
       max_retries: r.max_retries,
       notification_pending_since: r
         .notification_pending_since

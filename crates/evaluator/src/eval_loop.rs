@@ -40,6 +40,7 @@ use uuid::Uuid;
 use crate::{
   builds::{BuildStream, compute_inputs_hash},
   evaluation_state::{ExistingEvaluationClaim, claim_existing},
+  git::BreweryPullRef,
   memory::MemoryLimit,
   nix::{EvalProgress, NixJob},
 };
@@ -445,6 +446,10 @@ async fn evaluate_pending_eval(
   let work_dir = config.work_dir.clone();
   let project_name = jobset.project_name.clone();
   let target_commit = claimed.commit_hash.clone();
+  let pull = claimed
+    .pr_head_branch
+    .as_deref()
+    .and_then(|branch| branch.parse::<BreweryPullRef>().ok());
 
   let repo_path = tokio::time::timeout(
     git_timeout,
@@ -454,6 +459,7 @@ async fn evaluate_pending_eval(
         &work_dir,
         &project_name,
         &target_commit,
+        pull.as_ref(),
       )
     }),
   )
