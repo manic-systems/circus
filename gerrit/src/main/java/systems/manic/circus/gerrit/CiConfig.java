@@ -9,6 +9,7 @@ import com.google.gerrit.server.config.PluginConfigFactory;
 import com.google.gerrit.server.project.NoSuchProjectException;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -20,12 +21,15 @@ import java.util.Optional;
  * @param trustedGroup the group whose members may rerun the evaluations, or null for nobody.
  * @param releaseProject the id of the circus project that evaluates its branches and tags, whose
  *     running evaluations the CI page lists too, or null for none.
+ * @param lanes the rows of the Checks tab's dependency graph, each a regular expression over job
+ *     names, a space, and the row's title; jobs no row matches get a row per system.
  */
 public record CiConfig(
     String project,
     String label,
     @Nullable String trustedGroup,
-    @Nullable String releaseProject) {
+    @Nullable String releaseProject,
+    List<String> lanes) {
   /** Reads the settings of projects. */
   @Singleton
   public static class Loader {
@@ -60,7 +64,8 @@ public record CiConfig(
               circusProject,
               config.getString("label", "Verified"),
               Strings.emptyToNull(config.getString("trustedGroup")),
-              Strings.emptyToNull(config.getString("releaseProject"))));
+              Strings.emptyToNull(config.getString("releaseProject")),
+              List.of(config.getStringList("lane"))));
     }
   }
 }

@@ -117,7 +117,7 @@ public class GetCiQueue implements RestReadView<ConfigResource> {
   /** The release project's branch and tag evaluations whose builds or effects still run. */
   private List<CiQueueEntry> releasesOf(CiConfig ci) throws Exception {
     CiConfig release =
-        new CiConfig(ci.releaseProject(), ci.label(), ci.trustedGroup(), null);
+        new CiConfig(ci.releaseProject(), ci.label(), ci.trustedGroup(), null, ci.lanes());
     List<CiQueueEntry> entries = new ArrayList<>();
     Set<String> seen = new LinkedHashSet<>();
     for (String jobset : ciRuns.jobsetsOf(release).keySet()) {

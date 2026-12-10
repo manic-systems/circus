@@ -630,7 +630,222 @@
     return `rgb(${r},${g},${b})`;
   }
 
+  const GRAPH_STYLE = `
+    :host { display: block; padding: var(--spacing-l, 12px) var(--spacing-xl, 16px); }
+    .empty { color: var(--deemphasized-text-color); }
+    h3 { margin: 0 0 var(--spacing-m, 8px); font-weight: var(--font-weight-normal, 400); }
+    h3 a { color: inherit; }
+    h3 span { color: var(--deemphasized-text-color); margin-left: 12px; font-size: var(--font-size-small, 12px); }
+    .graph { position: relative; overflow-x: auto; margin-bottom: var(--spacing-xl, 16px); }
+    .lane { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border-color); }
+    .lane span { position: absolute; left: 4px; top: 6px; color: var(--deemphasized-text-color);
+      font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+    a.node { position: absolute; height: 30px; box-sizing: border-box; display: flex; align-items: center;
+      gap: 8px; padding: 0 10px; background: var(--background-color-secondary);
+      border: 1px solid var(--border-color); border-left-width: 4px; border-radius: 6px;
+      white-space: nowrap; text-decoration: none; color: var(--primary-text-color); }
+    a.node:hover { border-color: var(--link-color); }
+    a.node.cached { opacity: .6; }
+    a.node .name { overflow: hidden; text-overflow: ellipsis; }
+    a.node .time { margin-left: auto; color: var(--deemphasized-text-color); font-size: 11px;
+      font-variant-numeric: tabular-nums; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+    svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+    path { fill: none; stroke: var(--border-color); stroke-width: 1.4; }
+    path.hot { stroke: var(--link-color); stroke-width: 2; }
+  `;
+
+  const NODE_COLORS = {
+    succeeded: 'var(--success-foreground, #4caf72)',
+    running: 'var(--link-color, #8ab4f8)',
+    pending: 'var(--deemphasized-text-color, #7c7f86)',
+  };
+  const COL_W = 236;
+  const NODE_W = 210;
+  const ROW_H = 38;
+  const LANE_PAD = 26;
+
+  /** Draws the builds of a patch set's evaluations as a graph in place of the Checks runs list. */
+  class GrCircusGraph extends HTMLElement {
+    set change(change) {
+      this.changeNum = change;
+      this.reload();
+    }
+
+    set patchset(patchset) {
+      this.patchsetNum = patchset;
+      this.reload();
+    }
+
+    connectedCallback() {
+      if (!this.shadowRoot) this.attachShadow({mode: 'open'});
+      this.reload();
+    }
+
+    disconnectedCallback() {
+      window.clearTimeout(this.timer);
+    }
+
+    reload() {
+      window.clearTimeout(this.timer);
+      if (!this.shadowRoot || !this.changeNum || !this.patchsetNum) return;
+      this.load();
+    }
+
+    async load() {
+      const name = encodeURIComponent(this.plugin.getPluginName());
+      const path = `/changes/${this.changeNum}/revisions/${this.patchsetNum}/${name}~ci-graph`;
+      let graph;
+      try {
+        graph = await this.plugin.restApi().get(path);
+      } catch (e) {
+        this.shadowRoot.replaceChildren(el('style', {}, GRAPH_STYLE), el('p', {class: 'empty'}, `Cannot load the builds: ${e}`));
+        return;
+      }
+      const evaluations = graph?.evaluations ?? [];
+      const root = this.shadowRoot;
+      root.replaceChildren(el('style', {}, GRAPH_STYLE));
+      if (evaluations.length === 0) {
+        root.append(el('p', {class: 'empty'}, 'circus has not evaluated this patch set.'));
+      }
+      const lanes = (graph?.lanes ?? []).map(lane => {
+        const space = lane.indexOf(' ');
+        return {pattern: new RegExp(lane.slice(0, space)), title: lane.slice(space + 1)};
+      });
+      for (const evaluation of evaluations) root.append(...renderGraph(evaluation, lanes));
+      const busy = evaluations.some(e => e.nodes.some(n => n.status === 'pending' || n.status === 'running'));
+      if (busy) this.timer = window.setTimeout(() => this.load(), POLL_MS);
+    }
+  }
+
+  function renderGraph(evaluation, lanes) {
+    const nodes = new Map(evaluation.nodes.map(node => [node.id, {...node, kids: []}]));
+    for (const node of nodes.values()) {
+      for (const dep of node.depends_on ?? []) nodes.get(dep)?.kids.push(node.id);
+    }
+    const isDependency = node => node.job.startsWith('drv:');
+    const label = node =>
+      isDependency(node)
+        ? node.job.slice(4).replace(/^[0-9a-z]{32}-/, '')
+        : node.system && node.job.startsWith(`${node.system}.`)
+          ? node.job.slice(node.system.length + 1)
+          : node.job;
+
+    const laneMemo = new Map();
+    const laneOf = node => {
+      if (laneMemo.has(node.id)) return laneMemo.get(node.id);
+      let lane;
+      if (!isDependency(node)) {
+        lane = lanes.find(l => l.pattern.test(node.job))?.title ?? node.system ?? 'builds';
+      } else {
+        const dependents = new Set(node.kids.map(kid => laneOf(nodes.get(kid))));
+        lane = dependents.size === 1 ? [...dependents][0] : 'shared';
+      }
+      laneMemo.set(node.id, lane);
+      return lane;
+    };
+    const heights = new Map();
+    const height = node => {
+      if (!heights.has(node.id)) {
+        heights.set(node.id, node.kids.length ? 1 + Math.max(...node.kids.map(kid => height(nodes.get(kid)))) : 0);
+      }
+      return heights.get(node.id);
+    };
+    const durationOf = node => {
+      if (node.status === 'succeeded' && !node.started_at) return 'cached';
+      if (!node.started_at) return '';
+      const end = node.completed_at ? Date.parse(node.completed_at) : Date.now();
+      const seconds = Math.max(0, Math.round((end - Date.parse(node.started_at)) / 1000));
+      return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    };
+
+    const order = [...lanes.map(l => l.title)];
+    for (const node of nodes.values()) if (!order.includes(laneOf(node))) order.push(laneOf(node));
+    const box = el('div', {class: 'graph'});
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    box.append(svg);
+    const positions = new Map();
+    let top = 0;
+    let width = 0;
+    for (const lane of order) {
+      const members = [...nodes.values()].filter(node => laneOf(node) === lane);
+      if (members.length === 0) continue;
+      const deepest = Math.max(...members.map(height));
+      const columns = new Map();
+      for (const node of members) {
+        const column = deepest - height(node);
+        if (!columns.has(column)) columns.set(column, []);
+        columns.get(column).push(node);
+      }
+      const row = el('div', {class: 'lane'}, el('span', {}, lane));
+      row.style.top = `${top}px`;
+      box.append(row);
+      for (const [column, list] of columns) {
+        list.sort((a, b) => label(a).localeCompare(label(b)));
+        list.forEach((node, index) => {
+          const x = column * COL_W;
+          const y = top + LANE_PAD + index * ROW_H;
+          positions.set(node.id, {x, y});
+          width = Math.max(width, x + NODE_W);
+          const time = durationOf(node);
+          const link = el(
+            'a',
+            {
+              class: `node${time === 'cached' ? ' cached' : ''}`,
+              href: node.log_url ?? node.url,
+              title: `${node.job}\n${node.status.replaceAll('_', ' ')}${time ? `, ${time}` : ''}`,
+            },
+            el('span', {class: 'dot'}),
+            el('span', {class: 'name'}, label(node)),
+            el('span', {class: 'time'}, time),
+          );
+          const color = NODE_COLORS[node.status] ?? 'var(--error-foreground, #e8615a)';
+          link.style.cssText = `left:${x}px;top:${y}px;width:${NODE_W}px;border-left-color:${color}`;
+          link.firstChild.style.background = color;
+          link.addEventListener('mouseenter', () => highlight(node.id, true));
+          link.addEventListener('mouseleave', () => highlight(node.id, false));
+          box.append(link);
+        });
+      }
+      top += LANE_PAD + Math.max(...[...columns.values()].map(list => list.length)) * ROW_H + 8;
+    }
+    box.style.height = `${top}px`;
+    svg.setAttribute('width', width);
+    svg.setAttribute('height', top);
+    const paths = [];
+    for (const node of nodes.values()) {
+      for (const dep of node.depends_on ?? []) {
+        const from = positions.get(dep);
+        const to = positions.get(node.id);
+        if (!from || !to) continue;
+        const [x1, y1, x2, y2] = [from.x + NODE_W, from.y + 15, to.x, to.y + 15];
+        const middle = (x1 + x2) / 2;
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', `M${x1},${y1} C${middle},${y1} ${middle},${y2} ${x2},${y2}`);
+        path.dataset.from = dep;
+        path.dataset.to = node.id;
+        svg.append(path);
+        paths.push(path);
+      }
+    }
+    function highlight(id, on) {
+      for (const path of paths) {
+        if (path.dataset.from === id || path.dataset.to === id) path.classList.toggle('hot', on);
+      }
+    }
+    const checks = [...nodes.values()].filter(node => !isDependency(node));
+    const passed = checks.filter(node => node.status === 'succeeded').length;
+    const heading = el(
+      'h3',
+      {},
+      el('a', {href: evaluation.url, target: '_blank'}, evaluation.name),
+      el('span', {}, `${passed} of ${checks.length} checks passed, ${nodes.size - checks.length} build steps`),
+    );
+    return [heading, box];
+  }
+
   customElements.define('gr-circus-ci-queue', GrCircusCiQueue);
+  customElements.define('gr-circus-graph', GrCircusGraph);
   customElements.define('gr-circus-log', GrCircusLog);
   customElements.define('gr-circus-result', GrCircusResult);
 
@@ -639,5 +854,6 @@
     plugin.screen('ci', 'gr-circus-ci-queue');
     plugin.screen('log', 'gr-circus-log');
     plugin.registerCustomComponent('check-result-expanded', 'gr-circus-result', {replace: true});
+    plugin.registerCustomComponent('checks-runs', 'gr-circus-graph', {replace: true});
   });
 })();
