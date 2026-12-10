@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{
   components::eta_text,
   layout::{document, shard_viewer, viewer},
-  pages::{Queue, QueueFilter, elapsed_since, load_queue},
+  pages::{Queue, QueueFilter, derivation_name, elapsed_since, load_queue},
   shared::{DashboardContext, DashboardPage},
 };
 use crate::{permissions::UiPermissions, state::AppState};
@@ -245,7 +245,7 @@ async fn tables(
                 jobset_id: build.jobset_id,
                 jobset_name: &build.jobset_name,
               )
-              <td><a href=(format!("/build/{}", build.id))>(build.job_name.as_str())</a></td>
+              <td><a href=(format!("/build/{}", build.id)) title=(build.job_name.as_str())>(derivation_name(&build.job_name))</a></td>
               <td>(build.system.as_str())</td>
               <td>(build.started_at.as_str())</td>
               <td>
@@ -294,7 +294,7 @@ async fn tables(
                 jobset_id: build.jobset_id,
                 jobset_name: &build.jobset_name,
               )
-              <td><a href=(format!("/build/{}", build.id))>(build.job_name.as_str())</a></td>
+              <td><a href=(format!("/build/{}", build.id)) title=(build.job_name.as_str())>(derivation_name(&build.job_name))</a></td>
               <td>(build.system.as_str())</td>
               <td>(build.priority)</td>
               <td>(build.created_at.as_str())</td>
