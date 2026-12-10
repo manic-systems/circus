@@ -15,6 +15,14 @@ import java.util.Set;
 /** Sums up the checks of a patch set per row of its dependency graph, for the change list. */
 @Singleton
 public class GetCiLanes implements RestReadView<RevisionResource> {
+  /** Whether circus has evaluated the patch set, and its rows if it built any checks. */
+  public static class CiLanesResponse {
+    /** One of unevaluated, evaluating, or built. */
+    public String state;
+
+    public List<CiLaneInfo> lanes;
+  }
+
   /** The checks of one row and the state that the row shows. */
   public static class CiLaneInfo {
     public String lane;
@@ -39,19 +47,18 @@ public class GetCiLanes implements RestReadView<RevisionResource> {
   }
 
   @Override
-  public Response<List<CiLaneInfo>> apply(RevisionResource revision) throws Exception {
+  public Response<CiLanesResponse> apply(RevisionResource revision) throws Exception {
     Optional<CiConfig> ci = ciConfigs.of(revision.getProject());
     if (ci.isEmpty()) {
-      return Response.ok(List.of());
+      return Response.none();
     }
+    List<GetCiRuns.CiRunInfo> evaluations =
+        runs.runsShown(ci.get(), revision).stream().filter(run -> run.build == null).toList();
     Map<String, CiLaneInfo> lanes = new LinkedHashMap<>();
     for (String title : ci.get().laneTitles()) {
       lanes.put(title, null);
     }
-    for (GetCiRuns.CiRunInfo run : runs.runsShown(ci.get(), revision)) {
-      if (run.build != null) {
-        continue;
-      }
+    for (GetCiRuns.CiRunInfo run : evaluations) {
       for (GetCiGraph.CiNodeInfo node : graph.nodesOf(run.evaluation)) {
         if (node.job.startsWith("drv:")) {
           continue;
@@ -77,6 +84,15 @@ public class GetCiLanes implements RestReadView<RevisionResource> {
         }
       }
     }
-    return Response.ok(lanes.values().stream().filter(Objects::nonNull).toList());
+    CiLanesResponse response = new CiLanesResponse();
+    response.lanes = lanes.values().stream().filter(Objects::nonNull).toList();
+    if (evaluations.isEmpty()) {
+      response.state = "unevaluated";
+    } else if (response.lanes.isEmpty()) {
+      response.state = "evaluating";
+    } else {
+      response.state = "built";
+    }
+    return Response.ok(response);
   }
 }
