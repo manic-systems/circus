@@ -36,6 +36,8 @@ use tokio::process::Command;
 
 const HELPER_ARG: &str = "--circus-sandbox";
 const NIX_ENV: &str = "CIRCUS_AGENT_NIX";
+// `current_exe` breaks once nix-optimise relinks the running binary.
+const SELF_EXE: &str = "/proc/self/exe";
 pub const DATA_DIR_ENV: &str = "CIRCUS_AGENT_DATA_DIR";
 
 #[cfg(target_os = "linux")]
@@ -157,8 +159,12 @@ fn sibling_tool(nix: PathBuf, tool: NixTool) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(
+  clippy::unnecessary_wraps,
+  reason = "the non-Linux variant has no sandbox and fails"
+)]
 fn rootless_wrap_command(target: &Command) -> io::Result<Command> {
-  helper_command(target)
+  Ok(helper_command(target))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -170,8 +176,8 @@ fn rootless_wrap_command(_target: &Command) -> io::Result<Command> {
 }
 
 #[cfg(target_os = "linux")]
-fn helper_command(target: &Command) -> io::Result<Command> {
-  let mut cmd = Command::new(std::env::current_exe()?);
+fn helper_command(target: &Command) -> Command {
+  let mut cmd = Command::new(SELF_EXE);
   cmd
     .arg(HELPER_ARG)
     .arg("--")
@@ -180,7 +186,7 @@ fn helper_command(target: &Command) -> io::Result<Command> {
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-  Ok(cmd)
+  cmd
 }
 
 /// Run in the sandbox when the hidden `--circus-sandbox` flag is used.
@@ -231,7 +237,7 @@ pub fn preflight() -> misstep::Result<()> {
     ));
   }
   let nix = rootless_nix_tool(NixTool::Nix)?;
-  let out = std::process::Command::new(std::env::current_exe()?)
+  let out = std::process::Command::new(SELF_EXE)
     .arg(HELPER_ARG)
     .arg("--")
     .arg(&nix)
