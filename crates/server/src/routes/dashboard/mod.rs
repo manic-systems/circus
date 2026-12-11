@@ -50,6 +50,7 @@ pub fn router(topcoat: TopcoatRouter) -> Router<AppState> {
       get_service(live.clone()).post(auth::account_link),
     )
     .route("/account/unlink/{provider}", post(auth::account_unlink))
+    .route("/account/time", post(auth::account_time))
     .route("/", get_service(live.clone()))
     .route(
       "/projects",

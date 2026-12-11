@@ -2,8 +2,9 @@
 
 use std::fmt;
 
-use circus_common::models::User;
+use circus_common::models::{ClockFormat, User};
 use circus_config::Config;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use topcoat::{
   Result,
@@ -331,6 +332,24 @@ async fn account(cx: &Cx) -> Result<impl View> {
       }
     })
     .collect();
+  let time =
+    circus_common::repo::user_preferences::time(&state.pool, user.id)
+      .await
+      .map_err(|error| {
+        tracing::error!(user_id = %user.id, "failed to read time preferences: {error}");
+        internal_server_error(error)
+      })?;
+  let current_zone = time
+    .time_zone
+    .as_ref()
+    .and_then(TimeZone::iana_name)
+    .unwrap_or_default()
+    .to_owned();
+  let mut zones = jiff::tz::db()
+    .available()
+    .map(|name| name.as_str().to_owned())
+    .collect::<Vec<_>>();
+  zones.sort_unstable();
   let has_password =
     state.config.server.password_login && user.password_hash.is_some();
   let role = user.role.to_string();
@@ -365,6 +384,36 @@ async fn account(cx: &Cx) -> Result<impl View> {
             account_method(provider: provider, csrf_token: csrf_token.clone())
           }
         </ul>
+      </section>
+      <section class="panel account-panel">
+        <div class="panel-header">
+          <h2>"Time display"</h2>
+        </div>
+        <form class="account-time" method="POST" action="/account/time">
+          <input type="hidden" name="csrf_token" value=(csrf_token.clone())>
+          <label>
+            "Time zone"
+            <select name="time_zone">
+              <option value="" selected=(current_zone.is_empty())>"Browser default"</option>
+              for zone in zones.iter() {
+                <option value=(zone.as_str()) selected=(*zone == current_zone)>(zone.as_str())</option>
+              }
+            </select>
+          </label>
+          <label>
+            "Clock"
+            <select name="clock">
+              for (value, label) in [
+                (ClockFormat::Auto, "Browser default"),
+                (ClockFormat::Hour12, "12-hour"),
+                (ClockFormat::Hour24, "24-hour"),
+              ] {
+                <option value=(value.as_db_str()) selected=(value == time.clock)>(label)</option>
+              }
+            </select>
+          </label>
+          <button class="btn btn-small" type="submit">"Save"</button>
+        </form>
       </section>
     )
   })

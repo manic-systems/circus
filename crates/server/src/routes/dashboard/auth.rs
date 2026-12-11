@@ -12,8 +12,9 @@ use axum::{
   http::StatusCode,
   response::{IntoResponse, Redirect, Response},
 };
-use circus_common::models::User;
+use circus_common::models::{ClockFormat, TimePreferences, User};
 use data_encoding::HEXLOWER;
+use jiff::tz::TimeZone;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -327,4 +328,54 @@ pub(super) async fn account_unlink(
   .await;
 
   Redirect::to("/account").into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct TimePreferencesForm {
+  csrf_token: String,
+  time_zone:  String,
+  clock:      String,
+}
+
+pub(super) async fn account_time(
+  State(state): State<AppState>,
+  ctx: DashboardContext,
+  user: Option<Extension<User>>,
+  Form(form): Form<TimePreferencesForm>,
+) -> Response {
+  let Some(Extension(user)) = user else {
+    return Redirect::to("/login").into_response();
+  };
+
+  if let Err(e) = ctx.check_csrf(&form.csrf_token) {
+    return e.into_response();
+  }
+
+  let Ok(clock) = form.clock.parse::<ClockFormat>() else {
+    return StatusCode::BAD_REQUEST.into_response();
+  };
+  let time_zone = match form.time_zone.as_str() {
+    "" => None,
+    name => {
+      match TimeZone::get(name) {
+        Ok(tz) => Some(tz),
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+      }
+    },
+  };
+  let preferences = TimePreferences { time_zone, clock };
+
+  match circus_common::repo::user_preferences::set_time(
+    &state.pool,
+    user.id,
+    &preferences,
+  )
+  .await
+  {
+    Ok(()) => Redirect::to("/account").into_response(),
+    Err(e) => {
+      tracing::error!(user_id = %user.id, "failed to save time preferences: {e}");
+      StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    },
+  }
 }

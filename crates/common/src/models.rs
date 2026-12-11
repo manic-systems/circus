@@ -827,6 +827,48 @@ impl std::str::FromStr for UserType {
   }
 }
 
+/// Hour cycle for times shown in the dashboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClockFormat {
+  /// Whatever the viewer's browser language uses.
+  #[default]
+  Auto,
+  Hour12,
+  Hour24,
+}
+
+impl ClockFormat {
+  #[must_use]
+  pub const fn as_db_str(self) -> &'static str {
+    match self {
+      Self::Auto => "auto",
+      Self::Hour12 => "12h",
+      Self::Hour24 => "24h",
+    }
+  }
+}
+
+impl std::str::FromStr for ClockFormat {
+  type Err = String;
+
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    match s {
+      "auto" => Ok(Self::Auto),
+      "12h" => Ok(Self::Hour12),
+      "24h" => Ok(Self::Hour24),
+      _ => Err(format!("invalid clock format '{s}'")),
+    }
+  }
+}
+
+/// How a user wants times shown. Without a time zone the browser's own is
+/// used.
+#[derive(Debug, Clone, Default)]
+pub struct TimePreferences {
+  pub time_zone: Option<jiff::tz::TimeZone>,
+  pub clock:     ClockFormat,
+}
+
 /// Starred job for personalized dashboard
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StarredJob {
