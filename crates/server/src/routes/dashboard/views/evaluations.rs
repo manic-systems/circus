@@ -907,12 +907,13 @@ async fn evaluation_details(
             </tr>
           </thead>
           <tbody>
+            #[key(b.id.as_u128())]
             for b in data.builds.iter() {
               <tr>
                 <td><a href=(format!("/build/{}", b.id))>(b.job_name.clone())</a></td>
                 <td><span class=(format!("badge badge-{}", b.status_class))>(b.status_text.clone())</span></td>
                 <td>(b.system.clone())</td>
-                <td>(b.created_at.clone())</td>
+                <td>local_time(at: b.created_at, zone: false)</td>
               </tr>
             }
           </tbody>
@@ -1297,7 +1298,7 @@ async fn jobset_details(cx: &Cx, jobset: &Jobset) -> Result<impl View> {
       <dt>"Last checked"</dt>
       <dd>
         match jobset.last_checked_at {
-          Some(at) => (at.strftime("%Y-%m-%d %H:%M:%S").to_string()),
+          Some(at) => local_time(at: at, zone: false),
           None => "Never",
         }
       </dd>

@@ -123,11 +123,8 @@ pub(in crate::routes::dashboard) async fn load(
         jobset_id,
         jobset_name,
         system: b.system.clone().unwrap_or_else(|| "unknown".to_string()),
-        created_at: b.created_at.strftime("%Y-%m-%d %H:%M").to_string(),
-        started_at: b
-          .started_at
-          .map(|t| t.strftime("%H:%M:%S").to_string())
-          .unwrap_or_default(),
+        created_at: b.created_at,
+        started_at: b.started_at,
         elapsed,
         started_epoch: b.started_at.map(jiff::Timestamp::as_second),
         eta_epoch: b
@@ -154,8 +151,8 @@ pub(in crate::routes::dashboard) async fn load(
         jobset_id,
         jobset_name,
         system: b.system.clone().unwrap_or_else(|| "unknown".to_string()),
-        created_at: b.created_at.strftime("%Y-%m-%d %H:%M").to_string(),
-        started_at: String::new(),
+        created_at: b.created_at,
+        started_at: None,
         elapsed: String::new(),
         started_epoch: None,
         eta_epoch: None,

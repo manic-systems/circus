@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::super::{
   build_log::{BuildLogView, parse_build_log},
-  components::eta_text,
+  components::{eta_text, local_time},
   layout::{document, shard_viewer, viewer},
   live::{BuildsChanged, Wake},
   pages::{
@@ -421,6 +421,7 @@ async fn recent_builds_table(
               </tr>
             </thead>
             <tbody>
+              #[key(build.id.as_u128())]
               for build in builds {
                 <tr>
                   build_id_cell(id: build.id, id_short: build.id_short)
@@ -433,7 +434,7 @@ async fn recent_builds_table(
                     <span class=(format!("status status-{}", build.status_class))>(build.status_text)</span>
                   </td>
                   <td class="mono">(build.duration)</td>
-                  <td class="mono nowrap">(build.created_at)</td>
+                  <td class="nowrap">local_time(at: build.created_at, zone: false)</td>
                   log_cell(id: build.id, has_log: build.has_log)
                 </tr>
               }
@@ -800,6 +801,7 @@ async fn builds_table(
               </tr>
             </thead>
             <tbody>
+              #[key(build.id.as_u128())]
               for build in rows {
                 <tr>
                   build_id_cell(id: build.id, id_short: build.id_short)
@@ -817,7 +819,7 @@ async fn builds_table(
                     <span class=(format!("status status-{}", build.status_class))>(build.status_text)</span>
                   </td>
                   <td class="mono">(build.duration)</td>
-                  <td class="mono nowrap">(build.created_at)</td>
+                  <td class="nowrap">local_time(at: build.created_at, zone: false)</td>
                   log_cell(id: build.id, has_log: build.has_log)
                 </tr>
               }
@@ -1092,12 +1094,12 @@ async fn build_overview(cx: &Cx, overview: &Overview) -> Result<impl View> {
           )
           meta_item(label: "System", (details.system.as_str()))
           meta_item(label: "Builder", (builder_label.as_str()))
-          meta_item(label: "Created", (details.created_at.as_str()))
-          if !details.started_at.is_empty() {
-            meta_item(label: "Started", (details.started_at.as_str()))
+          meta_item(label: "Created", local_time(at: details.created_at, zone: true))
+          if let Some(at) = details.started_at {
+            meta_item(label: "Started", local_time(at: at, zone: true))
           }
-          if !details.completed_at.is_empty() {
-            meta_item(label: "Completed", (details.completed_at.as_str()))
+          if let Some(at) = details.completed_at {
+            meta_item(label: "Completed", local_time(at: at, zone: true))
           }
           match (details.started_epoch, details.duration.is_empty()) {
             (Some(started), true) => meta_item(label: "Elapsed", (elapsed_since(started))),
