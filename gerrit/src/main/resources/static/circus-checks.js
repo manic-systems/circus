@@ -135,51 +135,109 @@
       font-weight: var(--font-weight-h1);
       margin: 0 0 var(--spacing-l);
     }
-    table {
-      border-collapse: collapse;
-      width: 100%;
-    }
-    th,
-    td {
-      border-bottom: 1px solid var(--border-color);
-      padding: var(--spacing-s) var(--spacing-m);
-      text-align: left;
-      vertical-align: top;
-    }
-    th {
-      color: var(--deemphasized-text-color);
-      font-weight: var(--font-weight-bold);
-    }
     a {
       color: var(--link-color);
       text-decoration: none;
     }
-    .run {
-      display: block;
-      white-space: nowrap;
-    }
-    .status {
-      border-radius: var(--border-radius);
-      display: inline-block;
-      font-size: var(--font-size-small);
-      margin-right: var(--spacing-s);
-      min-width: 6em;
-      padding: 0 var(--spacing-s);
-    }
-    .queued {
-      background: var(--warning-background);
-    }
-    .in_progress {
-      background: var(--info-background);
-    }
-    .succeeded {
-      background: var(--success-background);
-    }
-    .failed {
-      background: var(--error-background);
-    }
     .empty {
       color: var(--deemphasized-text-color);
+    }
+    .entry {
+      border-bottom: 1px solid var(--border-color);
+      max-width: 1200px;
+    }
+    summary {
+      align-items: center;
+      cursor: pointer;
+      display: flex;
+      gap: var(--spacing-m);
+      list-style: none;
+      padding: 6px var(--spacing-s);
+    }
+    summary::-webkit-details-marker {
+      display: none;
+    }
+    summary:hover {
+      background: var(--hover-background-color);
+    }
+    .chevron {
+      color: var(--deemphasized-text-color);
+      transition: transform 0.1s;
+    }
+    details[open] .chevron {
+      transform: rotate(90deg);
+    }
+    .subject {
+      color: var(--primary-text-color);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .muted {
+      color: var(--deemphasized-text-color);
+      white-space: nowrap;
+    }
+    .marks {
+      display: inline-flex;
+      gap: 2px;
+      margin-left: auto;
+    }
+    .time {
+      font-variant-numeric: tabular-nums;
+      min-width: 9em;
+      text-align: right;
+    }
+    .body {
+      padding: 0 var(--spacing-s) var(--spacing-m) 44px;
+    }
+    .lanes {
+      column-gap: var(--spacing-l);
+      display: grid;
+      grid-template-columns: max-content 1fr;
+      row-gap: var(--spacing-xs, 4px);
+    }
+    .lane {
+      color: var(--deemphasized-text-color);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      line-height: 22px;
+      text-transform: uppercase;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .chip {
+      align-items: center;
+      background: var(--background-color-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      box-sizing: border-box;
+      color: var(--primary-text-color);
+      display: inline-flex;
+      gap: 4px;
+      height: 22px;
+      padding: 0 6px;
+      white-space: nowrap;
+    }
+    a.chip:hover {
+      background: var(--hover-background-color);
+      border-color: var(--link-color);
+    }
+    .chip.failed {
+      border-color: var(--error-foreground, #e8615a);
+    }
+    .chip .muted {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .icon {
+      font-family: 'Material Symbols Outlined';
+      font-size: 15px;
+      font-variation-settings: 'FILL' 1;
+      line-height: 1;
     }
   `;
 
@@ -188,6 +246,7 @@
     connectedCallback() {
       if (!this.shadowRoot) this.attachShadow({mode: 'open'});
       document.title = 'CI';
+      this.open = new Set();
       this.render();
       this.load();
       this.timer = window.setInterval(() => this.load(), POLL_MS);
@@ -222,57 +281,113 @@
         root.append(el('p', {class: 'empty'}, 'No evaluations or builds are queued or running.'));
         return;
       }
-      const head = el(
-        'tr',
-        {},
-        ...['Change', 'Subject', 'Owner', 'Checks'].map(name => el('th', {}, name)),
-      );
-      root.append(
-        el(
-          'table',
-          {},
-          el('thead', {}, head),
-          el('tbody', {}, ...this.queue.map(entry => renderEntry(entry))),
-        ),
-      );
+      root.append(...this.queue.map(entry => renderEntry(entry, this.open)));
     }
   }
 
-  function renderEntry(entry) {
+  // The graph's node states, which the icons and the progress bar are keyed by.
+  function stateOf(run) {
+    if (run.status === 'queued') return 'pending';
+    if (run.status === 'in_progress') return 'running';
+    return ['succeeded', 'unsupported_system'].includes(run.conclusion) ? 'succeeded' : 'failed';
+  }
+
+  const STATE_ORDER = ['failed', 'running', 'pending', 'succeeded'];
+
+  function renderEntry(entry, open) {
     // A release project's branch or tag has no change, so it links to its first run on circus.
     const url = entry.ref
       ? entry.runs[0]?.url
       : `/c/${encodeURIComponent(entry.project)}/+/${entry.change}/${entry.patch_set}`;
-    const pending = entry.runs.filter(run => run.conclusion !== 'succeeded');
-    const passed = entry.runs.length - pending.length;
-    const checks = el('td', {}, ...pending.map(run => renderRun(run)));
-    if (passed > 0) {
-      const status = el('span', {class: 'status succeeded'}, `${passed} passed`);
-      checks.append(el('span', {class: 'run'}, status));
+    const key = entry.ref ?? `${entry.change},${entry.patch_set}`;
+    const evaluation = entry.runs.find(run => run.label);
+    const builds = entry.runs.filter(run => !run.label);
+    const checks = builds.filter(run => run.lane);
+    const counts = Object.fromEntries(STATE_ORDER.map(state => [state, 0]));
+    for (const run of checks) counts[stateOf(run)]++;
+
+    const byLane = new Map((entry.lanes ?? []).map(lane => [lane, []]));
+    // A dependency matters here only while it builds or once it failed, and the graph has the rest.
+    for (const run of builds) {
+      if (!run.lane && !['running', 'failed'].includes(stateOf(run))) continue;
+      const lane = run.lane ?? 'dependencies';
+      if (!byLane.has(lane)) byLane.set(lane, []);
+      byLane.get(lane).push(run);
     }
-    return el(
-      'tr',
-      {},
-      el('td', {}, el('a', {href: url}, entry.ref ?? `${entry.change},${entry.patch_set}`)),
-      el('td', {}, el('a', {href: url}, entry.subject)),
-      el('td', {}, entry.owner ?? ''),
-      checks,
+    const marks = el('span', {class: 'marks'});
+    for (const [lane, runs] of byLane) {
+      if (runs.length === 0) continue;
+      const state = STATE_ORDER.find(candidate => runs.some(run => stateOf(run) === candidate));
+      const passed = runs.filter(run => stateOf(run) === 'succeeded').length;
+      const mark = iconOf(state);
+      mark.title = `${lane}: ${passed} of ${runs.length} passed`;
+      marks.append(mark);
+    }
+    const overall = STATE_ORDER.find(state => counts[state]) ?? 'running';
+    const since = evaluation?.started_at ? ` · ${elapsed(evaluation.started_at)}` : '';
+    const progress = checks.length ? `${counts.succeeded}/${checks.length}` : 'evaluating';
+
+    const details = el('details', {class: 'entry'});
+    details.open = open.has(key);
+    details.addEventListener('toggle', () => (details.open ? open.add(key) : open.delete(key)));
+    details.append(
+      el(
+        'summary',
+        {},
+        el('span', {class: 'icon chevron'}, 'chevron_right'),
+        iconOf(overall === 'succeeded' ? 'running' : overall),
+        el('a', {href: url}, key),
+        el('a', {class: 'subject', href: url}, entry.subject),
+        el('span', {class: 'muted'}, entry.owner ?? ''),
+        marks,
+        el('span', {class: 'muted time'}, `${progress}${since}`),
+      ),
     );
+
+    // Lanes whose checks all passed share one row, so the list shows what still runs by name.
+    const lanes = el('div', {class: 'lanes'});
+    const done = el('div', {class: 'chips'});
+    for (const [lane, runs] of byLane) {
+      if (runs.length === 0) continue;
+      if (runs.every(run => stateOf(run) === 'succeeded')) {
+        const title = runs.map(run => run.name).join('\n');
+        done.append(el('span', {class: 'chip', title}, iconOf('succeeded'), `${lane} ${runs.length}`));
+      } else {
+        lanes.append(el('span', {class: 'lane'}, lane), renderChips(runs));
+      }
+    }
+    if (done.childElementCount) lanes.append(el('span', {class: 'lane'}, 'passed'), done);
+    details.append(el('div', {class: 'body'}, lanes));
+    return details;
   }
 
-  function renderRun(run) {
-    const state = run.status === 'completed' ? (run.conclusion ?? 'completed') : run.status;
-    const tone = ['queued', 'in_progress', 'succeeded'].includes(state) ? state : 'failed';
-    const name = run.url ? el('a', {href: run.url, target: '_blank'}, run.name) : run.name;
-    const since =
-      run.started_at && run.status !== 'completed' ? ` · ${elapsed(run.started_at)}` : '';
-    return el(
-      'span',
-      {class: 'run'},
-      el('span', {class: `status ${tone}`}, state.replaceAll('_', ' ')),
-      name,
-      since,
+  // Passed checks fold into one count, so a lane shows what still runs or failed by name.
+  function renderChips(runs) {
+    const chips = el('div', {class: 'chips'});
+    const sorted = [...runs].sort(
+      (a, b) =>
+        STATE_ORDER.indexOf(stateOf(a)) - STATE_ORDER.indexOf(stateOf(b)) ||
+        a.name.localeCompare(b.name),
     );
+    const passed = sorted.filter(run => stateOf(run) === 'succeeded');
+    for (const run of sorted) {
+      const state = stateOf(run);
+      if (state === 'succeeded') continue;
+      const title = `${run.description ?? run.name}\n${(run.conclusion ?? run.status).replaceAll('_', ' ')}`;
+      const chip = el('a', {class: `chip ${state}`, href: run.log_url ?? run.url, title}, iconOf(state), run.name.replace(/^drv:[0-9a-z]{32}-/, ''));
+      if (state === 'running' && run.started_at) chip.append(el('span', {class: 'muted'}, elapsed(run.started_at)));
+      chips.append(chip);
+    }
+    if (passed.length) {
+      const title = passed.map(run => run.name).join('\n');
+      chips.append(el('span', {class: 'chip', title}, iconOf('succeeded'), `${passed.length} passed`));
+    }
+    return chips;
+  }
+
+  function iconOf(state) {
+    const [icon, color] = NODE_ICONS[state] ?? ['error', 'var(--error-foreground, #e8615a)'];
+    return el('span', {class: 'icon', style: `color: ${color}`}, icon);
   }
 
   function el(tag, attributes, ...children) {
