@@ -77,18 +77,10 @@ pub(super) fn dashboard_system_filters(
   systems.into_iter().collect()
 }
 
-pub(super) fn format_elapsed(secs: i64) -> String {
-  if secs < 60 {
-    format!("{secs}s")
-  } else if secs < 3600 {
-    format!("{}m {}s", secs / 60, secs % 60)
-  } else {
-    format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
-  }
-}
-
 pub(super) fn elapsed_since(started: i64) -> String {
-  format_elapsed((jiff::Timestamp::now().as_second() - started).max(0))
+  operator::format_elapsed(
+    (jiff::Timestamp::now().as_second() - started).max(0),
+  )
 }
 
 #[cfg(test)]

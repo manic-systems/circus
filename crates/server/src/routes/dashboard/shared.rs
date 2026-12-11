@@ -824,28 +824,6 @@ pub(super) fn parse_build_error(raw: &str) -> Vec<BuildErrorLine> {
   lines
 }
 
-pub(super) fn format_duration(
-  started: Option<&jiff::Timestamp>,
-  completed: Option<&jiff::Timestamp>,
-) -> String {
-  match (started, completed) {
-    (Some(s), Some(c)) => {
-      let secs = c.duration_since(*s).as_secs();
-      if secs < 0 {
-        return String::new();
-      }
-      let mins = secs / 60;
-      let rem = secs % 60;
-      if mins > 0 {
-        format!("{mins}m {rem}s")
-      } else {
-        format!("{rem}s")
-      }
-    },
-    _ => String::new(),
-  }
-}
-
 impl From<&Build> for BuildView {
   fn from(b: &Build) -> Self {
     let (text, class) = b.status.badge();
@@ -869,7 +847,7 @@ impl From<&Build> for BuildView {
         .completed_at
         .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default(),
-      duration:      format_duration(
+      duration:      operator::format_duration(
         b.started_at.as_ref(),
         b.completed_at.as_ref(),
       ),
@@ -950,7 +928,7 @@ impl From<&Evaluation> for EvalView {
         |t| t.strftime("%Y-%m-%d %H:%M UTC").to_string(),
       ),
       finished_iso:   e.finished_at.map(|t| t.to_string()).unwrap_or_default(),
-      duration:       format_duration(
+      duration:       operator::format_duration(
         e.started_at.as_ref(),
         e.finished_at.as_ref(),
       ),

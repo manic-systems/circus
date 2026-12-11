@@ -503,26 +503,29 @@ async fn context_for_builds<'a>(
   )
 }
 
-fn format_duration(
-  started: Option<&jiff::Timestamp>,
-  completed: Option<&jiff::Timestamp>,
-) -> String {
-  match (started, completed) {
-    (Some(s), Some(c)) => {
-      let secs = c.duration_since(*s).as_secs();
-      if secs < 0 {
-        return String::new();
-      }
-      let mins = secs / 60;
-      let rem = secs % 60;
-      if mins > 0 {
-        format!("{mins}m {rem}s")
-      } else {
-        format!("{rem}s")
-      }
-    },
-    _ => String::new(),
+pub(crate) fn format_elapsed(secs: i64) -> String {
+  if secs < 60 {
+    format!("{secs}s")
+  } else if secs < 3600 {
+    format!("{}m {}s", secs / 60, secs % 60)
+  } else {
+    format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
   }
+}
+
+pub(crate) fn format_duration(
+  started: Option<&Timestamp>,
+  completed: Option<&Timestamp>,
+) -> String {
+  let (Some(started), Some(completed)) = (started, completed) else {
+    return String::new();
+  };
+  let secs = completed.duration_since(*started).as_secs();
+  if secs < 0 {
+    return String::new();
+  }
+
+  format_elapsed(secs)
 }
 
 const FAILED_STATUSES: [BuildStatus; 8] = [

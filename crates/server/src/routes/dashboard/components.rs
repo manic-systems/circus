@@ -13,7 +13,7 @@ use topcoat::{
   view::{View, component, view},
 };
 
-use super::pages::format_elapsed;
+use crate::operator::format_elapsed;
 
 /// A result code from a redirect's query, ignoring codes a stale link carries.
 pub fn result_code<T: DeserializeOwned>(code: Option<&str>) -> Option<T> {

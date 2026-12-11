@@ -53,11 +53,14 @@ use super::super::{
     eval_running_since,
     eval_view,
     eval_view_with_context,
-    format_duration,
     status_badge,
   },
 };
-use crate::{routes::declarative::project_is_mutable, state::AppState};
+use crate::{
+  operator::format_duration,
+  routes::declarative::project_is_mutable,
+  state::AppState,
+};
 
 /// Running evaluations tick their elapsed time every second and reload from
 /// the database every third tick.

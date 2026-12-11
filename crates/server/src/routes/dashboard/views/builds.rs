@@ -24,7 +24,6 @@ use super::super::{
     dashboard_system_filters,
     derivation_name,
     elapsed_since,
-    format_elapsed,
     is_failed_status,
   },
   shared::{
@@ -1031,7 +1030,7 @@ async fn load_overview(state: &AppState, id: Uuid) -> Option<Overview> {
   };
   let expected = expected_secs.map(|secs| {
     let eta = build.started_at.map(|started| started.as_second() + secs);
-    (format_elapsed(secs), eta)
+    (operator::format_elapsed(secs), eta)
   });
 
   Some(Overview {

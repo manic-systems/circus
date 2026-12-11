@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use circus_common::models::Build;
 use uuid::Uuid;
 
-use super::{super::shared::QueueBuildView, format_elapsed};
-use crate::state::AppState;
+use super::super::shared::QueueBuildView;
+use crate::{operator::format_elapsed, state::AppState};
 
 #[derive(Clone, Default)]
 pub(in crate::routes::dashboard) struct QueueFilter {
