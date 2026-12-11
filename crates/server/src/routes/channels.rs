@@ -10,6 +10,7 @@ use axum::{
   routing::{get, post},
 };
 use circus_common::{
+  CiError,
   Validate,
   models::{BuildStatus, Channel, CreateChannel},
 };
@@ -49,31 +50,40 @@ async fn create_channel(
 ) -> Result<Json<Channel>, ApiError> {
   crate::routes::declarative::require_project_mutable(&state, input.project_id)
     .await?;
-  input
-    .validate()
-    .map_err(|msg| ApiError(circus_common::CiError::Validation(msg)))?;
-  let jobset_id = input.jobset_id;
+  Ok(Json(create(&state, input).await?))
+}
+
+pub(crate) async fn create(
+  state: &AppState,
+  input: CreateChannel,
+) -> Result<Channel, CiError> {
+  input.validate().map_err(CiError::Validation)?;
+  let jobset =
+    circus_common::repo::jobsets::get(&state.pool, input.jobset_id).await?;
+  if jobset.project_id != input.project_id {
+    return Err(CiError::Validation(
+      "jobset_id belongs to a different project".to_owned(),
+    ));
+  }
   let channel =
     circus_common::repo::channels::create(&state.pool, input).await?;
 
   // Catch-up: if the jobset already has a completed evaluation, promote now
   if let Ok(Some(eval)) =
-    circus_common::repo::evaluations::get_latest(&state.pool, jobset_id).await
+    circus_common::repo::evaluations::get_latest(&state.pool, jobset.id).await
     && eval.status == circus_common::models::EvaluationStatus::Completed
     && let Err(e) = circus_common::repo::channels::auto_promote_if_complete(
       &state.pool,
-      jobset_id,
+      jobset.id,
       eval.id,
     )
     .await
   {
-    tracing::warn!(jobset_id = %jobset_id, "Failed to auto-promote channel: {e}");
+    tracing::warn!(jobset_id = %jobset.id, "Failed to auto-promote channel: {e}");
   }
 
   // Re-fetch to include any promotion
-  let channel =
-    circus_common::repo::channels::get(&state.pool, channel.id).await?;
-  Ok(Json(channel))
+  circus_common::repo::channels::get(&state.pool, channel.id).await
 }
 
 async fn delete_channel(

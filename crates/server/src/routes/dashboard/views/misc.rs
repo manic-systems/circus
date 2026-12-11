@@ -97,18 +97,132 @@ async fn optional_time(
   })
 }
 
+/// A failed channel form, carried back to `/channels` as `?error=`.
+#[derive(Clone, Copy)]
+pub(in crate::routes::dashboard) enum ChannelError {
+  Invalid,
+  Exists,
+  Managed,
+  Failed,
+  Delete,
+}
+
+impl ChannelError {
+  pub(in crate::routes::dashboard) const fn code(self) -> &'static str {
+    match self {
+      Self::Invalid => "invalid",
+      Self::Exists => "exists",
+      Self::Managed => "managed",
+      Self::Failed => "failed",
+      Self::Delete => "delete",
+    }
+  }
+
+  fn from_code(code: &str) -> Option<Self> {
+    match code {
+      "invalid" => Some(Self::Invalid),
+      "exists" => Some(Self::Exists),
+      "managed" => Some(Self::Managed),
+      "failed" => Some(Self::Failed),
+      "delete" => Some(Self::Delete),
+      _ => None,
+    }
+  }
+
+  const fn message(self) -> &'static str {
+    match self {
+      Self::Invalid => {
+        "The channel name is not valid. Names use letters, digits, dashes, \
+         dots and underscores."
+      },
+      Self::Exists => "This project already has a channel with that name.",
+      Self::Managed => {
+        "The project is managed by declarative configuration, so its channels \
+         are too."
+      },
+      Self::Failed => "The channel could not be created. Please try again.",
+      Self::Delete => "The channel could not be deleted.",
+    }
+  }
+}
+
+impl From<&CiError> for ChannelError {
+  fn from(error: &CiError) -> Self {
+    match error {
+      CiError::Validation(_) => Self::Invalid,
+      CiError::Conflict(_) => Self::Exists,
+      _ => Self::Failed,
+    }
+  }
+}
+
+#[query_params(error = bad_request)]
+struct ChannelsQuery {
+  error: Option<String>,
+}
+
 #[page("/channels")]
 async fn channels_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Channels).await?;
   let state = context::<AppState>(cx);
+  let error = query_params::<ChannelsQuery>(cx)?
+    .error
+    .as_deref()
+    .and_then(ChannelError::from_code);
   let channels = circus_common::repo::channels::list_all(&state.pool)
     .await
     .unwrap_or_default();
+  let is_admin = viewer.is_admin;
+  let csrf_token = viewer.csrf_token.clone();
+  let mut jobsets = if is_admin {
+    circus_common::repo::jobsets::list_active(&state.pool)
+      .await
+      .map_err(db_error)?
+  } else {
+    Vec::new()
+  };
+  jobsets.sort_by(|a, b| {
+    (a.project_name.as_str(), a.name.as_str())
+      .cmp(&(b.project_name.as_str(), b.name.as_str()))
+  });
 
   Ok(view! {
     document(title: "Channels", viewer: &viewer,
       breadcrumbs(trail: Vec::new(), current: "Channels".to_owned())
       <h1>"Channels"</h1>
+      if let Some(error) = error {
+        <div class="flash-message flash-error">(error.message())</div>
+      }
+      if is_admin {
+        <section class="panel">
+          <div class="panel-header">
+            <h2>"Create channel"</h2>
+          </div>
+          <div class="panel-body">
+            if jobsets.is_empty() {
+              <p class="muted">"Channels follow a jobset. Add an enabled jobset to a project first."</p>
+            } else {
+              <form method="POST" action="/channels" class="channel-form">
+                <input type="hidden" name="csrf_token" value=(csrf_token.clone())>
+                <div class="form-group">
+                  <label for="channel-name">"Name"</label>
+                  <input type="text" id="channel-name" name="name" required=(true) maxlength="255" placeholder="stable">
+                </div>
+                <div class="form-group">
+                  <label for="channel-jobset">"Jobset"</label>
+                  <select id="channel-jobset" name="jobset_id" required=(true)>
+                    #[key(*jobset.id.as_bytes())]
+                    for jobset in jobsets {
+                      <option value=(jobset.id.to_string())>(format!("{} / {}", jobset.project_name, jobset.name))</option>
+                    }
+                  </select>
+                </div>
+                <button type="submit" class="btn">"Create"</button>
+              </form>
+            }
+          </div>
+        </section>
+      }
       if channels.is_empty() {
         empty(
           title: "No channels configured",
@@ -153,6 +267,16 @@ async fn channels_page(cx: &Cx) -> Result<impl View> {
                     <td>local_time(at: channel.updated_at, zone: false)</td>
                     <td class="row-actions">
                       <a class="btn btn-small btn-secondary" href=(format!("/channel/{}", channel.id))>"Browse"</a>
+                      if is_admin {
+                        <form method="POST" action=(format!("/channel/{}/delete", channel.id)) class="inline-form">
+                          <input type="hidden" name="csrf_token" value=(csrf_token.clone())>
+                          confirm_button(
+                            prompt: "Delete this channel?",
+                            class: "btn btn-small btn-danger",
+                            label: "Delete",
+                          )
+                        </form>
+                      }
                     </td>
                   </tr>
                 }
@@ -230,7 +354,7 @@ async fn channel_page(cx: &Cx) -> Result<impl View> {
         if channel.current_evaluation_id.is_none() {
           empty(
             title: "No evaluation promoted to this channel yet",
-            hint: Some("Use the API or admin panel to promote a completed evaluation."),
+            hint: Some("The channel advances once an evaluation of its jobset finishes with every build succeeded."),
           )
         } else {
           empty(title: "No succeeded builds in current evaluation", hint: None)

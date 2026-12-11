@@ -1569,6 +1569,18 @@ button:disabled {
   max-width: 720px;
 }
 
+.channel-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 12px;
+  align-items: end;
+  max-width: 960px;
+}
+
+.channel-form .form-group {
+  margin-bottom: 0;
+}
+
 .form-group {
   display: grid;
   gap: 4px;
