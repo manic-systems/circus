@@ -2448,6 +2448,22 @@ button:disabled {
   list-style: none;
 }
 
+.account-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 16px;
+}
+
+.account-time label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 .account-method {
   display: flex;
   align-items: center;

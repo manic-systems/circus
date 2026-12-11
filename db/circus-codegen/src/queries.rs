@@ -28,5 +28,6 @@ pub mod projects;
 pub mod search;
 pub mod service_heartbeats;
 pub mod starred_jobs;
+pub mod user_preferences;
 pub mod users;
 pub mod webhook_configs;
