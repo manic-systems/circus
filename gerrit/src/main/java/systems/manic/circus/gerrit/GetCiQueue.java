@@ -46,6 +46,9 @@ public class GetCiQueue implements RestReadView<ConfigResource> {
     public String ref;
 
     public List<GetCiRuns.CiRunInfo> runs;
+
+    /** The titles of the graph rows, in order. */
+    public List<String> lanes;
   }
 
   private static final Duration CACHE_EXPIRY = Duration.ofSeconds(10);
@@ -99,6 +102,7 @@ public class GetCiQueue implements RestReadView<ConfigResource> {
           CiQueueEntry entry = entryOf(change.getAsInt(), sha);
           if (entry != null) {
             entry.runs = runs;
+            entry.lanes = ci.laneTitles();
             queue.add(entry);
           }
         }
@@ -143,6 +147,7 @@ public class GetCiQueue implements RestReadView<ConfigResource> {
                     : sha.substring(0, 12);
         entry.subject = sha.substring(0, 12);
         entry.runs = runs;
+        entry.lanes = ci.laneTitles();
         entries.add(entry);
       }
     }
