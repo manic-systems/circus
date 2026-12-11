@@ -164,6 +164,9 @@
       color: var(--deemphasized-text-color);
       transition: transform 0.1s;
     }
+    .chevron.hidden {
+      visibility: hidden;
+    }
     details[open] .chevron {
       transform: rotate(90deg);
     }
@@ -178,62 +181,82 @@
       color: var(--deemphasized-text-color);
       white-space: nowrap;
     }
-    .marks {
-      display: inline-flex;
-      gap: 2px;
-      margin-left: auto;
+    .spacer {
+      flex: 1;
     }
     .time {
       font-variant-numeric: tabular-nums;
       min-width: 9em;
       text-align: right;
     }
-    .body {
-      padding: 0 var(--spacing-s) var(--spacing-m) 44px;
+    .progress {
+      background: var(--border-color);
+      border-radius: 2px;
+      display: flex;
+      height: 4px;
+      overflow: hidden;
+      width: 96px;
     }
-    .lanes {
-      column-gap: var(--spacing-l);
+    .progress .succeeded { background: var(--success-foreground, #4caf72); }
+    .progress .failed { background: var(--error-foreground, #e8615a); }
+    .progress .running { background: var(--link-color, #8ab4f8); }
+    .body {
       display: grid;
-      grid-template-columns: max-content 1fr;
-      row-gap: var(--spacing-xs, 4px);
+      gap: var(--spacing-m);
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      padding: var(--spacing-xs, 4px) var(--spacing-s) var(--spacing-l) 52px;
     }
     .lane {
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: var(--spacing-s) 0;
+    }
+    .lane h4 {
+      align-items: baseline;
       color: var(--deemphasized-text-color);
+      display: flex;
       font-size: 11px;
+      font-weight: 500;
       letter-spacing: 0.06em;
-      line-height: 22px;
+      margin: 0 0 2px;
+      padding: 0 var(--spacing-m);
       text-transform: uppercase;
     }
-    .chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
+    .lane h4 .count {
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0;
+      margin-left: auto;
     }
-    .chip {
+    .check {
       align-items: center;
-      background: var(--background-color-secondary);
-      border: 1px solid var(--border-color);
-      border-radius: 4px;
-      box-sizing: border-box;
       color: var(--primary-text-color);
-      display: inline-flex;
-      gap: 4px;
-      height: 22px;
-      padding: 0 6px;
+      display: flex;
+      gap: 6px;
+      line-height: 24px;
+      padding: 0 var(--spacing-m);
+    }
+    a.check:hover {
+      background: var(--hover-background-color);
+    }
+    .check .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
     }
-    a.chip:hover {
-      background: var(--hover-background-color);
-      border-color: var(--link-color);
+    .check.succeeded .name,
+    .check.pending .name {
+      color: var(--deemphasized-text-color);
     }
-    .chip.failed {
-      border-color: var(--error-foreground, #e8615a);
+    .check.failed .name {
+      color: var(--error-foreground, #e8615a);
     }
-    .chip .muted {
+    .check .muted {
       font-size: 11px;
       font-variant-numeric: tabular-nums;
+      margin-left: auto;
     }
     .icon {
+      flex: none;
       font-family: 'Material Symbols Outlined';
       font-size: 15px;
       font-variation-settings: 'FILL' 1;
@@ -314,18 +337,14 @@
       if (!byLane.has(lane)) byLane.set(lane, []);
       byLane.get(lane).push(run);
     }
-    const marks = el('span', {class: 'marks'});
-    for (const [lane, runs] of byLane) {
-      if (runs.length === 0) continue;
-      const state = STATE_ORDER.find(candidate => runs.some(run => stateOf(run) === candidate));
-      const passed = runs.filter(run => stateOf(run) === 'succeeded').length;
-      const mark = iconOf(state);
-      mark.title = `${lane}: ${passed} of ${runs.length} passed`;
-      marks.append(mark);
+    const progress = el('span', {class: 'progress'});
+    for (const state of ['succeeded', 'failed', 'running']) {
+      if (counts[state]) progress.append(el('span', {class: state, style: `flex: ${counts[state]}`}));
     }
+    if (counts.pending) progress.append(el('span', {style: `flex: ${counts.pending}`}));
     const overall = STATE_ORDER.find(state => counts[state]) ?? 'running';
     const since = evaluation?.started_at ? ` · ${elapsed(evaluation.started_at)}` : '';
-    const progress = checks.length ? `${counts.succeeded}/${checks.length}` : 'evaluating';
+    const done = checks.length ? `${counts.succeeded}/${checks.length}` : 'evaluating';
 
     const details = el('details', {class: 'entry'});
     details.open = open.has(key);
@@ -334,55 +353,54 @@
       el(
         'summary',
         {},
-        el('span', {class: 'icon chevron'}, 'chevron_right'),
+        el('span', {class: `icon chevron${checks.length ? '' : ' hidden'}`}, 'chevron_right'),
         iconOf(overall === 'succeeded' ? 'running' : overall),
         el('a', {href: url}, key),
         el('a', {class: 'subject', href: url}, entry.subject),
         el('span', {class: 'muted'}, entry.owner ?? ''),
-        marks,
-        el('span', {class: 'muted time'}, `${progress}${since}`),
+        el('span', {class: 'spacer'}),
+        checks.length ? progress : '',
+        el('span', {class: 'muted time'}, `${done}${since}`),
       ),
     );
 
-    // Lanes whose checks all passed share one row, so the list shows what still runs by name.
-    const lanes = el('div', {class: 'lanes'});
-    const done = el('div', {class: 'chips'});
+    const body = el('div', {class: 'body'});
     for (const [lane, runs] of byLane) {
       if (runs.length === 0) continue;
-      if (runs.every(run => stateOf(run) === 'succeeded')) {
-        const title = runs.map(run => run.name).join('\n');
-        done.append(el('span', {class: 'chip', title}, iconOf('succeeded'), `${lane} ${runs.length}`));
-      } else {
-        lanes.append(el('span', {class: 'lane'}, lane), renderChips(runs));
-      }
+      const passed = runs.filter(run => stateOf(run) === 'succeeded').length;
+      body.append(
+        el(
+          'section',
+          {class: 'lane'},
+          el('h4', {}, lane, el('span', {class: 'count'}, `${passed}/${runs.length}`)),
+          ...renderChecks(runs),
+        ),
+      );
     }
-    if (done.childElementCount) lanes.append(el('span', {class: 'lane'}, 'passed'), done);
-    details.append(el('div', {class: 'body'}, lanes));
+    if (checks.length) details.append(body);
     return details;
   }
 
-  // Passed checks fold into one count, so a lane shows what still runs or failed by name.
-  function renderChips(runs) {
-    const chips = el('div', {class: 'chips'});
+  // A lane names its checks without the system its title already gives.
+  function renderChecks(runs) {
     const sorted = [...runs].sort(
       (a, b) =>
         STATE_ORDER.indexOf(stateOf(a)) - STATE_ORDER.indexOf(stateOf(b)) ||
         a.name.localeCompare(b.name),
     );
-    const passed = sorted.filter(run => stateOf(run) === 'succeeded');
-    for (const run of sorted) {
+    return sorted.map(run => {
       const state = stateOf(run);
-      if (state === 'succeeded') continue;
+      const name = run.name.replace(/^drv:[0-9a-z]{32}-/, '').replace(/^[a-z0-9_]+-(linux|darwin)\./, '');
       const title = `${run.description ?? run.name}\n${(run.conclusion ?? run.status).replaceAll('_', ' ')}`;
-      const chip = el('a', {class: `chip ${state}`, href: run.log_url ?? run.url, title}, iconOf(state), run.name.replace(/^drv:[0-9a-z]{32}-/, ''));
-      if (state === 'running' && run.started_at) chip.append(el('span', {class: 'muted'}, elapsed(run.started_at)));
-      chips.append(chip);
-    }
-    if (passed.length) {
-      const title = passed.map(run => run.name).join('\n');
-      chips.append(el('span', {class: 'chip', title}, iconOf('succeeded'), `${passed.length} passed`));
-    }
-    return chips;
+      const check = el(
+        'a',
+        {class: `check ${state}`, href: run.log_url ?? run.url, title},
+        iconOf(state),
+        el('span', {class: 'name'}, name),
+      );
+      if (state === 'running' && run.started_at) check.append(el('span', {class: 'muted'}, elapsed(run.started_at)));
+      return check;
+    });
   }
 
   function iconOf(state) {
