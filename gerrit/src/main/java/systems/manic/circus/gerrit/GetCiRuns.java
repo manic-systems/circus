@@ -52,6 +52,9 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
 
     public List<String> tags;
 
+    /** The graph row of a job's build, which dependencies have none of. */
+    public String lane;
+
     /** The Gerrit URL of the full log of a build, which differs between changes. */
     public String logUrl;
 
@@ -79,6 +82,7 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       label = run.label;
       description = run.description;
       tags = run.tags;
+      lane = run.lane;
       log = run.log;
       build = run.build;
       evaluation = run.evaluation;
@@ -278,6 +282,9 @@ public class GetCiRuns implements RestReadView<RevisionResource> {
       for (JsonObject build : listed) {
         CiRunInfo run = buildRun(build);
         run.evaluation = id;
+        if (!run.tags.contains("dependency")) {
+          run.lane = ci.laneOf(run.description, stringOf(build, "system"));
+        }
         builds.add(run);
       }
       // Gerrit needs one name per run, and matches runs across patch sets by it.
