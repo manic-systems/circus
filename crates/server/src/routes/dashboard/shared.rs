@@ -146,9 +146,9 @@ pub(super) struct BuildView {
   pub(super) status_text:   String,
   pub(super) status_class:  String,
   pub(super) system:        String,
-  pub(super) created_at:    String,
-  pub(super) started_at:    String,
-  pub(super) completed_at:  String,
+  pub(super) created_at:    jiff::Timestamp,
+  pub(super) started_at:    Option<jiff::Timestamp>,
+  pub(super) completed_at:  Option<jiff::Timestamp>,
   pub(super) duration:      String,
   /// Unix epoch seconds for the build start, when running.
   pub(super) started_epoch: Option<i64>,
@@ -171,8 +171,8 @@ pub(super) struct QueueBuildView {
   pub(super) jobset_id:     Option<Uuid>,
   pub(super) jobset_name:   String,
   pub(super) system:        String,
-  pub(super) created_at:    String,
-  pub(super) started_at:    String,
+  pub(super) created_at:    jiff::Timestamp,
+  pub(super) started_at:    Option<jiff::Timestamp>,
   pub(super) elapsed:       String,
   /// Unix epoch seconds for the build start. None when the build has not
   /// started; populated for running builds so the browser can tick a live
@@ -475,9 +475,9 @@ impl From<&operator::OperatorBuild> for BuildView {
       status_text:   b.status_text.clone(),
       status_class:  b.status_class.clone(),
       system:        b.system.clone(),
-      created_at:    b.created_at.clone(),
-      started_at:    b.started_at.clone(),
-      completed_at:  b.completed_at.clone(),
+      created_at:    b.created_at,
+      started_at:    b.started_at,
+      completed_at:  b.completed_at,
       duration:      b.duration.clone(),
       started_epoch: b.started_epoch,
       priority:      b.priority,
@@ -838,15 +838,9 @@ impl From<&Build> for BuildView {
       status_text:   text.to_string(),
       status_class:  class.to_string(),
       system:        b.system.clone().unwrap_or_else(|| "-".to_string()),
-      created_at:    b.created_at.strftime("%Y-%m-%d %H:%M").to_string(),
-      started_at:    b
-        .started_at
-        .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_default(),
-      completed_at:  b
-        .completed_at
-        .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_default(),
+      created_at:    b.created_at,
+      started_at:    b.started_at,
+      completed_at:  b.completed_at,
       duration:      operator::format_duration(
         b.started_at.as_ref(),
         b.completed_at.as_ref(),

@@ -15,7 +15,7 @@ use topcoat::{
 use uuid::Uuid;
 
 use super::{
-  components::eta_text,
+  components::{eta_text, local_time},
   layout::{document, shard_viewer, viewer},
   pages::{Queue, QueueFilter, derivation_name, elapsed_since, load_queue},
   shared::{DashboardContext, DashboardPage},
@@ -237,6 +237,7 @@ async fn tables(
           </tr>
         </thead>
         <tbody>
+          #[key(build.id.as_u128())]
           for build in running {
             <tr>
               context_cells(
@@ -247,7 +248,11 @@ async fn tables(
               )
               <td><a href=(format!("/build/{}", build.id)) title=(build.job_name.as_str())>(derivation_name(&build.job_name))</a></td>
               <td>(build.system.as_str())</td>
-              <td>(build.started_at.as_str())</td>
+              <td>
+                if let Some(at) = build.started_at {
+                  local_time(at: at, zone: false)
+                }
+              </td>
               <td>
                 match build.started_epoch {
                   Some(started) => (elapsed_since(started)),
@@ -285,6 +290,7 @@ async fn tables(
           </tr>
         </thead>
         <tbody>
+          #[key(build.id.as_u128())]
           for build in pending {
             <tr>
               <td>(build.queue_pos)</td>
@@ -297,7 +303,7 @@ async fn tables(
               <td><a href=(format!("/build/{}", build.id)) title=(build.job_name.as_str())>(derivation_name(&build.job_name))</a></td>
               <td>(build.system.as_str())</td>
               <td>(build.priority)</td>
-              <td>(build.created_at.as_str())</td>
+              <td>local_time(at: build.created_at, zone: false)</td>
               if permissions.bump_to_front {
                 <td class="row-actions">
                   <form method="POST" action=(format!("/build/{}/bump", build.id)) class="inline-form">

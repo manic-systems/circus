@@ -38,9 +38,9 @@ pub struct OperatorBuild {
   pub status_text:   String,
   pub status_class:  String,
   pub system:        String,
-  pub created_at:    String,
-  pub started_at:    String,
-  pub completed_at:  String,
+  pub created_at:    jiff::Timestamp,
+  pub started_at:    Option<jiff::Timestamp>,
+  pub completed_at:  Option<jiff::Timestamp>,
   pub duration:      String,
   pub started_epoch: Option<i64>,
   pub priority:      i32,
@@ -79,15 +79,9 @@ impl OperatorBuild {
       status_text: text.to_string(),
       status_class: class.to_string(),
       system: b.system.clone().unwrap_or_else(|| "-".to_string()),
-      created_at: b.created_at.strftime("%Y-%m-%d %H:%M").to_string(),
-      started_at: b
-        .started_at
-        .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_default(),
-      completed_at: b
-        .completed_at
-        .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_default(),
+      created_at: b.created_at,
+      started_at: b.started_at,
+      completed_at: b.completed_at,
       duration: format_duration(b.started_at.as_ref(), b.completed_at.as_ref()),
       started_epoch: if b.completed_at.is_none() {
         b.started_at.map(jiff::Timestamp::as_second)
