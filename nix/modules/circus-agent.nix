@@ -70,6 +70,7 @@ in {
         ExecStart = "${cfg.package}/bin/circus-agent --config %t/circus-agent/circus-agent.toml";
         Restart = "on-failure";
         RestartSec = "5s";
+        LimitNOFILE = 1048576;
 
         # Hardening. Build agents do touch the Nix daemon socket and the
         # filesystem under StateDirectory; we keep everything else off.
