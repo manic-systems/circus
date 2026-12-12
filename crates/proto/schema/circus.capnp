@@ -66,6 +66,12 @@ interface Builder {
   # Tell the agent to drain and exit. The agent finishes in-flight builds
   # and stops accepting new assignments.
   shutdown @2 (reason :Text) -> ();
+
+  # Hand a build the agent listed in `AgentInfo.inflight` new sinks after the
+  # runner restarted, so it reports to this connection. The runner aborts
+  # every listed build it does not reattach.
+  reattach @3 (buildId :Text, log :LogSink, result :ResultSink,
+               output :OutputSink, outputToken :Text) -> ();
 }
 
 # Runner-side capability for agent-originated traffic. Held by the agent
@@ -116,6 +122,7 @@ struct AgentInfo {
   protoVersion       @9  :Text;
   authToken          @10 :Text;       # bearer; runner compares to a hash
   ephemeral          @11 :Bool;       # single-session agent (CI runner); never reconnects
+  inflight           @12 :List(Text); # builds still running or unreported from an earlier connection
 }
 
 struct JoinInfo {

@@ -62,7 +62,14 @@ use super::{
   AgentPool,
   log_sink::LogSinkImpl,
   output_sink::OutputSinkImpl,
-  pool::{AgentMeta, DispatchCommand, DispatchResult, ReserveError},
+  pool::{
+    Adoption,
+    AgentMeta,
+    DispatchCommand,
+    DispatchResult,
+    ReserveError,
+    SlotGuard,
+  },
   result_sink::{BuildOutcomeKind, ResultSinkImpl},
   session::SessionImpl,
 };
@@ -630,6 +637,15 @@ impl runner::Server for RunnerImpl {
       let pr = params.get()?;
       let info = pr.get_info()?;
       let builder_cap: builder::Client = pr.get_builder()?;
+      let inflight = read_bounded_text_list(
+        info.get_inflight()?,
+        "agent.inflight",
+        MAX_AGENT_MAX_JOBS,
+        36,
+      )?
+      .iter()
+      .map(|id| parse_uuid_param(id, "agent.inflight"))
+      .collect::<Result<Vec<Uuid>, _>>()?;
 
       let machine_id_str = info.get_machine_id()?.to_str()?;
       let claimed =
@@ -862,6 +878,12 @@ impl runner::Server for RunnerImpl {
         tx,
         closed,
       ));
+      // Taken before the pool lists the agent, so fresh dispatch cannot claim
+      // the slots of builds it is still running.
+      let reclaimed = inflight
+        .into_iter()
+        .map(|build_id| (build_id, meta.try_acquire_slot()))
+        .collect::<Vec<(Uuid, Option<SlotGuard>)>>();
       if let Some(previous) = reservation.insert(Arc::clone(&meta)) {
         tracing::warn!(
           name = %name,
@@ -875,6 +897,14 @@ impl runner::Server for RunnerImpl {
       }
       tracing::info!(name = %name, ?machine_id, "agent registered");
 
+      if !reclaimed.is_empty() {
+        tokio::task::spawn_local(reclaim_inflight(
+          builder_cap.clone(),
+          Arc::clone(&meta),
+          Arc::clone(&pool),
+          reclaimed,
+        ));
+      }
       tokio::task::spawn_local(run_dispatch_pump(
         builder_cap,
         Arc::downgrade(&meta),
@@ -1511,6 +1541,50 @@ fn compression_ext(compression: &str) -> &'static str {
   }
 }
 
+/// Hands the worker pool each build a reconnecting agent still runs, and aborts
+/// the ones it does not take back.
+#[expect(clippy::future_not_send, reason = "capnp future")]
+async fn reclaim_inflight(
+  builder_cap: builder::Client,
+  meta: Arc<AgentMeta>,
+  pool: Arc<AgentPool>,
+  reclaimed: Vec<(Uuid, Option<SlotGuard>)>,
+) {
+  let mut rejected = Vec::new();
+  let mut pending = Vec::new();
+  for (build_id, slot) in reclaimed {
+    let Some(slot) = slot else {
+      rejected.push(build_id);
+      continue;
+    };
+    let (reply, accepted) = oneshot::channel();
+    let adoption = Adoption {
+      build_id,
+      meta: Arc::clone(&meta),
+      slot,
+      reply,
+    };
+    match pool.adopt(adoption) {
+      Ok(()) => pending.push((build_id, accepted)),
+      Err(_) => rejected.push(build_id),
+    }
+  }
+  for (build_id, accepted) in pending {
+    if !accepted.await.unwrap_or(false) {
+      rejected.push(build_id);
+    }
+  }
+
+  for build_id in rejected {
+    tracing::info!(%build_id, agent = %meta.name, "aborting a build no runner holds");
+    let mut req = builder_cap.abort_request();
+    req.get().set_build_id(build_id.to_string().as_str());
+    if let Err(e) = req.send().promise.await {
+      tracing::debug!(%build_id, "abort of an unclaimed build failed: {e}");
+    }
+  }
+}
+
 /// The meta is [`Weak`] so that removing the agent drops the sender for `rx`.
 #[expect(clippy::future_not_send, reason = "capnp future")]
 async fn run_dispatch_pump(
@@ -1584,49 +1658,66 @@ async fn dispatch_one(
     capnp_rpc::new_client::<output_sink::Client, _>(sink)
   });
 
-  let mut req = builder_cap.assign_request();
-  {
-    let mut p = req.get();
+  let sent = if cmd.adopt {
+    let mut req = builder_cap.reattach_request();
     {
-      let mut job = p.reborrow().init_job();
-      let build_id_str = cmd.build_id.to_string();
-      job.set_build_id(build_id_str.as_str());
-      job.set_drv_path(cmd.drv_path.as_str());
-      // Where the agent substitutes the drv closure from.
-      if let Some(url) = cfg.cache_substituter.as_deref() {
-        job.set_cache_substituter(url);
-      }
-      if let Some(key) = cfg.cache_public_key.as_deref() {
-        job.set_cache_public_key(key);
-      }
-      if output_cap.is_some() {
-        job.set_output_token(output_token.as_str());
-      }
-      job.set_max_log_size(cmd.max_log_size);
-      job.set_max_silent_time(cmd.max_silent_time);
-      job.set_build_timeout(cmd.build_timeout);
-      let mut args = job
-        .reborrow()
-        .init_extra_nix_args(cmd.extra_args.len() as u32);
-      for (i, a) in cmd.extra_args.iter().enumerate() {
-        args.set(i as u32, a.as_str());
-      }
-      if let Some(upload) = cmd.presigned_upload.as_ref() {
-        let mut opts = job.reborrow().init_presigned_upload();
-        opts.set_upload_debug_info(false);
-        opts.set_compression(upload.compression.as_str());
-        opts.set_compression_level(0);
-        opts.set_fail_build_on_upload_error(upload.fail_build_on_upload_error);
+      let mut p = req.get();
+      p.set_build_id(cmd.build_id.to_string().as_str());
+      p.set_log(log_cap);
+      p.set_result(result_cap);
+      if let Some(output_cap) = output_cap {
+        p.set_output(output_cap);
+        p.set_output_token(output_token.as_str());
       }
     }
-    p.set_log(log_cap);
-    p.set_result(result_cap);
-    if let Some(output_cap) = output_cap {
-      p.set_output(output_cap);
+    req.send().promise.await.map(drop)
+  } else {
+    let mut req = builder_cap.assign_request();
+    {
+      let mut p = req.get();
+      {
+        let mut job = p.reborrow().init_job();
+        let build_id_str = cmd.build_id.to_string();
+        job.set_build_id(build_id_str.as_str());
+        job.set_drv_path(cmd.drv_path.as_str());
+        // Where the agent substitutes the drv closure from.
+        if let Some(url) = cfg.cache_substituter.as_deref() {
+          job.set_cache_substituter(url);
+        }
+        if let Some(key) = cfg.cache_public_key.as_deref() {
+          job.set_cache_public_key(key);
+        }
+        if output_cap.is_some() {
+          job.set_output_token(output_token.as_str());
+        }
+        job.set_max_log_size(cmd.max_log_size);
+        job.set_max_silent_time(cmd.max_silent_time);
+        job.set_build_timeout(cmd.build_timeout);
+        let mut args = job
+          .reborrow()
+          .init_extra_nix_args(cmd.extra_args.len() as u32);
+        for (i, a) in cmd.extra_args.iter().enumerate() {
+          args.set(i as u32, a.as_str());
+        }
+        if let Some(upload) = cmd.presigned_upload.as_ref() {
+          let mut opts = job.reborrow().init_presigned_upload();
+          opts.set_upload_debug_info(false);
+          opts.set_compression(upload.compression.as_str());
+          opts.set_compression_level(0);
+          opts
+            .set_fail_build_on_upload_error(upload.fail_build_on_upload_error);
+        }
+      }
+      p.set_log(log_cap);
+      p.set_result(result_cap);
+      if let Some(output_cap) = output_cap {
+        p.set_output(output_cap);
+      }
     }
-  }
+    req.send().promise.await.map(drop)
+  };
 
-  if let Err(e) = req.send().promise.await {
+  if let Err(e) = sent {
     tracing::warn!(build_id = %cmd.build_id, "assign call failed: {e}");
     meta.active_builds.write().remove(&cmd.build_id);
     cfg.forget_uploads_for(machine_id, cmd.build_id);
@@ -1819,6 +1910,7 @@ fn check_pinned_name(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::rpc::pool::tests::meta_with;
 
   #[test]
   fn matching_token_finds_the_matching_entry() {
@@ -1833,6 +1925,72 @@ mod tests {
       |credential| &credential.token_hash;
     assert!(matching_token(&allowed, token, hash).is_some());
     assert!(matching_token(&allowed, "other", hash).is_none());
+  }
+
+  /// Records the builds the runner aborts.
+  struct Aborts(std::rc::Rc<std::cell::RefCell<Vec<Uuid>>>);
+
+  #[allow(refining_impl_trait_internal)]
+  impl builder::Server for Aborts {
+    fn abort(
+      self: capnp::capability::Rc<Self>,
+      params: builder::AbortParams,
+      _results: builder::AbortResults,
+    ) -> Promise<(), capnp::Error> {
+      Promise::from_future(async move {
+        let id = params.get()?.get_build_id()?.to_str()?;
+        let id = Uuid::parse_str(id)
+          .map_err(|e| capnp::Error::failed(e.to_string()))?;
+        self.0.borrow_mut().push(id);
+        Ok(())
+      })
+    }
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  #[expect(clippy::unwrap_used, reason = "a broken handoff fails the test")]
+  async fn reclaim_aborts_only_builds_the_runner_refuses() {
+    let meta = meta_with(Uuid::new_v4(), Uuid::new_v4(), 2);
+    let agents = AgentPool::new();
+    let mut adoptions = agents.take_adoptions().unwrap();
+    let aborted = std::rc::Rc::default();
+    let builder_cap: builder::Client =
+      capnp_rpc::new_client(Aborts(std::rc::Rc::clone(&aborted)));
+
+    // Two slots for three builds, so the last one has none.
+    let (kept, refused, unslotted) =
+      (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let reclaimed = [kept, refused, unslotted]
+      .into_iter()
+      .map(|build_id| (build_id, meta.try_acquire_slot()))
+      .collect::<Vec<(Uuid, Option<SlotGuard>)>>();
+
+    let worker = async {
+      let mut held = Vec::new();
+      for _ in 0..2 {
+        let Adoption {
+          build_id,
+          slot,
+          reply,
+          ..
+        } = adoptions.recv().await.unwrap();
+        reply.send(build_id == kept).unwrap();
+        if build_id == kept {
+          held.push(slot);
+        }
+      }
+      held
+    };
+    let ((), held) = tokio::join!(
+      reclaim_inflight(builder_cap, Arc::clone(&meta), agents, reclaimed),
+      worker
+    );
+
+    assert_eq!(*aborted.borrow(), [unslotted, refused]);
+    let freed = meta.try_acquire_slot();
+    assert!(freed.is_some(), "a refused adoption releases its slot");
+    assert!(meta.try_acquire_slot().is_none());
+    drop(held);
   }
 
   #[test]

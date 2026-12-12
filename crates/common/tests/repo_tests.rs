@@ -1943,7 +1943,7 @@ async fn test_reset_orphaned_excludes_active_builds() {
     .unwrap();
 
   let reset_count =
-    repo::builds::reset_orphaned_excluding(&pool, 3600, &[active.id])
+    repo::builds::reset_orphaned_excluding(&pool, 3600, &[active.id], true)
       .await
       .expect("reset orphaned excluding active");
   assert!(reset_count >= 1);
@@ -1972,6 +1972,79 @@ async fn test_reset_orphaned_excludes_active_builds() {
 
   // Cleanup
   let _ = repo::projects::delete(&pool, project.id).await;
+}
+
+#[tokio::test]
+async fn test_reset_orphaned_keeps_agent_builds_for_reattach() {
+  let Some(pool) = get_pool().await else {
+    return;
+  };
+
+  let project = create_test_project(&pool, "orphan-agent").await;
+  let jobset = create_test_jobset(&pool, project.id).await;
+  let eval = create_test_eval(&pool, jobset.id).await;
+  let machine_id = uuid::Uuid::new_v4();
+  repo::builder_sessions::register(
+    &pool,
+    repo::builder_sessions::RegisterSession {
+      machine_id,
+      name: "reattach-agent",
+      hostname: "reattach-host",
+      systems: &["x86_64-linux".to_owned()],
+      supported_features: &[],
+      mandatory_features: &[],
+      speed_factor: 1.0,
+      cpu_count: 1,
+      max_jobs: 1,
+      proto_version: "test",
+      ephemeral: false,
+      auth_kind: "token",
+    },
+  )
+  .await
+  .expect("register agent session");
+
+  let agent_drv = format!("/nix/store/{}.drv", uuid::Uuid::new_v4().simple());
+  let local_drv = format!("/nix/store/{}.drv", uuid::Uuid::new_v4().simple());
+  let on_agent =
+    create_test_build(&pool, eval.id, "on-agent", &agent_drv, None).await;
+  let local =
+    create_test_build(&pool, eval.id, "local", &local_drv, None).await;
+  repo::builds::start(&pool, on_agent.id).await.unwrap();
+  repo::builds::start(&pool, local.id).await.unwrap();
+  repo::builds::set_agent(&pool, on_agent.id, machine_id)
+    .await
+    .unwrap();
+
+  let client = pool.get().await.unwrap();
+  client
+    .execute(
+      "UPDATE builds SET started_at = NOW() - INTERVAL '2 hours' WHERE id = \
+       ANY($1)",
+      &[&vec![on_agent.id, local.id]],
+    )
+    .await
+    .unwrap();
+
+  repo::builds::reset_orphaned_excluding(&pool, 3600, &[], false)
+    .await
+    .expect("reset orphaned during the reattach grace");
+  let status = async |id| repo::builds::get(&pool, id).await.unwrap().status;
+  assert_eq!(status(on_agent.id).await, BuildStatus::Running);
+  assert_eq!(status(local.id).await, BuildStatus::Pending);
+
+  repo::builds::reset_orphaned_excluding(&pool, 3600, &[], true)
+    .await
+    .expect("reset orphaned after the grace");
+  assert_eq!(status(on_agent.id).await, BuildStatus::Pending);
+
+  // Cleanup
+  let _ = repo::projects::delete(&pool, project.id).await;
+  let _ = client
+    .execute("DELETE FROM builder_sessions WHERE machine_id = $1", &[
+      &machine_id,
+    ])
+    .await;
 }
 
 #[tokio::test]

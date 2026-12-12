@@ -6,6 +6,7 @@
 use std::{
   ffi::OsString,
   path::{Path, PathBuf},
+  sync::Arc,
   time::Duration,
 };
 
@@ -334,8 +335,9 @@ async fn run_supervisor(cfg: Agent, machine_id: Option<Uuid>) -> Result<()> {
     reason = "capnp futures are not Send; agent uses a single-threaded runtime"
   )]
   // One session, then exit; the orphan sweeper recovers any in-flight build.
+  let builds = session::Builds::new(&cfg)?;
   if cfg.ephemeral.is_some() {
-    match session::run_once(&cfg, machine_id).await {
+    match session::run_once(&builds, &cfg, machine_id).await {
       Ok(()) => tracing::info!("ephemeral session ended; exiting"),
       Err(e) => {
         tracing::warn!(error = %e, "ephemeral session failed; exiting");
@@ -345,10 +347,11 @@ async fn run_supervisor(cfg: Agent, machine_id: Option<Uuid>) -> Result<()> {
     return Ok(());
   }
 
-  reconnect_forever(&cfg, machine_id).await
+  reconnect_forever(&builds, &cfg, machine_id).await
 }
 
 async fn reconnect_forever(
+  builds: &Arc<session::Builds>,
   cfg: &Agent,
   machine_id: Option<Uuid>,
 ) -> Result<()> {
@@ -359,7 +362,7 @@ async fn reconnect_forever(
   )]
   let backoff = Duration::from_secs(cfg.reconnect_delay_secs.max(1));
   loop {
-    match session::run_once(cfg, machine_id).await {
+    match session::run_once(builds, cfg, machine_id).await {
       Ok(()) => {
         tracing::warn!("connection ended cleanly; reconnecting");
       },

@@ -15,6 +15,7 @@ use std::{
   collections::HashMap,
   fmt::Write,
   path::{Path, PathBuf},
+  rc::Rc,
   sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -67,37 +68,25 @@ use crate::{
   reason = "capnp futures are not Send; agent uses a single-threaded runtime"
 )]
 pub async fn run_once(
+  builds: &Arc<Builds>,
   cfg: &Agent,
   machine_id: Option<Uuid>,
 ) -> misstep::Result<()> {
-  let endpoint = Endpoint::from_config(cfg)?;
-  let mut rpc = endpoint.dial().await?;
+  let mut rpc = builds.endpoint.dial().await?;
 
   let runner_cap: runner::Client =
     rpc.bootstrap(rpc_twoparty_capnp::Side::Server);
   let disconnector = rpc.get_disconnector();
 
-  let lifecycle = cfg
-    .ephemeral
-    .as_ref()
-    .map(|e| Arc::new(Lifecycle::new(e.max_builds)));
-
-  let builder_impl = BuilderImpl::new(
-    cfg.max_jobs,
-    cfg.cores,
-    runner_cap.clone(),
-    endpoint,
-    cfg.rootless,
-    cfg.work_dir.clone(),
-    lifecycle.clone(),
-  );
-  let builder_inner = Arc::clone(&builder_impl.inner);
+  let lifecycle = builds.lifecycle.clone();
   if let Some(machine_id) = machine_id {
-    builder_inner
-      .machine_id
-      .get_or_init(|| machine_id.to_string());
+    builds.machine_id.get_or_init(|| machine_id.to_string());
   }
-  let local_builder: builder::Client = capnp_rpc::new_client(builder_impl);
+  let inflight = builds.running.lock().keys().copied().collect::<Vec<_>>();
+  let local_builder: builder::Client = capnp_rpc::new_client(BuilderImpl {
+    inner:      Arc::clone(builds),
+    runner_cap: runner_cap.clone(),
+  });
 
   let mut rpc_join = tokio::task::spawn_local(async move {
     if let Err(e) = rpc.await {
@@ -107,15 +96,13 @@ pub async fn run_once(
 
   verify_runner_version(&runner_cap).await?;
   let (session, assigned) =
-    register(&runner_cap, cfg, machine_id, local_builder).await?;
+    register(&runner_cap, cfg, machine_id, &inflight, local_builder).await?;
   if let Some(expected) = machine_id
     && expected != assigned
   {
     bail!("runner registered machine {assigned}, expected {expected}");
   }
-  builder_inner
-    .machine_id
-    .get_or_init(|| assigned.to_string());
+  builds.machine_id.get_or_init(|| assigned.to_string());
   tracing::info!(machine_id = %assigned, "registered with runner");
 
   let mut heartbeat_join = spawn_heartbeat(
@@ -336,6 +323,7 @@ async fn register(
   runner_cap: &runner::Client,
   cfg: &Agent,
   machine_id: Option<Uuid>,
+  inflight: &[Uuid],
   local_builder: builder::Client,
 ) -> misstep::Result<(agent_session::Client, Uuid)> {
   #![expect(
@@ -344,7 +332,7 @@ async fn register(
   )]
   let mut req = runner_cap.register_request();
   let mut params = req.get();
-  fill_info(params.reborrow().init_info(), cfg, machine_id);
+  fill_info(params.reborrow().init_info(), cfg, machine_id, inflight);
   params.set_builder(local_builder);
   let response = req.send().promise.await.context("register")?;
   let payload = response.get().context("register response")?;
@@ -363,6 +351,7 @@ fn fill_info(
   mut info: agent_info::Builder<'_>,
   cfg: &Agent,
   machine_id: Option<Uuid>,
+  inflight: &[Uuid],
 ) {
   let hostname = read_hostname();
   info.set_hostname(hostname.as_str());
@@ -376,6 +365,12 @@ fn fill_info(
   info.set_proto_version(PROTO_VERSION);
   info.set_auth_token(cfg.auth_token.as_str());
   info.set_ephemeral(cfg.ephemeral.is_some());
+  {
+    let mut ids = info.reborrow().init_inflight(inflight.len() as u32);
+    for (i, id) in inflight.iter().enumerate() {
+      ids.set(i as u32, id.to_string().as_str());
+    }
+  }
 
   {
     let mut sys = info.reborrow().init_systems(cfg.systems.len() as u32);
@@ -631,26 +626,27 @@ async fn ephemeral_monitor(
 /// The `Builder` capability we expose to the runner.
 ///
 /// Each `assign` spawns a build task and reports the result via the
-/// `ResultSink` the runner gave us. `abort(build_id)` signals the
-/// per-build [`CancellationToken`] stored here; the build task selects
-/// on it and SIGTERMs the child immediately.
+/// `ResultSink` the runner gave us. `abort(build_id)` signals the build's
+/// [`CancellationToken`]; the build task selects on it and SIGTERMs the child
+/// immediately.
 struct BuilderImpl {
-  inner: Arc<BuilderInner>,
+  inner:      Arc<Builds>,
+  /// This connection's runner, for drv fetches and the sinks it binds.
+  runner_cap: runner::Client,
 }
 
-struct BuilderInner {
+/// Builds this agent runs, kept across connections so a restarted runner can
+/// reattach them instead of the agent throwing their work away.
+pub struct Builds {
   max_jobs:   u32,
   cores:      u32,
   /// Set before [`register`] when the agent knows its ID, otherwise once the
   /// runner returns the ID it minted.
   machine_id: OnceCell<String>,
-  /// Runner capability, used to request presigned URLs and notify the
-  /// runner of upload completion. Cloning a capnp client is cheap.
-  runner_cap: runner::Client,
   endpoint:   Endpoint,
-  /// `build_id` -> `CancellationToken`. Inserted by `assign`, removed by
-  /// the per-build task at completion, signalled by `abort`.
-  running:    Mutex<HashMap<Uuid, CancellationToken>>,
+  /// Inserted by `assign`, removed by the build task once its result reached
+  /// a runner or the runner never reattached it.
+  running:    Mutex<HashMap<Uuid, Rc<BuildLink>>>,
   /// Indicates whether the builder will use rootless, sandboxed Nix.
   rootless:   bool,
   /// Agent work directory, used for transient build state.
@@ -659,35 +655,172 @@ struct BuilderInner {
   lifecycle:  Option<Arc<Lifecycle>>,
 }
 
-impl BuilderImpl {
+impl Builds {
+  /// # Errors
+  ///
+  /// When `runner_url` does not parse.
   #[expect(
     clippy::arc_with_non_send_sync,
-    reason = "BuilderInner is intentionally !Send + !Sync; the agent runs on \
-              a single-threaded tokio runtime so an Arc is never actually \
+    reason = "Builds is intentionally !Send + !Sync; the agent runs on a \
+              single-threaded tokio runtime so an Arc is never actually \
               shared across threads"
   )]
-  fn new(
-    max_jobs: u32,
-    cores: u32,
-    runner_cap: runner::Client,
-    endpoint: Endpoint,
-    rootless: bool,
-    work_dir: PathBuf,
-    lifecycle: Option<Arc<Lifecycle>>,
-  ) -> Self {
-    Self {
-      inner: Arc::new(BuilderInner {
-        max_jobs,
-        cores,
-        machine_id: OnceCell::new(),
-        runner_cap,
-        endpoint,
-        running: Mutex::new(HashMap::new()),
-        rootless,
-        work_dir,
-        lifecycle,
-      }),
+  pub fn new(cfg: &Agent) -> misstep::Result<Arc<Self>> {
+    Ok(Arc::new(Self {
+      max_jobs:   cfg.max_jobs,
+      cores:      cfg.cores,
+      machine_id: OnceCell::new(),
+      endpoint:   Endpoint::from_config(cfg)?,
+      running:    Mutex::new(HashMap::new()),
+      rootless:   cfg.rootless,
+      work_dir:   cfg.work_dir.clone(),
+      lifecycle:  cfg
+        .ephemeral
+        .as_ref()
+        .map(|e| Arc::new(Lifecycle::new(e.max_builds))),
+    }))
+  }
+}
+
+/// How long a finished build holds its result for a runner to reattach it.
+const REATTACH_WAIT: Duration = Duration::from_mins(15);
+
+/// One build's runner-side sinks. A runner restart leaves them dangling until
+/// the next runner's `reattach` binds new ones.
+struct BuildLink {
+  cancel:  CancellationToken,
+  sinks:   Mutex<Sinks>,
+  rebound: tokio::sync::Notify,
+}
+
+struct Sinks {
+  /// Bumped on every reattach, so a failure on old sinks never unbinds new
+  /// ones.
+  generation: u64,
+  binding:    Option<Binding>,
+}
+
+/// The runner holding a build and the sinks it reports to.
+#[derive(Clone)]
+struct Binding {
+  runner: runner::Client,
+  log:    log_sink::Client,
+  result: result_sink::Client,
+  /// The output sink and the `outputToken` that opens it.
+  output: Option<(output_sink::Client, String)>,
+}
+
+impl BuildLink {
+  fn bind(&self, binding: Binding) {
+    let mut sinks = self.sinks.lock();
+    *sinks = Sinks {
+      generation: sinks.generation + 1,
+      binding:    Some(binding),
+    };
+    drop(sinks);
+    self.rebound.notify_waiters();
+  }
+
+  fn unbind(&self, generation: u64) {
+    let mut sinks = self.sinks.lock();
+    if sinks.generation == generation {
+      sinks.binding = None;
     }
+  }
+
+  /// The current binding, waiting until `deadline` for a restarted runner to
+  /// reattach the build. `None` once a runner aborted it while unbound.
+  #[expect(
+    clippy::future_not_send,
+    reason = "capnp futures are not Send; agent uses a single-threaded runtime"
+  )]
+  async fn wait_bound(
+    &self,
+    deadline: tokio::time::Instant,
+  ) -> Option<(u64, Binding)> {
+    loop {
+      let rebound = self.rebound.notified();
+      tokio::pin!(rebound);
+      rebound.as_mut().enable();
+
+      {
+        let sinks = self.sinks.lock();
+        if let Some(binding) = &sinks.binding {
+          return Some((sinks.generation, binding.clone()));
+        }
+      }
+      tokio::select! {
+        () = self.cancel.cancelled() => return None,
+        woke = tokio::time::timeout_at(deadline, rebound) => woke.ok()?,
+      }
+    }
+  }
+}
+
+/// The log sink a build writes to. It forwards to the runner's sink and drops
+/// chunks while no runner holds the build, so a runner restart leaves a gap in
+/// the log rather than killing the build.
+struct RelayLog(Rc<BuildLink>);
+
+impl RelayLog {
+  fn upstream(&self) -> Option<(u64, log_sink::Client)> {
+    let sinks = self.0.sinks.lock();
+    let log = sinks.binding.as_ref()?.log.clone();
+    Some((sinks.generation, log))
+  }
+
+  fn forward(
+    &self,
+    generation: u64,
+    sent: Result<(), capnp::Error>,
+  ) -> Result<(), capnp::Error> {
+    match sent {
+      Err(e) if e.kind == capnp::ErrorKind::Disconnected => {
+        self.0.unbind(generation);
+        Ok(())
+      },
+      other => other,
+    }
+  }
+}
+
+#[allow(refining_impl_trait_internal)]
+impl log_sink::Server for RelayLog {
+  fn write(
+    self: capnp::capability::Rc<Self>,
+    params: log_sink::WriteParams,
+    _results: log_sink::WriteResults,
+  ) -> Promise<(), capnp::Error> {
+    let Some((generation, upstream)) = self.upstream() else {
+      return Promise::ok(());
+    };
+    let chunk = match params
+      .get()
+      .and_then(log_sink::write_params::Reader::get_chunk)
+    {
+      Ok(chunk) => chunk.to_vec(),
+      Err(e) => return Promise::err(e),
+    };
+    Promise::from_future(async move {
+      let mut req = upstream.write_request();
+      req.get().set_chunk(&chunk);
+      let sent = req.send().promise.await.map(drop);
+      self.forward(generation, sent)
+    })
+  }
+
+  fn close(
+    self: capnp::capability::Rc<Self>,
+    _params: log_sink::CloseParams,
+    _results: log_sink::CloseResults,
+  ) -> Promise<(), capnp::Error> {
+    let Some((generation, upstream)) = self.upstream() else {
+      return Promise::ok(());
+    };
+    Promise::from_future(async move {
+      let sent = upstream.close_request().send().promise.await.map(drop);
+      self.forward(generation, sent)
+    })
   }
 }
 
@@ -743,7 +876,7 @@ impl builder::Server for BuilderImpl {
       let log: log_sink::Client = pr.get_log()?;
       let result: result_sink::Client = pr.get_result()?;
       let output = if pr.has_output() {
-        Some(pr.get_output()?)
+        Some((pr.get_output()?, output_token))
       } else {
         None
       };
@@ -753,6 +886,7 @@ impl builder::Server for BuilderImpl {
           "assignment arrived before registration finished".into(),
         ));
       };
+      let runner_cap = self.runner_cap.clone();
 
       // Draining: refuse like the max-jobs case so the runner reschedules.
       if inner.lifecycle.as_ref().is_some_and(|l| l.is_draining()) {
@@ -761,7 +895,19 @@ impl builder::Server for BuilderImpl {
         ));
       }
 
-      let cancel = CancellationToken::new();
+      let link = Rc::new(BuildLink {
+        cancel:  CancellationToken::new(),
+        sinks:   Mutex::new(Sinks {
+          generation: 0,
+          binding:    Some(Binding {
+            runner: runner_cap.clone(),
+            log,
+            result,
+            output,
+          }),
+        }),
+        rebound: tokio::sync::Notify::new(),
+      });
       {
         let mut g = inner.running.lock();
         if g.len() as u32 >= inner.max_jobs {
@@ -781,7 +927,7 @@ impl builder::Server for BuilderImpl {
             "agent reached max_builds; draining".into(),
           ));
         }
-        g.insert(build_id, cancel.clone());
+        g.insert(build_id, Rc::clone(&link));
       }
       JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
       if let Some(lc) = &inner.lifecycle {
@@ -803,14 +949,15 @@ impl builder::Server for BuilderImpl {
             rootless: inner_for_task.rootless,
           },
           build::DrvFetch {
-            runner_cap: &inner_for_task.runner_cap,
+            runner_cap: &runner_cap,
             machine_id: &machine_id,
             build_id:   &build_id_str,
           },
-          log,
-          cancel,
+          capnp_rpc::new_client(RelayLog(Rc::clone(&link))),
+          link.cancel.clone(),
         )
         .await;
+        let deadline = tokio::time::Instant::now() + REATTACH_WAIT;
 
         // Presigned upload (best-effort, mirrors Hydra). Only run when
         // the build succeeded and the runner asked for it. Failures land
@@ -820,9 +967,10 @@ impl builder::Server for BuilderImpl {
           (presign_compression, outcome.as_mut())
           && matches!(local.outcome, circus_proto::BuildOutcome::Success)
           && !local.outputs.is_empty()
+          && let Some((_, binding)) = link.wait_bound(deadline).await
         {
           match crate::upload::upload_all(
-            &inner_for_task.runner_cap,
+            &binding.runner,
             &machine_id,
             &build_id_str,
             &compression,
@@ -871,7 +1019,7 @@ impl builder::Server for BuilderImpl {
         }
 
         // Best-effort, like the S3 upload above
-        if let (Some(sink), Ok(local)) = (&output, outcome.as_ref())
+        if let Ok(local) = outcome.as_ref()
           && matches!(local.outcome, circus_proto::BuildOutcome::Success)
           && !local.outputs.is_empty()
         {
@@ -880,20 +1028,35 @@ impl builder::Server for BuilderImpl {
             .iter()
             .map(|o| o.path.clone())
             .collect::<Vec<String>>();
-          if let Err(e) = export_outputs_to_sink(
-            sink,
-            &inner_for_task.endpoint,
-            &build_id_str,
-            &output_token,
-            &paths,
-            inner_for_task.rootless,
-          )
-          .await
+          while let Some((generation, binding)) =
+            link.wait_bound(deadline).await
           {
-            tracing::warn!(
-              %build_id,
-              "output closure transfer to runner failed: {e}"
-            );
+            let Some((sink, output_token)) = &binding.output else {
+              break;
+            };
+            match export_outputs_to_sink(
+              sink,
+              &inner_for_task.endpoint,
+              &build_id_str,
+              output_token,
+              &paths,
+              inner_for_task.rootless,
+            )
+            .await
+            {
+              Ok(()) => break,
+              Err(e) if is_disconnected(&e) => {
+                tracing::info!(%build_id, "runner gone mid output transfer; resending after a reattach");
+                link.unbind(generation);
+              },
+              Err(e) => {
+                tracing::warn!(
+                  %build_id,
+                  "output closure transfer to runner failed: {e}"
+                );
+                break;
+              },
+            }
           }
         }
 
@@ -917,9 +1080,7 @@ impl builder::Server for BuilderImpl {
           Err(e) => tracing::error!(%build_id, "build run errored: {e}"),
         }
 
-        if let Err(e) = report_result(&result, outcome).await {
-          tracing::warn!(%build_id, "result sink failed: {e}");
-        }
+        report_when_bound(&link, &outcome, build_id, deadline).await;
         JOB_COUNTER.fetch_sub(1, Ordering::Relaxed);
         inner_for_task.running.lock().remove(&build_id);
         if let Some(lc) = &inner_for_task.lifecycle {
@@ -942,8 +1103,8 @@ impl builder::Server for BuilderImpl {
       let id_str = pr.get_build_id()?.to_str()?;
       if let Ok(id) = Uuid::parse_str(id_str) {
         let value = inner.running.lock().get(&id).cloned();
-        if let Some(tok) = value {
-          tok.cancel();
+        if let Some(link) = value {
+          link.cancel.cancel();
           tracing::info!(%id, "aborting build per runner request");
         } else {
           tracing::warn!(%id, "abort for unknown build_id; ignoring");
@@ -968,17 +1129,86 @@ impl builder::Server for BuilderImpl {
     // supervisor loop in `main` reconnects after the connection drops.
     let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
-      for (_, tok) in inner.running.lock().drain() {
-        tok.cancel();
+      for link in inner.running.lock().values() {
+        link.cancel.cancel();
       }
+      Ok(())
+    })
+  }
+
+  fn reattach(
+    self: capnp::capability::Rc<Self>,
+    params: builder::ReattachParams,
+    _results: builder::ReattachResults,
+  ) -> Promise<(), capnp::Error> {
+    let inner = Arc::clone(&self.inner);
+    Promise::from_future(async move {
+      let pr = params.get()?;
+      let id_str = pr.get_build_id()?.to_str()?;
+      let id = Uuid::parse_str(id_str)
+        .map_err(|e| capnp::Error::failed(format!("bad build_id: {e}")))?;
+      let Some(link) = inner.running.lock().get(&id).cloned() else {
+        return Err(capnp::Error::failed(format!(
+          "build_id {id} is not running here"
+        )));
+      };
+      let output = if pr.has_output() {
+        Some((
+          pr.get_output()?,
+          pr.get_output_token()?.to_str()?.to_owned(),
+        ))
+      } else {
+        None
+      };
+      link.bind(Binding {
+        runner: self.runner_cap.clone(),
+        log: pr.get_log()?,
+        result: pr.get_result()?,
+        output,
+      });
+      tracing::info!(%id, "build reattached to the runner");
       Ok(())
     })
   }
 }
 
+/// Reports `outcome` to whichever runner holds the build, waiting until
+/// `deadline` for a restarted runner to reattach it.
+#[expect(
+  clippy::future_not_send,
+  reason = "capnp futures are not Send; agent uses a single-threaded runtime"
+)]
+async fn report_when_bound(
+  link: &BuildLink,
+  outcome: &misstep::Result<build::LocalResult>,
+  build_id: Uuid,
+  deadline: tokio::time::Instant,
+) {
+  while let Some((generation, binding)) = link.wait_bound(deadline).await {
+    match report_result(&binding.result, outcome).await {
+      Ok(()) => return,
+      Err(e) if e.kind == capnp::ErrorKind::Disconnected => {
+        tracing::info!(%build_id, "runner gone; holding the result for a reattach");
+        link.unbind(generation);
+      },
+      Err(e) => {
+        tracing::warn!(%build_id, "result sink failed: {e}");
+        return;
+      },
+    }
+  }
+  tracing::warn!(%build_id, "no runner holds the build; dropping its result");
+}
+
+fn is_disconnected(report: &misstep::Report) -> bool {
+  report
+    .downcast_ref::<capnp::Error>()
+    .is_some_and(|e| e.kind == capnp::ErrorKind::Disconnected)
+}
+
 async fn report_result(
   sink: &result_sink::Client,
-  outcome: misstep::Result<build::LocalResult>,
+  outcome: &misstep::Result<build::LocalResult>,
 ) -> Result<(), capnp::Error> {
   #![expect(
     clippy::future_not_send,
@@ -1081,10 +1311,17 @@ async fn export_outputs_to_sink(
   // The session sink shares that child, so this works if the own connection
   // died mid-stream.
   let close_res = sink.close_request().send().promise.await;
-  export_res?;
-  close_res
-    .map_err(|e| report!("runner failed to import output closure: {e}"))?;
-  Ok(())
+  match close_res {
+    Err(e) if e.kind == capnp::ErrorKind::Disconnected => {
+      Err(misstep::Report::new(e))
+    },
+    close_res => {
+      export_res?;
+      close_res
+        .map_err(|e| report!("runner failed to import output closure: {e}"))?;
+      Ok(())
+    },
+  }
 }
 
 /// Split `paths` into runs whose combined argv stays far below `ARG_MAX`,
@@ -1294,4 +1531,106 @@ async fn query_requisites(
       .filter(|s| !s.is_empty())
       .collect(),
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use std::cell::Cell;
+
+  use super::*;
+
+  struct Idle;
+  impl runner::Server for Idle {}
+  impl log_sink::Server for Idle {}
+
+  /// Counts reports, or fails each one like a dead runner connection.
+  struct Results {
+    reports: Rc<Cell<u32>>,
+    dead:    bool,
+  }
+
+  #[allow(refining_impl_trait_internal)]
+  impl result_sink::Server for Results {
+    fn report(
+      self: capnp::capability::Rc<Self>,
+      _params: result_sink::ReportParams,
+      _results: result_sink::ReportResults,
+    ) -> Promise<(), capnp::Error> {
+      if self.dead {
+        return Promise::err(capnp::Error::disconnected(
+          "runner restarted".into(),
+        ));
+      }
+      self.reports.set(self.reports.get() + 1);
+      Promise::ok(())
+    }
+  }
+
+  fn binding(results: Results) -> Binding {
+    Binding {
+      runner: capnp_rpc::new_client(Idle),
+      log:    capnp_rpc::new_client(Idle),
+      result: capnp_rpc::new_client(results),
+      output: None,
+    }
+  }
+
+  fn link(binding: Option<Binding>) -> BuildLink {
+    BuildLink {
+      cancel:  CancellationToken::new(),
+      sinks:   Mutex::new(Sinks {
+        generation: 0,
+        binding,
+      }),
+      rebound: tokio::sync::Notify::new(),
+    }
+  }
+
+  fn failed() -> misstep::Result<build::LocalResult> {
+    Err(report!("build failed"))
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn result_waits_for_the_next_runner() {
+    let reports = Rc::new(Cell::new(0));
+    let link = link(Some(binding(Results {
+      reports: Rc::clone(&reports),
+      dead:    true,
+    })));
+    let outcome = failed();
+    let deadline = tokio::time::Instant::now() + REATTACH_WAIT;
+
+    let reattach = async {
+      while link.sinks.lock().binding.is_some() {
+        tokio::task::yield_now().await;
+      }
+      link.bind(binding(Results {
+        reports: Rc::clone(&reports),
+        dead:    false,
+      }));
+    };
+    tokio::join!(
+      report_when_bound(&link, &outcome, Uuid::new_v4(), deadline),
+      reattach
+    );
+    assert_eq!(reports.get(), 1);
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  async fn abort_ends_the_wait_for_a_runner() {
+    let link = link(None);
+    let outcome = failed();
+    let deadline = tokio::time::Instant::now() + REATTACH_WAIT;
+
+    let report = report_when_bound(&link, &outcome, Uuid::new_v4(), deadline);
+    let abort = async {
+      tokio::task::yield_now().await;
+      link.cancel.cancel();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+      tokio::join!(report, abort)
+    })
+    .await
+    .expect("an aborted build must not hold its slot until the deadline");
+  }
 }

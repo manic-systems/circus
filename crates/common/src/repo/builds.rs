@@ -855,7 +855,9 @@ pub async fn get_stats(pool: &PgPool) -> Result<BuildStats> {
 }
 
 /// Reset builds that were left in 'running' state, excluding IDs that are
-/// known to still be active in the current runner process.
+/// known to still be active in the current runner process. Builds on an agent
+/// stay unless `reset_agent_builds`, so a restarted runner can wait for their
+/// agents to reattach them.
 ///
 /// # Errors
 ///
@@ -864,11 +866,17 @@ pub async fn reset_orphaned_excluding(
   pool: &PgPool,
   older_than_secs: i64,
   excluded_ids: &[Uuid],
+  reset_agent_builds: bool,
 ) -> Result<u64> {
   let client = pool.get().await?;
   Ok(
     q::reset_orphaned()
-      .bind(&client, &older_than_secs, &excluded_ids)
+      .bind(
+        &client,
+        &older_than_secs,
+        &excluded_ids,
+        &reset_agent_builds,
+      )
       .await?,
   )
 }
@@ -885,7 +893,7 @@ pub async fn reset_orphaned(
   pool: &PgPool,
   older_than_secs: i64,
 ) -> Result<u64> {
-  reset_orphaned_excluding(pool, older_than_secs, &[]).await
+  reset_orphaned_excluding(pool, older_than_secs, &[], true).await
 }
 
 /// List builds with optional `evaluation_id`, status, system, and `job_name`
@@ -1123,6 +1131,20 @@ pub async fn get_completed_by_drv_paths(
     .into_iter()
     .map(|r| Build::try_from(r).map(|b| (b.drv_path.clone(), b)))
     .collect()
+}
+
+/// The builds among `ids` that an agent is still running.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn list_running_on_agent(
+  pool: &PgPool,
+  ids: &[Uuid],
+) -> Result<HashSet<Uuid>> {
+  let client = pool.get().await?;
+  let rows = q::list_running_on_agent().bind(&client, &ids).all().await?;
+  Ok(rows.into_iter().collect())
 }
 
 /// Return the set of build IDs that have `keep = true` (GC-pinned).
