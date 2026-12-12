@@ -647,11 +647,17 @@ const MAX_AGENT_LOSSES: i32 = 3;
 /// A refusal like "already running" only clears once the agent finishes.
 const AGENT_REFUSAL_BACKOFF: Duration = Duration::from_secs(30);
 
+static NIX_STORE_QUERIES: Semaphore = Semaphore::const_new(32);
+
 /// Output transfer from the agent is best-effort, so a lost closure must
 /// not read as success.
 pub(crate) async fn invalid_store_paths(
   paths: &[String],
 ) -> Result<Vec<String>, String> {
+  let _permit = NIX_STORE_QUERIES
+    .acquire()
+    .await
+    .expect("NIX_STORE_QUERIES is never closed");
   let mut invalid = Vec::new();
   // A whole closure on one command line can exceed ARG_MAX.
   for batch in paths.chunks(1024) {
@@ -703,6 +709,10 @@ pub(crate) async fn drv_requisites(
 pub(crate) async fn try_read_drv_outputs(
   drv_path: &str,
 ) -> misstep::Result<Vec<String>> {
+  let _permit = NIX_STORE_QUERIES
+    .acquire()
+    .await
+    .expect("NIX_STORE_QUERIES is never closed");
   let out = Command::new("nix-store")
     .args(["--query", "--outputs", drv_path])
     .output()
