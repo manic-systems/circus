@@ -149,11 +149,11 @@ where
   // Ensure the work directory exists
   tokio::fs::create_dir_all(&work_dir).await?;
 
-  // Clean up orphaned active logs from previous crashes
-  cleanup_stale_logs(&log_config.log_dir).await;
-
   let database_url = config.database.url.clone();
   let db = Database::new(config.database).await?;
+
+  // Clean up orphaned active logs from previous crashes
+  cleanup_stale_logs(&log_config.log_dir, db.pool()).await;
 
   // Crash recovery for builder_sessions.connected: rows from any
   // previous runner instance are stale once we boot. The RPC accept
@@ -217,6 +217,15 @@ where
   }
 
   let worker_pool_for_drain = Arc::clone(&worker_pool);
+
+  if let Some(mut adoptions) = agent_pool.take_adoptions() {
+    let worker_pool = Arc::clone(&worker_pool);
+    tokio::spawn(async move {
+      while let Some(adoption) = adoptions.recv().await {
+        worker_pool.adopt(adoption);
+      }
+    });
+  }
 
   let wakeup = Arc::new(tokio::sync::Notify::new());
   let listener_handle = circus_common::pg_notify::spawn_listener(
@@ -507,16 +516,40 @@ fn run_rpc_thread(
   rt.block_on(local.run_until(rpc::serve(server_cfg, pool, db_pool)))
 }
 
-async fn cleanup_stale_logs(log_dir: &Path) {
-  if let Ok(mut entries) = tokio::fs::read_dir(log_dir).await {
-    while let Ok(Some(entry)) = entries.next_entry().await {
-      let file_name = entry.file_name();
-      let name = file_name.to_string_lossy();
-      if name.ends_with(".active.log") || name.starts_with(PARTIAL_LOG_PREFIX) {
-        let _ = tokio::fs::remove_file(entry.path()).await;
-        tracing::info!("Removed stale log: {}", entry.path().display());
-      }
+async fn cleanup_stale_logs(log_dir: &Path, pool: &circus_common::PgPool) {
+  let Ok(mut entries) = tokio::fs::read_dir(log_dir).await else {
+    return;
+  };
+  let mut stale = Vec::new();
+  while let Ok(Some(entry)) = entries.next_entry().await {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if let Some(id) = name.strip_suffix(".active.log") {
+      stale.push((uuid::Uuid::parse_str(id).ok(), entry.path()));
+    } else if name.starts_with(PARTIAL_LOG_PREFIX) {
+      stale.push((None, entry.path()));
     }
+  }
+
+  // An agent may still run the build and reattach it to this runner.
+  let ids = stale
+    .iter()
+    .filter_map(|(id, _)| *id)
+    .collect::<Vec<uuid::Uuid>>();
+  let on_agent = match repo::builds::list_running_on_agent(pool, &ids).await {
+    Ok(on_agent) => on_agent,
+    Err(e) => {
+      tracing::warn!(
+        "listing builds still on agents failed, keeping logs: {e}"
+      );
+      return;
+    },
+  };
+  for (id, path) in stale {
+    if id.is_some_and(|id| on_agent.contains(&id)) {
+      continue;
+    }
+    let _ = tokio::fs::remove_file(&path).await;
+    tracing::info!("Removed stale log: {}", path.display());
   }
 }
 
