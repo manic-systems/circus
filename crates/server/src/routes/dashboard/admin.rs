@@ -16,6 +16,7 @@ use axum::{
 use circus_common::{
   models::{
     AuthKind,
+    CreateChannel,
     CreateNotificationConfig,
     CreateUser,
     NotificationType,
@@ -38,6 +39,7 @@ use uuid::Uuid;
 use super::{
   shared::{ApiKeyView, DashboardContext, PageError, SortHeaderView},
   views::{
+    misc::ChannelError,
     projects::CreateError,
     users::{UserDone, UserError},
   },
@@ -946,6 +948,106 @@ pub(super) async fn user_unlink(
   }
 
   Redirect::to("/users").into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct ChannelCreateForm {
+  name:       String,
+  jobset_id:  Uuid,
+  csrf_token: String,
+}
+
+fn channel_failed(error: ChannelError) -> Response {
+  Redirect::to(&format!("/channels?error={}", error.code())).into_response()
+}
+
+pub(super) async fn channel_create(
+  State(state): State<AppState>,
+  ctx: DashboardContext,
+  Form(form): Form<ChannelCreateForm>,
+) -> Response {
+  if !ctx.is_admin {
+    return StatusCode::FORBIDDEN.into_response();
+  }
+  if let Err(denied) = ctx.check_csrf(&form.csrf_token) {
+    return denied.into_response();
+  }
+
+  let jobset = match circus_common::repo::jobsets::get(
+    &state.pool,
+    form.jobset_id,
+  )
+  .await
+  {
+    Ok(jobset) => jobset,
+    Err(error) => {
+      tracing::warn!(jobset_id = %form.jobset_id, "Failed to load jobset for channel: {error}");
+      return channel_failed(ChannelError::Failed);
+    },
+  };
+  if crate::routes::declarative::require_project_mutable(
+    &state,
+    jobset.project_id,
+  )
+  .await
+  .is_err()
+  {
+    return channel_failed(ChannelError::Managed);
+  }
+
+  let input = CreateChannel {
+    project_id: jobset.project_id,
+    name:       form.name.trim().to_owned(),
+    jobset_id:  jobset.id,
+  };
+  match crate::routes::channels::create(&state, input).await {
+    Ok(channel) => {
+      Redirect::to(&format!("/channel/{}", channel.id)).into_response()
+    },
+    Err(error) => {
+      tracing::warn!("Failed to create channel: {error}");
+      channel_failed(ChannelError::from(&error))
+    },
+  }
+}
+
+pub(super) async fn channel_delete(
+  State(state): State<AppState>,
+  Path(id): Path<Uuid>,
+  ctx: DashboardContext,
+  Form(form): Form<CsrfOnlyForm>,
+) -> Response {
+  if !ctx.is_admin {
+    return StatusCode::FORBIDDEN.into_response();
+  }
+  if let Err(denied) = ctx.check_csrf(&form.csrf_token) {
+    return denied.into_response();
+  }
+
+  let channel = match circus_common::repo::channels::get(&state.pool, id).await
+  {
+    Ok(channel) => channel,
+    Err(error) => {
+      tracing::warn!(id = %id, "Failed to load channel for delete: {error}");
+      return channel_failed(ChannelError::Delete);
+    },
+  };
+  if crate::routes::declarative::require_project_mutable(
+    &state,
+    channel.project_id,
+  )
+  .await
+  .is_err()
+  {
+    return channel_failed(ChannelError::Managed);
+  }
+  if let Err(error) =
+    circus_common::repo::channels::delete(&state.pool, id).await
+  {
+    tracing::warn!(id = %id, "Failed to delete channel: {error}");
+    return channel_failed(ChannelError::Delete);
+  }
+  Redirect::to("/channels").into_response()
 }
 
 #[derive(serde::Deserialize)]

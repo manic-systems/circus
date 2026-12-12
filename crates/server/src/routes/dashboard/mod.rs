@@ -87,7 +87,11 @@ pub fn router(topcoat: TopcoatRouter) -> Router<AppState> {
     .route("/build/{id}", get_service(live.clone()))
     .route("/build/{id}/log", get_service(live.clone()))
     .route("/build/{id}/bump", post(admin::queue_bump))
-    .route("/channels", get_service(live.clone()))
+    .route(
+      "/channels",
+      get_service(live.clone()).post(admin::channel_create),
+    )
+    .route("/channel/{id}/delete", post(admin::channel_delete))
     .route("/channel/{id}", get_service(live.clone()))
     .route("/news", get_service(live.clone()).post(admin::news_create))
     .route("/news/{id}/delete", post(admin::news_delete))
