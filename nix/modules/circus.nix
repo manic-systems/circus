@@ -694,6 +694,7 @@ in {
             ExecStart = getExe' cfg.package "circus-server";
             Restart = "on-failure";
             RestartSec = 5;
+            LimitNOFILE = 1048576;
             User = "circus-server";
             Group = "circus-server";
             StateDirectory = "circus-server";
@@ -780,6 +781,7 @@ in {
             ExecStart = getExe' cfg.queueRunnerPackage "circus-queue-runner";
             Restart = "on-failure";
             RestartSec = 10;
+            LimitNOFILE = 1048576;
             KillMode = "mixed";
             User = "circus";
             Group = "circus";
