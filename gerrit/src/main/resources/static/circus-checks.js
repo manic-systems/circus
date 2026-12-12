@@ -554,7 +554,7 @@
         text = await logText(`${raw}&ansi`);
         runs = (await this.plugin.restApi().get(`${revision}/${name}~ci-runs`)) ?? [];
       } catch (e) {
-        root.lastChild.textContent = `Cannot load the log: ${e}`;
+        root.lastChild.textContent = e.message;
         return;
       }
       const run = runs.find(r => r.log_url?.endsWith(`/${build}`)) ?? {name: build};
@@ -612,7 +612,7 @@
       try {
         text = await logText(raw);
       } catch (e) {
-        root.lastChild.textContent = `Cannot load the log: ${e}`;
+        root.lastChild.textContent = e.message;
         return;
       }
       if (result !== this.current) return;
@@ -642,7 +642,9 @@
       credentials: 'same-origin',
     });
     const text = await response.text();
-    if (!response.ok) throw new Error(text.trim() || `HTTP ${response.status}`);
+    if (!response.ok) {
+      throw new Error(text.trim() || `Cannot load the log: HTTP ${response.status}`);
+    }
     return text;
   }
 
