@@ -309,6 +309,7 @@ fn build_from_quick_search_row(row: q::BuildQuickSearchRow) -> Result<Build> {
     system:                     row.system,
     priority:                   row.priority,
     retry_count:                row.retry_count,
+    attempt:                    row.attempt,
     max_retries:                row.max_retries,
     notification_pending_since: row
       .notification_pending_since

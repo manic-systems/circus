@@ -330,7 +330,7 @@ UPDATE builds
 SET status = 'pending', started_at = NULL, completed_at = NULL,
     log_path = NULL, build_output_path = NULL, error_message = NULL,
     started_notified_at = NULL, effective_features = NULL,
-    retry_count = 0, agent_losses = 0
+    retry_count = 0, agent_losses = 0, attempt = attempt + 1
 WHERE id = :id
   AND status IN ('failed', 'succeeded', 'cancelled', 'cached_failure',
                  'dependency_failed')
@@ -347,7 +347,8 @@ WITH RECURSIVE dependents AS (
 UPDATE builds
 SET status = 'pending', started_at = NULL, completed_at = NULL,
     log_path = NULL, build_output_path = NULL, error_message = NULL,
-    started_notified_at = NULL, effective_features = NULL
+    started_notified_at = NULL, effective_features = NULL,
+    attempt = attempt + 1
 WHERE id IN (SELECT build_id FROM dependents)
   AND status = 'dependency_failed'
 RETURNING *;

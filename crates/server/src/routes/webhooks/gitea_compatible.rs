@@ -50,7 +50,7 @@ impl SignedPushProvider {
     secret: &str,
   ) -> bool {
     let signature = header_value(headers, self.signature_header);
-    verify_signature(secret, body, signature)
+    verify_signature(secret.as_bytes(), body, signature)
   }
 }
 

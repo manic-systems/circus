@@ -1,3 +1,4 @@
+use circus_common::models::BuildStatus;
 use circus_config::EmailConfig;
 use circus_http::{RequestExt as _, ResponseExt as _, guard::resolve_public};
 use circus_logs::ErrorChain;
@@ -17,6 +18,8 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 use super::{
+  BREWERY_EXTERNAL_ID,
+  BreweryCheckChannel,
   GiteaStatusChannel,
   GithubStatusChannel,
   GitlabStatusChannel,
@@ -64,7 +67,7 @@ impl Notifier for WebhookChannel {
       .header("Content-Type", "application/json");
 
     if let Some(secret) = &self.secret {
-      req = req.header(SIGNATURE_HEADER, sign_body(secret, &body)?);
+      req = req.header(SIGNATURE_HEADER, sign_body(secret.as_bytes(), &body)?);
     }
     for (name, value) in &self.headers {
       if RESERVED_HEADERS
@@ -197,6 +200,104 @@ impl Notifier for GiteaStatusChannel {
       .await
       .map_err(|e| format!("Gitea status failed: {}", ErrorChain(&e)))?;
     info!(build_id = %event.build_id, "Set Gitea commit status: {state}");
+    Ok(())
+  }
+}
+
+#[derive(Serialize)]
+struct BreweryCheckUpdate<'a> {
+  version:     u32,
+  sequence:    i64,
+  sha:         &'a str,
+  context:     String,
+  title:       &'a str,
+  summary:     &'a str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  details_url: Option<&'a str>,
+  status:      BreweryStatus,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  conclusion:  Option<BreweryConclusion>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BreweryStatus {
+  Queued,
+  InProgress,
+  Completed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BreweryConclusion {
+  Success,
+  Failure,
+  Cancelled,
+  TimedOut,
+  Error,
+}
+
+const fn brewery_run(
+  status: BuildStatus,
+) -> (i64, BreweryStatus, Option<BreweryConclusion>) {
+  let conclusion = match status {
+    BuildStatus::Pending => return (1, BreweryStatus::Queued, None),
+    BuildStatus::Running => return (2, BreweryStatus::InProgress, None),
+    BuildStatus::Succeeded => BreweryConclusion::Success,
+    BuildStatus::Failed
+    | BuildStatus::DependencyFailed
+    | BuildStatus::FailedWithOutput
+    | BuildStatus::NonDeterministic
+    | BuildStatus::CachedFailure
+    | BuildStatus::OomKilled => BreweryConclusion::Failure,
+    BuildStatus::Cancelled | BuildStatus::Aborted => {
+      BreweryConclusion::Cancelled
+    },
+    BuildStatus::Timeout => BreweryConclusion::TimedOut,
+    BuildStatus::UnsupportedSystem
+    | BuildStatus::LogLimitExceeded
+    | BuildStatus::NarSizeLimitExceeded => BreweryConclusion::Error,
+  };
+  (3, BreweryStatus::Completed, Some(conclusion))
+}
+
+impl Notifier for BreweryCheckChannel {
+  fn applies_to(&self, _event: &BuildEvent) -> bool {
+    true
+  }
+
+  async fn deliver(
+    &self,
+    event: &BuildEvent,
+    origin: Origin,
+  ) -> Result<(), String> {
+    let key = self.key().map_err(|e| e.to_string())?;
+    let (sequence, status, conclusion) = brewery_run(event.status);
+    let update = BreweryCheckUpdate {
+      version: 1,
+      sequence,
+      sha: &event.commit_hash,
+      context: format!("circus/{}", event.job_name),
+      title: &event.job_name,
+      summary: event.github_state().1,
+      details_url: event.build_url.as_deref(),
+      status,
+      conclusion,
+    };
+    let body = serde_json::to_vec(&update)
+      .map_err(|e| format!("Failed to serialize Brewery check: {e}"))?;
+    let run_id = format!("{}-{}", event.build_id, event.attempt);
+    let url = self.callback_url.replace(BREWERY_EXTERNAL_ID, &run_id);
+
+    crate::http_client(origin)
+      .put(&url)
+      .header("Content-Type", "application/json")
+      .header("X-Brewery-Signature-256", sign_body(&key, &body)?)
+      .body(body)
+      .send_checked()
+      .await
+      .map_err(|e| format!("Brewery check failed: {}", ErrorChain(&e)))?;
+    info!(build_id = %event.build_id, ?status, "Set Brewery check");
     Ok(())
   }
 }
@@ -426,6 +527,7 @@ mod tests {
       project_name: "project".to_owned(),
       project_url:  "https://example.org/project".to_owned(),
       commit_hash:  "abc".to_owned(),
+      attempt:      0,
     }
   }
 

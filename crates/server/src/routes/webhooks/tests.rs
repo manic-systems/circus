@@ -37,7 +37,7 @@ fn test_verify_signature_valid() {
   let expected = HEXLOWER.encode(&mac.finalize().into_bytes());
 
   assert!(verify_signature(
-    secret,
+    secret.as_bytes(),
     body,
     &format!("sha256={expected}")
   ));
@@ -47,7 +47,11 @@ fn test_verify_signature_valid() {
 fn test_verify_signature_invalid() {
   let secret = "test-secret";
   let body = b"test-body";
-  assert!(!verify_signature(secret, body, "sha256=invalidsignature"));
+  assert!(!verify_signature(
+    secret.as_bytes(),
+    body,
+    "sha256=invalidsignature"
+  ));
 }
 
 #[test]
@@ -60,7 +64,11 @@ fn test_verify_signature_wrong_secret() {
   mac.update(body);
   let sig = HEXLOWER.encode(&mac.finalize().into_bytes());
 
-  assert!(!verify_signature("secret2", body, &format!("sha256={sig}")));
+  assert!(!verify_signature(
+    b"secret2",
+    body,
+    &format!("sha256={sig}")
+  ));
 }
 
 fn test_jobset(
