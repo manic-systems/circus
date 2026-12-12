@@ -66,21 +66,33 @@ public class GetCiLog implements RestReadView<RevisionResource> {
             .of(revision.getProject())
             .orElseThrow(() -> new ResourceNotFoundException("circus does not run this project"));
     // Only the builds shown on this patch set are served, so the plugin's token reads nothing else.
-    boolean ofPatchSet = false;
+    GetCiGraph.CiNodeInfo shown = null;
     for (GetCiRuns.CiRunInfo run : ciRuns.runsShown(ci, revision)) {
-      if (run.build == null
-          && ciGraph.nodesOf(run.evaluation).stream().anyMatch(node -> id.equals(node.id))) {
-        ofPatchSet = true;
+      if (run.build != null) {
+        continue;
+      }
+      shown =
+          ciGraph.nodesOf(run.evaluation).stream()
+              .filter(node -> id.equals(node.id))
+              .findFirst()
+              .orElse(null);
+      if (shown != null) {
         break;
       }
     }
-    if (!ofPatchSet) {
+    if (shown == null) {
       throw new ResourceNotFoundException("no build " + id + " of this patch set");
     }
+    String missing =
+        switch (shown.status) {
+          case "running" -> "This build is still running. Its log is here once it ends.";
+          case "pending" -> "This build has not started yet.";
+          default -> "circus has no log of " + id;
+        };
     InputStream log =
         circus
             .stream("/builds/" + id + "/log")
-            .orElseThrow(() -> new ResourceNotFoundException("circus has no log of " + id));
+            .orElseThrow(() -> new ResourceNotFoundException(missing));
     return Response.ok(
         new BinaryResult() {
               @Override
