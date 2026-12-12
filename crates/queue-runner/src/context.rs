@@ -11,8 +11,9 @@ use circus_config::{
   SigningConfig,
 };
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
-use crate::{caps::RunnerCaps, rpc::AgentPool};
+use crate::{caps::RunnerCaps, rpc::AgentPool, worker::ParkedBuilds};
 
 pub struct BuildContext {
   pub pool:                    PgPool,
@@ -36,4 +37,6 @@ pub struct BuildContext {
   pub agent_pool:              Arc<AgentPool>,
   pub runner_caps:             Arc<RunnerCaps>,
   pub heartbeat_ttl:           Duration,
+  pub draining:                CancellationToken,
+  pub parked_builds:           ParkedBuilds,
 }

@@ -58,7 +58,10 @@ use crate::{
     get_project_for_build,
     is_interval_rebuild,
   },
-  rpc::AgentPool,
+  rpc::{
+    AgentPool,
+    pool::{Adoption, AgentMeta, SlotGuard},
+  },
 };
 
 #[derive(Debug, Clone)]
@@ -72,6 +75,30 @@ pub(crate) struct ClosurePathInfo {
 }
 
 pub type ActiveBuilds = Arc<DashMap<Uuid, CancellationToken>>;
+
+/// Builds whose task shutdown can drop without losing work: those still
+/// waiting for a venue, and those an agent runs, which the next runner
+/// reattaches.
+pub type ParkedBuilds = Arc<DashMap<Uuid, ()>>;
+
+/// Holds a build in [`ParkedBuilds`] while it waits.
+struct Parked<'a> {
+  parked:   &'a DashMap<Uuid, ()>,
+  build_id: Uuid,
+}
+
+impl<'a> Parked<'a> {
+  fn new(parked: &'a DashMap<Uuid, ()>, build_id: Uuid) -> Self {
+    parked.insert(build_id, ());
+    Self { parked, build_id }
+  }
+}
+
+impl Drop for Parked<'_> {
+  fn drop(&mut self) {
+    self.parked.remove(&self.build_id);
+  }
+}
 
 pub struct WorkerPool {
   semaphore:           Arc<Semaphore>,
@@ -94,6 +121,7 @@ pub struct WorkerPool {
   heartbeat_ttl:       Duration,
   drain_token:         CancellationToken,
   active_builds:       ActiveBuilds,
+  parked_builds:       ParkedBuilds,
   /// Longest jobset `build_timeout` dispatched so far, in seconds.
   longest_timeout:     Arc<AtomicU64>,
 }
@@ -141,6 +169,7 @@ impl WorkerPool {
       heartbeat_ttl,
       drain_token: CancellationToken::new(),
       active_builds: Arc::new(DashMap::new()),
+      parked_builds: Arc::new(DashMap::new()),
       longest_timeout: Arc::new(AtomicU64::new(0)),
     }
   }
@@ -151,8 +180,8 @@ impl WorkerPool {
     self.drain_token.cancel();
   }
 
-  /// Wait until all active builds finish. Agent builds are included even
-  /// though they do not hold worker permits.
+  /// Wait until every active build is parked, so only work the next runner
+  /// can pick up again is left behind.
   pub async fn wait_for_drain(&self) {
     let build_timeout = self
       .hot_config
@@ -162,7 +191,7 @@ impl WorkerPool {
       .as_secs()
       .max(self.longest_timeout.load(Ordering::Relaxed));
     let _ = timeout(Duration::from_secs(build_timeout + 60), async {
-      while !self.active_builds.is_empty() {
+      while self.active_builds.len() > self.parked_builds.len() {
         sleep(Duration::from_millis(100)).await;
       }
     })
@@ -212,6 +241,62 @@ impl WorkerPool {
       return;
     }
 
+    // A claim's NOTIFY refetches pending rows before it commits, so the same
+    // build lands here twice.
+    let cancel_token = match self.active_builds.entry(build.id) {
+      Entry::Occupied(_) => {
+        tracing::debug!(build_id = %build.id, "Build already dispatched, skipping duplicate");
+        return;
+      },
+      Entry::Vacant(entry) => entry.insert(CancellationToken::new()).clone(),
+    };
+    self.spawn(build, cancel_token, None);
+  }
+
+  /// Take back a build an agent kept running through a runner restart, if the
+  /// database still holds it as running there.
+  pub fn adopt(self: &Arc<Self>, adoption: Adoption) {
+    let Adoption {
+      build_id,
+      meta,
+      slot,
+      reply,
+    } = adoption;
+    let cancel_token = match self.active_builds.entry(build_id) {
+      Entry::Occupied(_) => {
+        let _ = reply.send(false);
+        return;
+      },
+      Entry::Vacant(entry) => entry.insert(CancellationToken::new()).clone(),
+    };
+    let this = Arc::clone(self);
+    tokio::spawn(async move {
+      let build =
+        repo::builds::get(&this.pool, build_id)
+          .await
+          .ok()
+          .filter(|b| {
+            b.status == BuildStatus::Running
+              && b.agent_machine_id == Some(meta.machine_id)
+              && !this.drain_token.is_cancelled()
+          });
+      let Some(build) = build else {
+        this.active_builds.remove(&build_id);
+        let _ = reply.send(false);
+        return;
+      };
+      let _ = reply.send(true);
+      tracing::info!(%build_id, agent = %meta.name, "reattached a build that outlived the runner");
+      this.spawn(build, cancel_token, Some((meta, slot)));
+    });
+  }
+
+  fn spawn(
+    &self,
+    build: Build,
+    cancel_token: CancellationToken,
+    adopted: Option<(Arc<AgentMeta>, SlotGuard)>,
+  ) {
     let semaphore = Arc::clone(&self.semaphore);
     let upload_semaphore = Arc::clone(&self.upload_semaphore);
     let pool = self.pool.clone();
@@ -228,18 +313,10 @@ impl WorkerPool {
     let runner_caps = Arc::clone(&self.runner_caps);
     let heartbeat_ttl = self.heartbeat_ttl;
     let active_builds = Arc::clone(&self.active_builds);
+    let parked_builds = Arc::clone(&self.parked_builds);
+    let draining = self.drain_token.clone();
     let longest_timeout = Arc::clone(&self.longest_timeout);
     let build_id = build.id;
-
-    // A claim's NOTIFY refetches pending rows before it commits, so the same
-    // build lands here twice.
-    let cancel_token = match active_builds.entry(build_id) {
-      Entry::Occupied(_) => {
-        tracing::debug!(build_id = %build_id, "Build already dispatched, skipping duplicate");
-        return;
-      },
-      Entry::Vacant(entry) => entry.insert(CancellationToken::new()).clone(),
-    };
 
     tokio::spawn(async move {
       let result = async {
@@ -305,9 +382,11 @@ impl WorkerPool {
           agent_pool,
           runner_caps,
           heartbeat_ttl,
+          draining,
+          parked_builds,
         };
 
-        if let Err(e) = run_build(ctx, &build).await {
+        if let Err(e) = run_build(ctx, &build, adopted).await {
           tracing::error!(build_id = %build.id, "Build dispatch failed: {e}");
         }
       };
@@ -997,14 +1076,34 @@ async fn run_on_runner(
   .map(Some)
 }
 
-#[tracing::instrument(skip(ctx, build), fields(build_id = %build.id, job = %build.job_name))]
-async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
-  // Reserve capacity before claiming the build so `running` means execution
-  // can start immediately.
-  let Some(venue) =
-    dispatch::reserve_venue(&ctx, build, build.system.as_deref()).await
-  else {
-    return Ok(());
+#[tracing::instrument(skip(ctx, build, adopted), fields(build_id = %build.id, job = %build.job_name))]
+#[expect(
+  clippy::significant_drop_tightening,
+  reason = "the venue is moved into the match that runs the build"
+)]
+async fn run_build(
+  ctx: BuildContext,
+  build: &Build,
+  adopted: Option<(Arc<AgentMeta>, SlotGuard)>,
+) -> misstep::Result<()> {
+  let adopting = adopted.is_some();
+  let venue = if let Some((meta, slot)) = adopted {
+    dispatch::ExecutionReservation::Agent {
+      snap: Box::new(meta.current_snapshot()),
+      meta,
+      slot,
+    }
+  } else {
+    // Reserve capacity before claiming the build so `running` means execution
+    // can start immediately.
+    let parked = Parked::new(&ctx.parked_builds, build.id);
+    let venue =
+      dispatch::reserve_venue(&ctx, build, build.system.as_deref()).await;
+    drop(parked);
+    let Some(venue) = venue else {
+      return Ok(());
+    };
+    venue
   };
 
   let BuildContext {
@@ -1025,6 +1124,8 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
     worker_semaphore,
     extra_nix_args,
     runner_caps,
+    draining,
+    parked_builds,
     ..
   } = ctx;
   let pool = &pool;
@@ -1038,7 +1139,11 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
   let cache_upload_config = cache_upload_config.as_ref();
   let alert_manager = alert_manager.as_ref();
 
-  let Some(claimed_build) = repo::builds::start(pool, build.id).await? else {
+  let claimed_build = if adopting {
+    build.clone()
+  } else if let Some(claimed) = repo::builds::start(pool, build.id).await? {
+    claimed
+  } else {
     tracing::debug!(build_id = %build.id, "Build already claimed, skipping");
     return Ok(());
   };
@@ -1131,6 +1236,11 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
   let live_log_path =
     log_config.log_dir.join(format!("{}.active.log", build.id));
   let _ = fs::create_dir_all(&log_config.log_dir).await;
+  // A reattached build keeps the log its agent sent before the restart, and
+  // a fresh one starts over the log of a requeued attempt.
+  if !adopting {
+    let _ = fs::remove_file(&live_log_path).await;
+  }
 
   let cache_upload_enabled_s3 =
     presigned_s3_upload_available(cache_upload_config);
@@ -1138,6 +1248,7 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
   let result = match venue {
     dispatch::ExecutionReservation::Agent { meta, snap, slot } => {
       let opts = dispatch::AgentDispatch {
+        draining: &draining,
         timeout,
         max_silent_time,
         extra_nix_args: &build_extra_nix_args,
@@ -1146,7 +1257,8 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
         fail_build_on_upload_error: cache_upload_config
           .fail_build_on_upload_error,
       };
-      if let Some(r) = dispatch::run_on_agent(
+      let parked = Parked::new(&parked_builds, build.id);
+      let agent_result = dispatch::run_on_agent(
         &meta,
         &snap,
         slot,
@@ -1155,10 +1267,15 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
         drv_path,
         &live_log_path,
         &opts,
+        adopting,
       )
-      .await
-      {
+      .await;
+      drop(parked);
+      if let Some(r) = agent_result {
         Ok(Some(r))
+      } else if draining.is_cancelled() {
+        // The agent keeps building, and the next runner reattaches it.
+        return Ok(());
       } else if let Ok(permit) =
         Arc::clone(&worker_semaphore).try_acquire_owned()
       {

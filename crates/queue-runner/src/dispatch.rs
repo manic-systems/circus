@@ -25,6 +25,7 @@ use tokio::{
   sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, oneshot},
   time::sleep,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
   builder::BuildResult,
@@ -253,6 +254,9 @@ fn strategy_order(
 }
 
 pub struct AgentDispatch<'a> {
+  /// Cancelled once the runner shuts down, which leaves agent builds running
+  /// for the next runner to reattach.
+  pub draining:                   &'a CancellationToken,
   pub timeout:                    Duration,
   pub max_silent_time:            Duration,
   pub extra_nix_args:             &'a [String],
@@ -493,6 +497,7 @@ pub async fn run_on_agent(
   drv_path: &str,
   live_log_path: &Path,
   opts: &AgentDispatch<'_>,
+  adopt: bool,
 ) -> Option<BuildResult> {
   let (tx, rx) = oneshot::channel();
   let presigned_upload = opts.cache_upload_enabled_s3.then(|| {
@@ -517,6 +522,7 @@ pub async fn run_on_agent(
     log_path: live_log_path.to_path_buf(),
     presigned_upload,
     reservation: slot,
+    adopt,
     completion: tx,
   };
   if meta.tx.send(cmd).is_err() {
@@ -611,6 +617,11 @@ pub async fn run_on_agent(
     ) => Some(transient(1, error_message)),
     Ok(DispatchResult::OomKilled(error_message)) => {
       Some(transient(-9, error_message))
+    },
+    Ok(DispatchResult::Disconnected) | Err(_)
+      if opts.draining.is_cancelled() =>
+    {
+      None
     },
     Ok(DispatchResult::Disconnected) | Err(_) => {
       tracing::warn!(name = %snap.name, "agent disconnected mid-build; falling back");

@@ -109,6 +109,7 @@ pub struct ProjectBuildSummaryParams<T1: crate::StringSql, T2: crate::ArraySql<I
 pub struct ResetOrphanedParams<T1: crate::ArraySql<Item = uuid::Uuid>> {
     pub older_than_secs: i64,
     pub excluded_ids: T1,
+    pub reset_agent_builds: bool,
 }
 #[derive(Debug)]
 pub struct ListFilteredParams<T1: crate::StringSql, T2: crate::StringSql, T3: crate::StringSql> {
@@ -3125,7 +3126,7 @@ impl GetStatsStmt {
 pub struct ResetOrphanedStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn reset_orphaned() -> ResetOrphanedStmt {
     ResetOrphanedStmt(
-        "UPDATE builds SET status = 'pending', started_at = NULL, effective_features = NULL WHERE status = 'running' AND started_at < NOW() - make_interval(secs => $1::bigint) AND NOT (id = ANY($2))",
+        "UPDATE builds SET status = 'pending', started_at = NULL, effective_features = NULL WHERE status = 'running' AND started_at < NOW() - make_interval(secs => $1::bigint) AND NOT (id = ANY($2)) AND (agent_machine_id IS NULL OR $3::bool)",
         None,
     )
 }
@@ -3142,9 +3143,10 @@ impl ResetOrphanedStmt {
         client: &'c C,
         older_than_secs: &'a i64,
         excluded_ids: &'a T1,
+        reset_agent_builds: &'a bool,
     ) -> Result<u64, tokio_postgres::Error> {
         client
-            .execute(self.0, &[older_than_secs, excluded_ids])
+            .execute(self.0, &[older_than_secs, excluded_ids, reset_agent_builds])
             .await
     }
 }
@@ -3167,7 +3169,12 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::ArraySql<Item = uuid::Uuid>>
     ) -> std::pin::Pin<
         Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
     > {
-        Box::pin(self.bind(client, &params.older_than_secs, &params.excluded_ids))
+        Box::pin(self.bind(
+            client,
+            &params.older_than_secs,
+            &params.excluded_ids,
+            &params.reset_agent_builds,
+        ))
     }
 }
 pub struct ListPendingWithFailedDepsStmt(&'static str, Option<tokio_postgres::Statement>);

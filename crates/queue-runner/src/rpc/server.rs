@@ -62,7 +62,7 @@ use super::{
   AgentPool,
   log_sink::LogSinkImpl,
   output_sink::OutputSinkImpl,
-  pool::{AgentMeta, DispatchCommand, DispatchResult, ReserveError},
+  pool::{Adoption, AgentMeta, DispatchCommand, DispatchResult, ReserveError},
   result_sink::{BuildOutcomeKind, ResultSinkImpl},
   session::SessionImpl,
 };
@@ -630,6 +630,15 @@ impl runner::Server for RunnerImpl {
       let pr = params.get()?;
       let info = pr.get_info()?;
       let builder_cap: builder::Client = pr.get_builder()?;
+      let inflight = read_bounded_text_list(
+        info.get_inflight()?,
+        "agent.inflight",
+        MAX_AGENT_MAX_JOBS,
+        36,
+      )?
+      .iter()
+      .map(|id| parse_uuid_param(id, "agent.inflight"))
+      .collect::<Result<Vec<Uuid>, _>>()?;
 
       let machine_id_str = info.get_machine_id()?.to_str()?;
       let claimed =
@@ -875,6 +884,14 @@ impl runner::Server for RunnerImpl {
       }
       tracing::info!(name = %name, ?machine_id, "agent registered");
 
+      if !inflight.is_empty() {
+        tokio::task::spawn_local(reclaim_inflight(
+          builder_cap.clone(),
+          Arc::clone(&meta),
+          Arc::clone(&pool),
+          inflight,
+        ));
+      }
       tokio::task::spawn_local(run_dispatch_pump(
         builder_cap,
         Arc::downgrade(&meta),
@@ -1511,6 +1528,41 @@ fn compression_ext(compression: &str) -> &'static str {
   }
 }
 
+/// Hands the worker pool each build a reconnecting agent still runs, and aborts
+/// the ones it does not take back.
+#[expect(clippy::future_not_send, reason = "capnp future")]
+async fn reclaim_inflight(
+  builder_cap: builder::Client,
+  meta: Arc<AgentMeta>,
+  pool: Arc<AgentPool>,
+  inflight: Vec<Uuid>,
+) {
+  for build_id in inflight {
+    let adopted = match meta.try_acquire_slot() {
+      Some(slot) => {
+        let (reply, accepted) = oneshot::channel();
+        let adoption = Adoption {
+          build_id,
+          meta: Arc::clone(&meta),
+          slot,
+          reply,
+        };
+        pool.adopt(adoption).is_ok() && accepted.await.unwrap_or(false)
+      },
+      None => false,
+    };
+    if adopted {
+      continue;
+    }
+    tracing::info!(%build_id, agent = %meta.name, "aborting a build no runner holds");
+    let mut req = builder_cap.abort_request();
+    req.get().set_build_id(build_id.to_string().as_str());
+    if let Err(e) = req.send().promise.await {
+      tracing::debug!(%build_id, "abort of an unclaimed build failed: {e}");
+    }
+  }
+}
+
 /// The meta is [`Weak`] so that removing the agent drops the sender for `rx`.
 #[expect(clippy::future_not_send, reason = "capnp future")]
 async fn run_dispatch_pump(
@@ -1584,49 +1636,66 @@ async fn dispatch_one(
     capnp_rpc::new_client::<output_sink::Client, _>(sink)
   });
 
-  let mut req = builder_cap.assign_request();
-  {
-    let mut p = req.get();
+  let sent = if cmd.adopt {
+    let mut req = builder_cap.reattach_request();
     {
-      let mut job = p.reborrow().init_job();
-      let build_id_str = cmd.build_id.to_string();
-      job.set_build_id(build_id_str.as_str());
-      job.set_drv_path(cmd.drv_path.as_str());
-      // Where the agent substitutes the drv closure from.
-      if let Some(url) = cfg.cache_substituter.as_deref() {
-        job.set_cache_substituter(url);
-      }
-      if let Some(key) = cfg.cache_public_key.as_deref() {
-        job.set_cache_public_key(key);
-      }
-      if output_cap.is_some() {
-        job.set_output_token(output_token.as_str());
-      }
-      job.set_max_log_size(cmd.max_log_size);
-      job.set_max_silent_time(cmd.max_silent_time);
-      job.set_build_timeout(cmd.build_timeout);
-      let mut args = job
-        .reborrow()
-        .init_extra_nix_args(cmd.extra_args.len() as u32);
-      for (i, a) in cmd.extra_args.iter().enumerate() {
-        args.set(i as u32, a.as_str());
-      }
-      if let Some(upload) = cmd.presigned_upload.as_ref() {
-        let mut opts = job.reborrow().init_presigned_upload();
-        opts.set_upload_debug_info(false);
-        opts.set_compression(upload.compression.as_str());
-        opts.set_compression_level(0);
-        opts.set_fail_build_on_upload_error(upload.fail_build_on_upload_error);
+      let mut p = req.get();
+      p.set_build_id(cmd.build_id.to_string().as_str());
+      p.set_log(log_cap);
+      p.set_result(result_cap);
+      if let Some(output_cap) = output_cap {
+        p.set_output(output_cap);
+        p.set_output_token(output_token.as_str());
       }
     }
-    p.set_log(log_cap);
-    p.set_result(result_cap);
-    if let Some(output_cap) = output_cap {
-      p.set_output(output_cap);
+    req.send().promise.await.map(drop)
+  } else {
+    let mut req = builder_cap.assign_request();
+    {
+      let mut p = req.get();
+      {
+        let mut job = p.reborrow().init_job();
+        let build_id_str = cmd.build_id.to_string();
+        job.set_build_id(build_id_str.as_str());
+        job.set_drv_path(cmd.drv_path.as_str());
+        // Where the agent substitutes the drv closure from.
+        if let Some(url) = cfg.cache_substituter.as_deref() {
+          job.set_cache_substituter(url);
+        }
+        if let Some(key) = cfg.cache_public_key.as_deref() {
+          job.set_cache_public_key(key);
+        }
+        if output_cap.is_some() {
+          job.set_output_token(output_token.as_str());
+        }
+        job.set_max_log_size(cmd.max_log_size);
+        job.set_max_silent_time(cmd.max_silent_time);
+        job.set_build_timeout(cmd.build_timeout);
+        let mut args = job
+          .reborrow()
+          .init_extra_nix_args(cmd.extra_args.len() as u32);
+        for (i, a) in cmd.extra_args.iter().enumerate() {
+          args.set(i as u32, a.as_str());
+        }
+        if let Some(upload) = cmd.presigned_upload.as_ref() {
+          let mut opts = job.reborrow().init_presigned_upload();
+          opts.set_upload_debug_info(false);
+          opts.set_compression(upload.compression.as_str());
+          opts.set_compression_level(0);
+          opts
+            .set_fail_build_on_upload_error(upload.fail_build_on_upload_error);
+        }
+      }
+      p.set_log(log_cap);
+      p.set_result(result_cap);
+      if let Some(output_cap) = output_cap {
+        p.set_output(output_cap);
+      }
     }
-  }
+    req.send().promise.await.map(drop)
+  };
 
-  if let Err(e) = req.send().promise.await {
+  if let Err(e) = sent {
     tracing::warn!(build_id = %cmd.build_id, "assign call failed: {e}");
     meta.active_builds.write().remove(&cmd.build_id);
     cfg.forget_uploads_for(machine_id, cmd.build_id);
