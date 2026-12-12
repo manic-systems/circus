@@ -282,7 +282,8 @@ UPDATE builds
 SET status = 'pending', started_at = NULL, effective_features = NULL
 WHERE status = 'running'
   AND started_at < NOW() - make_interval(secs => :older_than_secs::bigint)
-  AND NOT (id = ANY(:excluded_ids));
+  AND NOT (id = ANY(:excluded_ids))
+  AND (agent_machine_id IS NULL OR :reset_agent_builds::bool);
 
 --! list_pending_with_failed_deps : BuildRow
 SELECT DISTINCT b.*

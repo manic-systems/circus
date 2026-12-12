@@ -53,6 +53,8 @@ pub struct DispatchCommand {
   /// Keep the agent slot reservation with the command so failed handoff and
   /// connection-task cleanup use the same release path.
   pub reservation:      SlotGuard,
+  /// Rebind a build the agent already runs instead of assigning a new one.
+  pub adopt:            bool,
   /// Completion signal: the per-connection task sends the outcome here
   /// after the agent reports via `ResultSink`. Some scheduler errors are
   /// also surfaced here (queue full, connection closed mid-dispatch).
@@ -206,6 +208,11 @@ impl AgentMeta {
   }
 
   #[must_use]
+  pub fn current_snapshot(&self) -> AgentSnapshot {
+    self.snapshot(self.current_jobs.load(Ordering::Relaxed))
+  }
+
+  #[must_use]
   pub fn snapshot(&self, current_jobs: u32) -> AgentSnapshot {
     let hb = *self.heartbeat.read();
     AgentSnapshot {
@@ -303,11 +310,35 @@ impl AgentSnapshot {
   }
 }
 
-#[derive(Default)]
 pub struct AgentPool {
   inner:       RwLock<HashMap<Uuid, Arc<AgentMeta>>>,
   /// Machines whose registration is between its checks and its insert.
   registering: parking_lot::Mutex<HashSet<Uuid>>,
+  adoptions:   mpsc::UnboundedSender<Adoption>,
+  adopted:     parking_lot::Mutex<Option<mpsc::UnboundedReceiver<Adoption>>>,
+}
+
+impl Default for AgentPool {
+  fn default() -> Self {
+    let (adoptions, adopted) = mpsc::unbounded_channel();
+    Self {
+      inner: RwLock::default(),
+      registering: parking_lot::Mutex::default(),
+      adoptions,
+      adopted: parking_lot::Mutex::new(Some(adopted)),
+    }
+  }
+}
+
+/// A build a reconnecting agent still runs from before the runner restarted,
+/// handed from the RPC thread to the worker pool to see through.
+pub struct Adoption {
+  pub build_id: Uuid,
+  pub meta:     Arc<AgentMeta>,
+  pub slot:     SlotGuard,
+  /// `false` when the database no longer holds the build as running on this
+  /// agent, so the RPC side aborts it.
+  pub reply:    tokio::sync::oneshot::Sender<bool>,
 }
 
 // Hand-rolled to avoid requiring Debug on AgentMeta's mpsc sender.
@@ -321,7 +352,7 @@ impl std::fmt::Debug for AgentPool {
       .field("len", &g.len())
       .field("machine_ids", &g.keys().collect::<Vec<_>>())
       .field("registering", &registering)
-      .finish()
+      .finish_non_exhaustive()
   }
 }
 
@@ -366,6 +397,21 @@ impl AgentPool {
   #[must_use]
   pub fn new() -> Arc<Self> {
     Arc::new(Self::default())
+  }
+
+  /// Queue a reattached build for the worker pool.
+  ///
+  /// # Errors
+  ///
+  /// Hands the adoption back once the worker pool stopped listening, during
+  /// shutdown.
+  pub fn adopt(&self, adoption: Adoption) -> Result<(), Adoption> {
+    self.adoptions.send(adoption).map_err(|e| e.0)
+  }
+
+  /// The worker pool's end of [`Self::adopt`]. `None` after the first call.
+  pub fn take_adoptions(&self) -> Option<mpsc::UnboundedReceiver<Adoption>> {
+    self.adopted.lock().take()
   }
 
   /// Reserve `machine_id` for a registration authenticated as the given

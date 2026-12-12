@@ -23,16 +23,31 @@ use crate::{
   worker::{ActiveBuilds, WorkerPool},
 };
 
+/// How long a restarted runner waits for agents to reconnect and reattach the
+/// builds they kept running before it requeues them.
+const AGENT_REATTACH_GRACE: Duration = Duration::from_mins(10);
+
 /// Reset builds left in `running` from a crashed runner. Builds older
 /// than 5 minutes in `running` are assumed orphaned.
-async fn reset_orphaned_builds(pool: &PgPool, active_builds: &ActiveBuilds) {
+async fn reset_orphaned_builds(
+  pool: &PgPool,
+  active_builds: &ActiveBuilds,
+  reset_agent_builds: bool,
+) {
   // Builds claimed after this snapshot stay under the age threshold anyway.
   let active_ids = active_builds
     .iter()
     .map(|entry| *entry.key())
     .collect::<Vec<Uuid>>();
 
-  match repo::builds::reset_orphaned_excluding(pool, 300, &active_ids).await {
+  match repo::builds::reset_orphaned_excluding(
+    pool,
+    300,
+    &active_ids,
+    reset_agent_builds,
+  )
+  .await
+  {
     Ok(count) if count > 0 => {
       tracing::warn!(count, "Reset orphaned builds back to pending");
     },
@@ -378,16 +393,22 @@ pub async fn run(
   failed_paths_cache: bool,
   unsupported_timeout: Option<Duration>,
 ) -> misstep::Result<()> {
-  let mut last_orphan_reset = tokio::time::Instant::now();
+  let started = tokio::time::Instant::now();
+  let mut last_orphan_reset = started;
   let orphan_reset_interval = Duration::from_mins(1);
   let mut closure_publications: JoinSet<()> = JoinSet::new();
-  reset_orphaned_builds(&pool, worker_pool.active_builds()).await;
+  reset_orphaned_builds(&pool, worker_pool.active_builds(), false).await;
   prune_stale_ephemeral_sessions(&pool).await;
 
   loop {
     reap_closure_publications(&mut closure_publications);
     if last_orphan_reset.elapsed() >= orphan_reset_interval {
-      reset_orphaned_builds(&pool, worker_pool.active_builds()).await;
+      reset_orphaned_builds(
+        &pool,
+        worker_pool.active_builds(),
+        started.elapsed() >= AGENT_REATTACH_GRACE,
+      )
+      .await;
       prune_stale_ephemeral_sessions(&pool).await;
       last_orphan_reset = tokio::time::Instant::now();
     }

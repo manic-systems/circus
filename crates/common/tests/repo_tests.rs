@@ -1943,7 +1943,7 @@ async fn test_reset_orphaned_excludes_active_builds() {
     .unwrap();
 
   let reset_count =
-    repo::builds::reset_orphaned_excluding(&pool, 3600, &[active.id])
+    repo::builds::reset_orphaned_excluding(&pool, 3600, &[active.id], true)
       .await
       .expect("reset orphaned excluding active");
   assert!(reset_count >= 1);

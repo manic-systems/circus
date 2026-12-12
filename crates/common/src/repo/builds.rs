@@ -855,7 +855,9 @@ pub async fn get_stats(pool: &PgPool) -> Result<BuildStats> {
 }
 
 /// Reset builds that were left in 'running' state, excluding IDs that are
-/// known to still be active in the current runner process.
+/// known to still be active in the current runner process. Builds on an agent
+/// stay unless `reset_agent_builds`, so a restarted runner can wait for their
+/// agents to reattach them.
 ///
 /// # Errors
 ///
@@ -864,11 +866,17 @@ pub async fn reset_orphaned_excluding(
   pool: &PgPool,
   older_than_secs: i64,
   excluded_ids: &[Uuid],
+  reset_agent_builds: bool,
 ) -> Result<u64> {
   let client = pool.get().await?;
   Ok(
     q::reset_orphaned()
-      .bind(&client, &older_than_secs, &excluded_ids)
+      .bind(
+        &client,
+        &older_than_secs,
+        &excluded_ids,
+        &reset_agent_builds,
+      )
       .await?,
   )
 }
@@ -885,7 +893,7 @@ pub async fn reset_orphaned(
   pool: &PgPool,
   older_than_secs: i64,
 ) -> Result<u64> {
-  reset_orphaned_excluding(pool, older_than_secs, &[]).await
+  reset_orphaned_excluding(pool, older_than_secs, &[], true).await
 }
 
 /// List builds with optional `evaluation_id`, status, system, and `job_name`

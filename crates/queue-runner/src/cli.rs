@@ -12,7 +12,7 @@ use circus_common::{
   database::Database,
   gc_roots,
   log_storage::PARTIAL_LOG_PREFIX,
-  models::AuthKind,
+  models::{AuthKind, BuildStatus},
   repo,
 };
 use circus_config::{
@@ -149,11 +149,11 @@ where
   // Ensure the work directory exists
   tokio::fs::create_dir_all(&work_dir).await?;
 
-  // Clean up orphaned active logs from previous crashes
-  cleanup_stale_logs(&log_config.log_dir).await;
-
   let database_url = config.database.url.clone();
   let db = Database::new(config.database).await?;
+
+  // Clean up orphaned active logs from previous crashes
+  cleanup_stale_logs(&log_config.log_dir, db.pool()).await;
 
   // Crash recovery for builder_sessions.connected: rows from any
   // previous runner instance are stale once we boot. The RPC accept
@@ -217,6 +217,15 @@ where
   }
 
   let worker_pool_for_drain = Arc::clone(&worker_pool);
+
+  if let Some(mut adoptions) = agent_pool.take_adoptions() {
+    let worker_pool = Arc::clone(&worker_pool);
+    tokio::spawn(async move {
+      while let Some(adoption) = adoptions.recv().await {
+        worker_pool.adopt(adoption);
+      }
+    });
+  }
 
   let wakeup = Arc::new(tokio::sync::Notify::new());
   let listener_handle = circus_common::pg_notify::spawn_listener(
@@ -507,11 +516,27 @@ fn run_rpc_thread(
   rt.block_on(local.run_until(rpc::serve(server_cfg, pool, db_pool)))
 }
 
-async fn cleanup_stale_logs(log_dir: &Path) {
+async fn cleanup_stale_logs(log_dir: &Path, pool: &circus_common::PgPool) {
   if let Ok(mut entries) = tokio::fs::read_dir(log_dir).await {
     while let Ok(Some(entry)) = entries.next_entry().await {
       let file_name = entry.file_name();
       let name = file_name.to_string_lossy();
+      // An agent may still run the build and reattach it to this runner.
+      let on_agent = match name
+        .strip_suffix(".active.log")
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+      {
+        Some(id) => {
+          repo::builds::get(pool, id).await.is_ok_and(|build| {
+            build.status == BuildStatus::Running
+              && build.agent_machine_id.is_some()
+          })
+        },
+        None => false,
+      };
+      if on_agent {
+        continue;
+      }
       if name.ends_with(".active.log") || name.starts_with(PARTIAL_LOG_PREFIX) {
         let _ = tokio::fs::remove_file(entry.path()).await;
         tracing::info!("Removed stale log: {}", entry.path().display());
