@@ -414,6 +414,9 @@ fn num_cpus() -> usize {
 const HEARTBEAT_MISSES: u32 = 3;
 const DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 
+/// Frees the job slot when a runner stops acking output chunks.
+const OUTPUT_WRITE_TIMEOUT: Duration = Duration::from_mins(5);
+
 fn spawn_heartbeat(
   session: agent_session::Client,
   interval: Duration,
@@ -1150,10 +1153,9 @@ async fn export_chunk(
     if send > 0 {
       let mut req = target.write_request();
       req.get().set_chunk(&buf[..send]);
-      req
-        .send()
-        .promise
+      tokio::time::timeout(OUTPUT_WRITE_TIMEOUT, req.send().promise)
         .await
+        .map_err(|_| report!("runner stopped acknowledging output chunks"))?
         .map_err(|e| report!("stream output closure: {e}"))?;
     }
     buf.copy_within(send..len, 0);
