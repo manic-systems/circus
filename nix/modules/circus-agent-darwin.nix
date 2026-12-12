@@ -89,6 +89,8 @@ in {
         WorkingDirectory = toString cfg.settings.agent.work_dir;
         StandardOutPath = "${toString cfg.settings.agent.work_dir}/stdout.log";
         StandardErrorPath = "${toString cfg.settings.agent.work_dir}/stderr.log";
+        SoftResourceLimits.NumberOfFiles = 1048576;
+        HardResourceLimits.NumberOfFiles = 1048576;
         EnvironmentVariables = {
           PATH = "${lib.makeBinPath [pkgs.coreutils]}:${nixBin}";
           RUST_LOG = "info";
