@@ -180,9 +180,11 @@ The flow is as follows
    paths the runner lacks and streams only those through `OutputSink`. The
    runner first substitutes what its own caches have. Transfers over 8 MiB open
    a separate connection and fetch the sink with `openOutputSink` and the job's
-   `outputToken`, so one lossy TCP flow does not throttle every build. For S3
-   presigned uploads, `output` is null and the agent uploads compressed NAR
-   files directly to S3.
+   `outputToken`, so one lossy TCP flow does not throttle every build. Closing
+   the sink imports and validates the streamed paths in a temporary store; the
+   runner promotes them to its main store only after the build reports success.
+   For S3 presigned uploads, `output` is null and the agent uploads compressed
+   NAR files directly to S3.
 7. The agent calls `session.heartbeat(ping)` every N seconds with load averages,
    memory, store/build-dir free, current job count, and PSI (`cpuAvg10`,
    `memAvg10`, `ioAvg10`). The runner uses these to gate subsequent dispatch
@@ -201,7 +203,8 @@ The flow is as follows
    `notifyUploadComplete`. The runner verifies the upload was presigned for that
    live build/path, fetches the uploaded object back from S3, verifies the
    compressed file hash/size, decompresses it, recomputes the canonical NAR
-   hash/size, and only then signs and persists narinfo. Expected-upload state is
+   hash/size, and signs the narinfo. Signed narinfos are persisted only after
+   the build reports success. Expected-upload state and unpublished narinfos are
    cleared when the build completes or disconnects.
 
 ## Scheduling
@@ -696,13 +699,30 @@ Operational notes:
   faulty or malicious.
 - `ResultSink.report` is one-shot. A duplicate final result is rejected and does
   not update agent success/failure counters a second time.
+- Streamed outputs (`OutputSink`, 64 GiB cap) import into a temporary store
+  under `<work_dir>/imports` before promotion. Imports run without network,
+  daemon, or signing-key access under `bwrap` on Linux (requires unprivileged
+  user namespaces) or `sandbox-exec` on macOS; without isolation, streamed
+  builds fail while S3 uploads still work. Staging takes ~2x the streamed size,
+  cleans up on finish or restart, and enforces a 10m timeout per Nix command
+  plus 10m grace past `build_timeout`.
+- Only outputs of the derivation graph may be imported, and paths the runner
+  already has are pre-registered from its DB so agents cannot overwrite them.
+  Every streamed path must be reachable from the build's outputs with a complete
+  closure, and a success report fails unless a validated import ran or every
+  output is already present.
 - Presigned uploads are tied to the registered connection, active build ID,
   store path, NAR hash, NAR size, compression and S3 object path.
   `notifyUploadComplete` fails if any of those values differ from the presigned
   request. Before signing narinfo, the runner fetches the uploaded object,
   verifies file hash/size, recomputes the uncompressed NAR hash/size, and
-  rejects mismatches without persisting anything. Pending upload expectations
-  are discarded when the dispatch finishes.
+  rejects mismatches without persisting anything. It also scans the NAR for
+  every output and input source of the build graph, and rejects the upload
+  unless the hashes found equal the declared references. Outputs registered
+  under `unsafeDiscardReferences` may mention undeclared paths. The runner sets
+  the deriver itself and accepts a content address only for fixed-output builds.
+  Verified narinfos stay unpublished until the build reports success, so a
+  failed build leaves nothing in the cache.
 - OIDC-authenticated agents only receive trusted-ref builds. PR/MR evaluations
   and jobsets without a concrete branch stay on persistent agents or local
   builds. Ephemeral lifecycle alone does not make an internal

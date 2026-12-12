@@ -1,20 +1,34 @@
-//! `OutputSink` pipes a build's output closure into `nix-store --import` on the
-//! runner. `close` resolves once the import child exits, so the agent can await
-//! it before reporting.
+//! `OutputSink` stages streamed build outputs in an isolated temporary store.
+//! Dispatch promotes them only after the agent reports success and cancels
+//! the sink when the job finishes, even if the agent retains its capability.
 
-use std::{collections::HashSet, process::Stdio, sync::Arc, time::Duration};
+use std::{
+  collections::HashSet,
+  path::Path,
+  process::Stdio,
+  sync::Arc,
+  time::Duration,
+};
 
 use capnp::capability::Promise;
 use circus_proto::{limits, output_sink};
+use misstep::{bail, ensure, report};
 use tokio::{
+  fs::File,
   io::AsyncWriteExt as _,
-  process::{Child, ChildStdin, Command},
+  process::Command,
   sync::{Mutex, Semaphore},
+  time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
   dispatch::{invalid_store_paths, try_read_drv_outputs},
-  rpc::server::read_bounded_text_list,
+  rpc::{
+    import_sandbox::ImportSandbox,
+    import_store::ImportStore,
+    server::read_bounded_text_list,
+  },
 };
 
 #[derive(Clone)]
@@ -27,45 +41,145 @@ struct Inner {
   drv_path: String,
   is_fod:   bool,
   state:    Mutex<State>,
+  cancel:   CancellationToken,
 }
 
-struct State {
-  child:  Option<Child>,
-  stdin:  Option<ChildStdin>,
-  closed: bool,
-  total:  u64,
+enum State {
+  Receiving {
+    store:   ImportStore,
+    archive: File,
+    total:   u64,
+  },
+  Closing,
+  Ready {
+    store: ImportStore,
+    paths: Vec<String>,
+  },
+  Finished,
 }
 
 impl OutputSinkImpl {
-  #[must_use]
-  pub fn new(build_id: String, drv_path: String, is_fod: bool) -> Self {
-    Self {
+  pub(crate) async fn new(
+    sandbox: Arc<ImportSandbox>,
+    import_dir: &Path,
+    build_id: String,
+    drv_path: String,
+    is_fod: bool,
+  ) -> misstep::Result<Self> {
+    let cancel = CancellationToken::new();
+    let store =
+      ImportStore::new(sandbox, import_dir, &drv_path, cancel.clone()).await?;
+    let archive = File::create(store.archive_path()).await?;
+    Ok(Self {
       inner: Arc::new(Inner {
         build_id,
         drv_path,
         is_fod,
-        state: Mutex::new(State {
-          child:  None,
-          stdin:  None,
-          closed: false,
-          total:  0,
+        state: Mutex::new(State::Receiving {
+          store,
+          archive,
+          total: 0,
         }),
+        cancel,
       }),
+    })
+  }
+
+  pub(crate) async fn promote(&self) -> misstep::Result<()> {
+    let previous =
+      std::mem::replace(&mut *self.inner.state.lock().await, State::Finished);
+    match previous {
+      State::Ready { store, paths } => store.promote(&paths).await,
+      State::Receiving {
+        store, total: 0, ..
+      } => store.ensure_outputs_present().await,
+      State::Receiving { .. } | State::Closing | State::Finished => {
+        self.inner.cancel.cancel();
+        bail!("agent reported success without a validated output import")
+      },
     }
   }
-}
 
-fn spawn_import() -> std::io::Result<(Child, ChildStdin)> {
-  let mut child = Command::new("nix-store")
-    .arg("--import")
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null())
-    .stderr(Stdio::inherit())
-    .spawn()?;
-  let stdin = child.stdin.take().ok_or_else(|| {
-    std::io::Error::other("nix-store --import produced no stdin")
-  })?;
-  Ok((child, stdin))
+  pub(crate) async fn discard(&self) {
+    self.inner.cancel.cancel();
+    *self.inner.state.lock().await = State::Finished;
+  }
+
+  async fn write_chunk(&self, chunk: &[u8]) -> misstep::Result<()> {
+    let mut state = self.inner.state.lock().await;
+    let State::Receiving { archive, total, .. } = &mut *state else {
+      bail!("output sink is closed");
+    };
+    let write = async {
+      ensure!(
+        chunk.len() <= limits::MAX_NAR_CHUNK_BYTES,
+        "output chunk exceeds the size limit"
+      );
+      *total = total.saturating_add(chunk.len() as u64);
+      ensure!(
+        *total <= limits::MAX_IMPORT_TOTAL_BYTES,
+        "output closure exceeds the size limit"
+      );
+      timeout(Duration::from_mins(1), archive.write_all(chunk))
+        .await
+        .map_err(|_| report!("writing the staged archive timed out"))??;
+      Ok(())
+    };
+    let result = tokio::select! {
+      result = write => result,
+      () = self.inner.cancel.cancelled() => Err(report!("output import was cancelled")),
+    };
+    if result.is_err() {
+      *state = State::Finished;
+      drop(state);
+      self.inner.cancel.cancel();
+    }
+    result
+  }
+
+  async fn close_import(&self) -> misstep::Result<()> {
+    let (store, mut archive) = {
+      let mut state = self.inner.state.lock().await;
+      match std::mem::replace(&mut *state, State::Closing) {
+        State::Receiving {
+          store,
+          archive,
+          total,
+        } if total > 0 => (store, archive),
+        State::Receiving { .. } => {
+          *state = State::Finished;
+          drop(state);
+          bail!("agent returned an empty output stream");
+        },
+        other => {
+          *state = other;
+          drop(state);
+          bail!("output sink is closed");
+        },
+      }
+    };
+    let validated = async {
+      timeout(Duration::from_mins(1), archive.flush())
+        .await
+        .map_err(|_| report!("flushing the staged archive timed out"))??;
+      drop(archive);
+      store.validate().await
+    }
+    .await;
+
+    // `discard` cancels before locking, so check under the lock to serialize.
+    let mut state = self.inner.state.lock().await;
+    let (next, result) = match validated {
+      _ if self.inner.cancel.is_cancelled() => {
+        (State::Finished, Err(report!("output import was cancelled")))
+      },
+      Ok(paths) => (State::Ready { store, paths }, Ok(())),
+      Err(error) => (State::Finished, Err(error)),
+    };
+    *state = next;
+    drop(state);
+    result
+  }
 }
 
 /// Caps concurrent substitutions so a burst of finishing builds does not fan
@@ -163,52 +277,18 @@ async fn realise(build_id: &str, paths: &[&String]) {
 
 #[allow(refining_impl_trait_internal, refining_impl_trait_reachable)]
 impl output_sink::Server for OutputSinkImpl {
-  #[expect(
-    clippy::significant_drop_tightening,
-    reason = "import child lock held across the chunk write"
-  )]
   fn write(
     self: capnp::capability::Rc<Self>,
     params: output_sink::WriteParams,
     _results: output_sink::WriteResults,
   ) -> Promise<(), capnp::Error> {
-    let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
-      let pr = params.get()?;
-      let chunk = pr.get_chunk()?.to_vec();
-      if chunk.len() > limits::MAX_NAR_CHUNK_BYTES {
-        return Err(capnp::Error::failed(format!(
-          "output chunk too large: {} > {}",
-          chunk.len(),
-          limits::MAX_NAR_CHUNK_BYTES
-        )));
-      }
-
-      let mut state = inner.state.lock().await;
-      if state.closed {
-        return Err(capnp::Error::failed("output sink is closed".into()));
-      }
-      state.total = state.total.saturating_add(chunk.len() as u64);
-      if state.total > limits::MAX_IMPORT_TOTAL_BYTES {
-        return Err(capnp::Error::failed(format!(
-          "imported closure exceeds {} bytes for build {}",
-          limits::MAX_IMPORT_TOTAL_BYTES,
-          inner.build_id
-        )));
-      }
-      if state.child.is_none() {
-        let (child, stdin) = spawn_import().map_err(|e| {
-          capnp::Error::failed(format!("spawn nix-store --import: {e}"))
-        })?;
-        state.child = Some(child);
-        state.stdin = Some(stdin);
-      }
-      if let Some(stdin) = state.stdin.as_mut() {
-        stdin.write_all(&chunk).await.map_err(|e| {
-          capnp::Error::failed(format!("write to nix-store --import: {e}"))
-        })?;
-      }
-      Ok(())
+      let parameters = params.get()?;
+      let chunk = parameters.get_chunk()?;
+      self
+        .write_chunk(chunk)
+        .await
+        .map_err(|error| capnp::Error::failed(format!("{error:#}")))
     })
   }
 
@@ -217,30 +297,11 @@ impl output_sink::Server for OutputSinkImpl {
     _params: output_sink::CloseParams,
     _results: output_sink::CloseResults,
   ) -> Promise<(), capnp::Error> {
-    let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
-      let (child, stdin) = {
-        let mut state = inner.state.lock().await;
-        state.closed = true;
-        (state.child.take(), state.stdin.take())
-      };
-      // No chunk ever arrived
-      let Some(mut child) = child else {
-        return Ok(());
-      };
-
-      // Drop stdin to signal EOF so the import drains and exits.
-      drop(stdin);
-      let status = child.wait().await.map_err(|e| {
-        capnp::Error::failed(format!("wait for nix-store --import: {e}"))
-      })?;
-      if !status.success() {
-        return Err(capnp::Error::failed(format!(
-          "nix-store --import failed for build {} ({status})",
-          inner.build_id
-        )));
-      }
-      Ok(())
+      self
+        .close_import()
+        .await
+        .map_err(|error| capnp::Error::failed(format!("{error:#}")))
     })
   }
 
@@ -251,6 +312,9 @@ impl output_sink::Server for OutputSinkImpl {
   ) -> Promise<(), capnp::Error> {
     let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
+      if inner.cancel.is_cancelled() {
+        return Err(capnp::Error::failed("output sink is closed".into()));
+      }
       let paths = read_bounded_text_list(
         params.get()?.get_paths()?,
         "paths",

@@ -1008,7 +1008,7 @@ async fn report_result(
 }
 
 /// Stream the closure of `output_paths` to the runner's `OutputSink`. A
-/// successful return means the runner has imported it into its store.
+/// successful return means the runner has validated its staged copy.
 async fn export_outputs_to_sink(
   sink: &output_sink::Client,
   endpoint: &Endpoint,

@@ -10,8 +10,9 @@
 
 use std::{
   cell::RefCell,
-  collections::HashMap,
+  collections::{BTreeSet, HashMap, HashSet},
   net::{IpAddr, SocketAddr},
+  path::{Path, PathBuf},
   rc::Rc,
   sync::{Arc, Weak},
   time::Duration,
@@ -60,13 +61,19 @@ use x509_cert::{
 
 use super::{
   AgentPool,
+  import_sandbox::ImportSandbox,
+  import_store::{self, OutputGraph},
   log_sink::LogSinkImpl,
   output_sink::OutputSinkImpl,
   pool::{AgentMeta, DispatchCommand, DispatchResult, ReserveError},
   result_sink::{BuildOutcomeKind, ResultSinkImpl},
   session::SessionImpl,
+  upload_verify::UploadedNar,
 };
 use crate::rpc::pool::MAX_AGENT_MAX_JOBS;
+
+/// How long past `build_timeout` an agent has to return its outputs.
+const OUTPUT_RETURN_GRACE: Duration = Duration::from_mins(10);
 
 /// Connections that have not registered by then are closed.
 const REGISTER_DEADLINE: Duration = Duration::from_secs(30);
@@ -118,6 +125,9 @@ impl Drop for PeerSlot {
 #[derive(Clone)]
 pub struct ServerConfig {
   pub bind:               SocketAddr,
+  import_dir:             PathBuf,
+  /// Why streamed imports are unavailable when detection failed.
+  import_sandbox:         Result<Arc<ImportSandbox>, String>,
   /// Bearer credentials bound to a machine ID and agent name.
   pub auth_tokens:        Vec<RpcAgentToken>,
   /// Shared tokens that mint a machine ID and session token on
@@ -147,17 +157,33 @@ pub struct ServerConfig {
   pub cache_public_key:   Option<String>,
   /// OIDC verifier. `None` disables the OIDC auth path.
   pub oidc:               Option<Arc<super::oidc::OidcVerifier>>,
-  active_uploads: Arc<parking_lot::Mutex<HashMap<UploadKey, ExpectedUpload>>>,
+  uploads:                Arc<parking_lot::Mutex<HashMap<Uuid, BuildUploads>>>,
   /// `build_id` -> (`outputToken`, sink) for builds streaming outputs back.
   output_sinks:
     Arc<parking_lot::Mutex<HashMap<Uuid, (String, OutputSinkImpl)>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct UploadKey {
+/// Presigned uploads for one assigned build. Verified narinfos are published
+/// only once the build reports success.
+struct BuildUploads {
   machine_id: Uuid,
-  build_id:   Uuid,
-  store_path: String,
+  drv_path:   String,
+  is_fod:     bool,
+  outputs:    HashSet<String>,
+  referable:  Arc<BTreeSet<String>>,
+  discarded:  BTreeSet<String>,
+  expected:   HashMap<String, ExpectedUpload>,
+  verified:   Vec<VerifiedNarInfo>,
+}
+
+struct VerifiedNarInfo {
+  store_path:  String,
+  nar:         UploadedNar,
+  compression: String,
+  url:         String,
+  references:  Vec<String>,
+  sig:         Option<String>,
+  ca:          Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,7 +216,7 @@ impl ServerConfig {
   /// # Errors
   ///
   /// Returns the underlying error if TLS files are missing or invalid.
-  pub fn from_user(cfg: &RpcConfig) -> misstep::Result<Self> {
+  pub fn from_user(cfg: &RpcConfig, work_dir: &Path) -> misstep::Result<Self> {
     let bind = cfg
       .bind
       .parse::<SocketAddr>()
@@ -204,6 +230,14 @@ impl ServerConfig {
         })
       },
     };
+    // Runners whose agents all upload to S3 never stream outputs back.
+    let import_sandbox =
+      ImportSandbox::detect().map(Arc::new).map_err(|error| {
+        tracing::error!("streamed output imports are disabled: {error:#}");
+        format!("{error:#}")
+      });
+    let import_dir = work_dir.join("imports");
+    import_store::sweep_stale(&import_dir);
     if cfg.cache_public_key.is_some() && cfg.cache_substituter.is_none() {
       tracing::warn!(
         "[queue_runner.rpc] cache_public_key is set without \
@@ -218,6 +252,8 @@ impl ServerConfig {
 
     Ok(Self {
       bind,
+      import_dir,
+      import_sandbox,
       auth_tokens: cfg.auth_tokens.clone(),
       join_tokens: cfg.join_tokens.clone(),
       max_connections: cfg.max_connections,
@@ -230,7 +266,7 @@ impl ServerConfig {
       cache_substituter: cfg.cache_substituter.clone(),
       cache_public_key: cfg.cache_public_key.clone(),
       oidc,
-      active_uploads: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+      uploads: Arc::new(parking_lot::Mutex::new(HashMap::new())),
       output_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
     })
   }
@@ -265,10 +301,8 @@ impl ServerConfig {
     self
   }
 
-  fn forget_uploads_for(&self, machine_id: Uuid, build_id: Uuid) {
-    self.active_uploads.lock().retain(|key, _| {
-      key.machine_id != machine_id || key.build_id != build_id
-    });
+  fn forget_uploads_for(&self, build_id: Uuid) {
+    self.uploads.lock().remove(&build_id);
     self.output_sinks.lock().remove(&build_id);
   }
 }
@@ -1032,43 +1066,16 @@ impl runner::Server for RunnerImpl {
       let compression = self.cfg.upload_compression.clone();
       validate_upload_compression(&compression)?;
 
-      let meta = self.live_session(machine_id)?;
-      if !meta.active_builds.read().contains(&build_id) {
+      self.live_session(machine_id)?;
+      let mut uploads = self.cfg.uploads.lock();
+      let Some(build) = uploads
+        .get_mut(&build_id)
+        .filter(|build| build.machine_id == machine_id)
+      else {
         return Err(capnp::Error::failed(
-          "build_id is not active for this agent".into(),
+          "build_id has no presigned uploads for this agent".into(),
         ));
-      }
-
-      // Only the build drv outputs may be uploaded, else an agent could sign
-      // a narinfo for an arbitrary input-addressed path.
-      let drv_outputs: std::collections::HashSet<String> =
-        match circus_common::repo::builds::get(&self.db_pool, build_id).await {
-          Ok(build) => {
-            match crate::dispatch::try_read_drv_outputs(&build.drv_path).await {
-              Ok(outputs) if !outputs.is_empty() => {
-                outputs.into_iter().collect()
-              },
-              Ok(_) => {
-                return Err(capnp::Error::failed(format!(
-                  "derivation {} has no queryable outputs for upload \
-                   authorization",
-                  build.drv_path
-                )));
-              },
-              Err(e) => {
-                return Err(capnp::Error::failed(format!(
-                  "cannot query derivation outputs for upload authorization: \
-                   {e}"
-                )));
-              },
-            }
-          },
-          Err(e) => {
-            return Err(capnp::Error::failed(format!(
-              "cannot resolve build {build_id} for upload authorization: {e}"
-            )));
-          },
-        };
+      };
 
       let mut out = results.get().init_responses(req_list.len());
       for (i, req) in req_list.iter().enumerate() {
@@ -1085,7 +1092,9 @@ impl runner::Server for RunnerImpl {
           slot.set_error_message(msg.as_str());
           continue;
         }
-        if !drv_outputs.contains(&store_path) {
+        // Only the build drv outputs may be uploaded, else an agent could sign
+        // a narinfo for an arbitrary input-addressed path.
+        if !build.outputs.contains(&store_path) {
           slot.set_error_message(
             "store path is not an output of this build's derivation",
           );
@@ -1101,20 +1110,14 @@ impl runner::Server for RunnerImpl {
         let url = p.presign_put(&key, expiry);
         slot.set_nar_url(url.as_str());
         slot.set_nar_path(key.as_str());
-        self.cfg.active_uploads.lock().insert(
-          UploadKey {
-            machine_id,
-            build_id,
-            store_path: store_path.clone(),
-          },
-          ExpectedUpload {
-            nar_hash,
-            nar_size,
-            compression: compression.clone(),
-            nar_path: key,
-          },
-        );
+        build.expected.insert(store_path, ExpectedUpload {
+          nar_hash,
+          nar_size,
+          compression: compression.clone(),
+          nar_path: key,
+        });
       }
+      drop(uploads);
       Ok(())
     })
   }
@@ -1124,7 +1127,6 @@ impl runner::Server for RunnerImpl {
     params: runner::NotifyUploadCompleteParams,
     _results: runner::NotifyUploadCompleteResults,
   ) -> Promise<(), capnp::Error> {
-    let db_pool = self.db_pool.clone();
     let self_cfg = Arc::clone(&self.cfg);
     Promise::from_future(async move {
       let pr = params.get()?;
@@ -1140,10 +1142,6 @@ impl runner::Server for RunnerImpl {
       let file_size = info.get_file_size();
       let compression = info.get_compression()?.to_str()?.to_owned();
       let url = info.get_url()?.to_str()?.to_owned();
-      let deriver = {
-        let s = info.get_deriver()?.to_str()?;
-        (!s.is_empty()).then(|| s.to_owned())
-      };
       let references: Vec<String> = info
         .get_references()?
         .iter()
@@ -1164,17 +1162,6 @@ impl runner::Server for RunnerImpl {
       for reference in &references {
         validate_store_path(reference)?;
       }
-      if let Some(deriver) = &deriver {
-        validate_store_path(deriver)?;
-        if std::path::Path::new(deriver)
-          .extension()
-          .is_none_or(|extension| extension != "drv")
-        {
-          return Err(capnp::Error::failed(format!(
-            "deriver is not a derivation: {deriver}"
-          )));
-        }
-      }
       if let Some(ca) = &ca {
         validate_text_len("ca", ca, 1, limits::MAX_HASH_LEN)?;
         if !ca.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -1183,16 +1170,30 @@ impl runner::Server for RunnerImpl {
       }
 
       self.live_session(machine_id)?;
-      let key = UploadKey {
-        machine_id,
-        build_id,
-        store_path: store_path.clone(),
-      };
-      let Some(expected) = self_cfg.active_uploads.lock().get(&key).cloned()
-      else {
-        return Err(capnp::Error::failed(
-          "upload was not presigned for this session/build/path".into(),
-        ));
+      let (expected, referable, undeclared_rejected) = {
+        let uploads = self_cfg.uploads.lock();
+        let Some(build) = uploads
+          .get(&build_id)
+          .filter(|build| build.machine_id == machine_id)
+        else {
+          return Err(capnp::Error::failed(
+            "build_id has no presigned uploads for this agent".into(),
+          ));
+        };
+        let Some(expected) = build.expected.get(&store_path).cloned() else {
+          return Err(capnp::Error::failed(
+            "upload was not presigned for this session/build/path".into(),
+          ));
+        };
+        if ca.is_some() && !build.is_fod {
+          return Err(capnp::Error::failed(
+            "ca is only accepted for fixed-output derivations".into(),
+          ));
+        }
+        let referable = Arc::clone(&build.referable);
+        let undeclared_rejected = !build.discarded.contains(&store_path);
+        drop(uploads);
+        (expected, referable, undeclared_rejected)
       };
       if expected.nar_hash != nar_hash
         || expected.nar_size != nar_size
@@ -1219,6 +1220,8 @@ impl runner::Server for RunnerImpl {
           file_hash: (!file_hash.is_empty()).then(|| file_hash.clone()),
           file_size: (file_size > 0).then_some(file_size),
           references: references.clone(),
+          referable,
+          undeclared_rejected,
         },
       ))
       .await
@@ -1238,19 +1241,10 @@ impl runner::Server for RunnerImpl {
         "verified uploaded NAR"
       );
 
-      let file_hash_opt = Some(verified.file_hash.as_str());
-      let file_size_opt =
-        (compression != "none").then_some(verified.file_size as i64);
-      let project_id = repo::builds::project_id_for_build(&db_pool, build_id)
-        .await
-        .map_err(|e| {
-          capnp::Error::failed(format!("failed to resolve build project: {e}"))
-        })?;
-
       // Sign over the canonical Nix fingerprint (store path, nar hash, nar
       // size, refs) with the nar hash in sha256 base32. Never persist an
       // agent signature, only a runner-minted one is servable.
-      let signed_sig = if let Some(key_file) = &self_cfg.signing_key_file {
+      let sig = if let Some(key_file) = &self_cfg.signing_key_file {
         match sign_fingerprint(
           key_file,
           &store_path,
@@ -1270,31 +1264,26 @@ impl runner::Server for RunnerImpl {
         None
       };
 
-      if let Err(e) = circus_common::repo::narinfo_cache::upsert(
-        &db_pool,
-        circus_common::repo::narinfo_cache::UpsertNarInfo {
-          store_path: &store_path,
-          nar_hash: &verified.nar_hash,
-          nar_size: verified.nar_size as i64,
-          file_hash: file_hash_opt,
-          file_size: file_size_opt,
-          compression: &compression,
-          url: &url,
-          deriver: deriver.as_deref(),
-          references: &references,
-          sig: signed_sig.as_deref(),
-          ca: ca.as_deref(),
-          build_id: Some(build_id),
-          project_id,
-        },
-      )
-      .await
-      {
-        return Err(capnp::Error::failed(format!(
-          "failed to persist narinfo: {e}"
-        )));
-      }
-      self_cfg.active_uploads.lock().remove(&key);
+      let mut uploads = self_cfg.uploads.lock();
+      let Some(build) = uploads
+        .get_mut(&build_id)
+        .filter(|build| build.machine_id == machine_id)
+      else {
+        return Err(capnp::Error::failed(
+          "build finished before its upload was verified".into(),
+        ));
+      };
+      build.expected.remove(&store_path);
+      build.verified.push(VerifiedNarInfo {
+        store_path,
+        nar: verified,
+        compression,
+        url,
+        references,
+        sig,
+        ca,
+      });
+      drop(uploads);
       Ok(())
     })
   }
@@ -1571,18 +1560,84 @@ async fn dispatch_one(
   // Give the agent a sink to stream its output closure into so the runner can
   // serve this build locally.
   let output_token = Uuid::new_v4().simple().to_string();
-  let output_cap = cmd.presigned_upload.is_none().then(|| {
-    let sink = OutputSinkImpl::new(
-      cmd.build_id.to_string(),
-      cmd.drv_path.clone(),
-      cmd.is_fod,
-    );
+  let output_sink = if cmd.presigned_upload.is_none() {
+    let prepared = match &cfg.import_sandbox {
+      Ok(sandbox) => {
+        OutputSinkImpl::new(
+          Arc::clone(sandbox),
+          &cfg.import_dir,
+          cmd.build_id.to_string(),
+          cmd.drv_path.clone(),
+          cmd.is_fod,
+        )
+        .await
+      },
+      Err(reason) => {
+        Err(misstep::report!(
+          "isolated imports are unavailable: {reason}"
+        ))
+      },
+    };
+    let sink = match prepared {
+      Ok(sink) => sink,
+      Err(error) => {
+        meta.active_builds.write().remove(&cmd.build_id);
+        return DispatchResult::InfraFailed(format!(
+          "prepare output import: {error:#}"
+        ));
+      },
+    };
     cfg
       .output_sinks
       .lock()
       .insert(cmd.build_id, (output_token.clone(), sink.clone()));
-    capnp_rpc::new_client::<output_sink::Client, _>(sink)
-  });
+    Some(sink)
+  } else {
+    let graph = match OutputGraph::query(
+      "nix-store",
+      &cmd.drv_path,
+      &meta.closed,
+    )
+    .await
+    {
+      Ok(graph) => graph,
+      Err(error) => {
+        meta.active_builds.write().remove(&cmd.build_id);
+        return DispatchResult::InfraFailed(format!(
+          "prepare output uploads: {error:#}"
+        ));
+      },
+    };
+    let discarded =
+      match circus_nix::derivation::discarded_reference_outputs(&cmd.drv_path)
+        .await
+      {
+        Ok(discarded) => discarded,
+        Err(error) => {
+          meta.active_builds.write().remove(&cmd.build_id);
+          return DispatchResult::InfraFailed(format!(
+            "prepare output uploads: {error}"
+          ));
+        },
+      };
+    let OutputGraph {
+      outputs,
+      mut allowed,
+      sources,
+    } = graph;
+    allowed.extend(sources);
+    cfg.uploads.lock().insert(cmd.build_id, BuildUploads {
+      machine_id,
+      drv_path: cmd.drv_path.clone(),
+      is_fod: cmd.is_fod,
+      outputs: outputs.into_iter().collect(),
+      referable: Arc::new(allowed),
+      discarded,
+      expected: HashMap::new(),
+      verified: Vec::new(),
+    });
+    None
+  };
 
   let mut req = builder_cap.assign_request();
   {
@@ -1599,7 +1654,7 @@ async fn dispatch_one(
       if let Some(key) = cfg.cache_public_key.as_deref() {
         job.set_cache_public_key(key);
       }
-      if output_cap.is_some() {
+      if output_sink.is_some() {
         job.set_output_token(output_token.as_str());
       }
       job.set_max_log_size(cmd.max_log_size);
@@ -1621,15 +1676,18 @@ async fn dispatch_one(
     }
     p.set_log(log_cap);
     p.set_result(result_cap);
-    if let Some(output_cap) = output_cap {
-      p.set_output(output_cap);
+    if let Some(sink) = &output_sink {
+      p.set_output(capnp_rpc::new_client(sink.clone()));
     }
   }
 
   if let Err(e) = req.send().promise.await {
     tracing::warn!(build_id = %cmd.build_id, "assign call failed: {e}");
+    if let Some(sink) = &output_sink {
+      sink.discard().await;
+    }
     meta.active_builds.write().remove(&cmd.build_id);
-    cfg.forget_uploads_for(machine_id, cmd.build_id);
+    cfg.forget_uploads_for(cmd.build_id);
     return if e.kind == capnp::ErrorKind::Disconnected {
       DispatchResult::Disconnected
     } else {
@@ -1637,16 +1695,43 @@ async fn dispatch_one(
     };
   }
 
+  // The agent enforces build_timeout, this bounds the whole assignment.
+  let deadline = async {
+    if cmd.build_timeout == 0 {
+      std::future::pending::<()>().await;
+    }
+    tokio::time::sleep(
+      Duration::from_secs(u64::from(cmd.build_timeout)) + OUTPUT_RETURN_GRACE,
+    )
+    .await;
+  };
+
   let outcome = tokio::select! {
     outcome = done_rx => outcome.ok(),
     () = meta.closed.cancelled() => {
       tracing::warn!(build_id = %cmd.build_id, %machine_id, "agent connection closed before the build reported");
       None
     },
+    () = deadline => {
+      tracing::warn!(build_id = %cmd.build_id, %machine_id, "agent did not report before the assignment deadline");
+      Some(BuildOutcomeKind::TimedOut)
+    },
   };
   let out = match outcome {
     Some(BuildOutcomeKind::Success { error_message }) => {
-      DispatchResult::Succeeded { error_message }
+      match &output_sink {
+        Some(sink) => {
+          match sink.promote().await {
+            Ok(()) => DispatchResult::Succeeded { error_message },
+            Err(error) => {
+              DispatchResult::Failed(format!(
+                "output import rejected: {error:#}"
+              ))
+            },
+          }
+        },
+        None => publish_uploads(pool, cfg, cmd, error_message).await,
+      }
     },
     Some(BuildOutcomeKind::TimedOut) => DispatchResult::TimedOut,
     Some(BuildOutcomeKind::Aborted) => DispatchResult::Aborted,
@@ -1664,9 +1749,71 @@ async fn dispatch_one(
     },
     None => DispatchResult::Disconnected,
   };
+  if let Some(sink) = &output_sink {
+    sink.discard().await;
+  }
   meta.active_builds.write().remove(&cmd.build_id);
-  cfg.forget_uploads_for(machine_id, cmd.build_id);
+  cfg.forget_uploads_for(cmd.build_id);
   out
+}
+
+async fn publish_uploads(
+  pool: &PgPool,
+  cfg: &ServerConfig,
+  cmd: &DispatchCommand,
+  error_message: Option<String>,
+) -> DispatchResult {
+  let Some(build) = cfg.uploads.lock().remove(&cmd.build_id) else {
+    return DispatchResult::Succeeded { error_message };
+  };
+  let published = async {
+    if build.verified.is_empty() {
+      return Ok(());
+    }
+    let project_id =
+      repo::builds::project_id_for_build(pool, cmd.build_id).await?;
+    for info in &build.verified {
+      repo::narinfo_cache::upsert(pool, repo::narinfo_cache::UpsertNarInfo {
+        store_path: &info.store_path,
+        nar_hash: &info.nar.nar_hash,
+        nar_size: info.nar.nar_size as i64,
+        file_hash: Some(&info.nar.file_hash),
+        file_size: (info.compression != "none")
+          .then_some(info.nar.file_size as i64),
+        compression: &info.compression,
+        url: &info.url,
+        deriver: Some(&build.drv_path),
+        references: &info.references,
+        sig: info.sig.as_deref(),
+        ca: info.ca.as_deref(),
+        build_id: Some(cmd.build_id),
+        project_id,
+      })
+      .await?;
+    }
+    Ok::<_, circus_common::error::CiError>(())
+  }
+  .await;
+
+  let Err(error) = published else {
+    return DispatchResult::Succeeded { error_message };
+  };
+  let message = format!("publish uploaded narinfos: {error}");
+  if cmd
+    .presigned_upload
+    .as_ref()
+    .is_some_and(|upload| upload.fail_build_on_upload_error)
+  {
+    return DispatchResult::Failed(message);
+  }
+  tracing::warn!(build_id = %cmd.build_id, "{message}");
+  let error_message = match error_message {
+    Some(existing) if !existing.is_empty() => format!("{existing}\n{message}"),
+    _ => message,
+  };
+  DispatchResult::Succeeded {
+    error_message: Some(error_message),
+  }
 }
 
 fn parse_uuid_param(value: &str, name: &str) -> Result<Uuid, capnp::Error> {
