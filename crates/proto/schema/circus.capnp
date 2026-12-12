@@ -91,10 +91,13 @@ interface OutputSink {
 }
 
 # Agent-side sink for a derivation closure. The runner streams
-# `nix-store --export` bytes via `write` and ends with `close`.
+# `nix-store --export` bytes via `write` and ends with `close`, sending only
+# the paths `missing` reports. Agents without `missing` get the whole closure
+# until PROTO_VERSION moves past circus-proto/2.
 interface DrvSink {
   write @0 (chunk :Data) -> ();
   close @1 () -> ();
+  missing @2 (paths :List(Text)) -> (missing :List(Text));
 }
 
 # Runner-side capability for the final build result. The agent calls this

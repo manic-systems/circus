@@ -1,9 +1,10 @@
 //! Client for the Nix daemon worker protocol, spoken to `nix-daemon --stdio`.
 //!
-//! Only what one build needs: the handshake, `BuildPathsWithResults`, and
-//! `QueryDerivationOutputMap`. Log frames are re-encoded as the `@nix {...}`
-//! lines `--log-format internal-json` prints, so build logs keep their shape.
-//! The byte layout follows Nix's `worker-protocol.cc` and `daemon.cc`.
+//! Only what the agent needs: the handshake, `BuildPathsWithResults`,
+//! `QueryDerivationOutputMap` and `AddTempRoot`. Log frames are re-encoded as
+//! the `@nix {...}` lines `--log-format internal-json` prints, so build logs
+//! keep their shape. The byte layout follows Nix's `worker-protocol.cc` and
+//! `daemon.cc`.
 
 use std::io;
 
@@ -19,6 +20,7 @@ const WORKER_MAGIC_2: u64 = 0x6478_696F;
 const CLIENT_MINOR: u64 = 38;
 const MIN_MINOR: u64 = 34;
 
+const OP_ADD_TEMP_ROOT: u64 = 11;
 const OP_QUERY_DERIVATION_OUTPUT_MAP: u64 = 41;
 const OP_BUILD_PATHS_WITH_RESULTS: u64 = 46;
 
@@ -264,6 +266,31 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Connection<R, W> {
       }
     }
     Ok(outputs)
+  }
+
+  /// Keep `paths` from being garbage collected until this connection closes.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the connection breaks or the daemon refuses a path.
+  /// The stream is out of sync afterwards, so drop the connection.
+  pub async fn add_temp_roots(
+    &mut self,
+    paths: &[String],
+  ) -> Result<(), DaemonError> {
+    // Pipelined in batches whose replies fit the pipe unread.
+    for batch in paths.chunks(256) {
+      for path in batch {
+        self.write_u64(OP_ADD_TEMP_ROOT).await?;
+        self.write_string(path).await?;
+      }
+      self.writer.flush().await?;
+      for _ in batch {
+        self.finish_work().await?;
+        self.read_u64().await?;
+      }
+    }
+    Ok(())
   }
 
   /// A closed log channel means the build is being torn down, and the frames

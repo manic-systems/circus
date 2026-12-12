@@ -12,10 +12,7 @@ use tokio::{
   sync::{Mutex, Semaphore},
 };
 
-use crate::{
-  dispatch::{invalid_store_paths, try_read_drv_outputs},
-  rpc::server::read_bounded_text_list,
-};
+use crate::dispatch::{invalid_store_paths, try_read_drv_outputs};
 
 #[derive(Clone)]
 pub struct OutputSinkImpl {
@@ -251,12 +248,8 @@ impl output_sink::Server for OutputSinkImpl {
   ) -> Promise<(), capnp::Error> {
     let inner = Arc::clone(&self.inner);
     Promise::from_future(async move {
-      let paths = read_bounded_text_list(
-        params.get()?.get_paths()?,
-        "paths",
-        limits::MAX_CLOSURE_PATHS,
-        limits::MAX_STORE_PATH_LEN,
-      )?;
+      let paths =
+        circus_transfer::read_store_paths(params.get()?.get_paths()?)?;
       let queried = paths.len();
       // Over-sending is harmless since import skips valid paths.
       let missing = match invalid_store_paths(&paths).await {

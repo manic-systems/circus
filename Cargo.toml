@@ -27,6 +27,7 @@ circus-notification = { path = "./crates/notification", version = "0.14.0" }
 circus-proto        = { path = "./crates/proto", version = "0.14.0" }
 circus-queue-runner = { path = "./crates/queue-runner", version = "0.14.0" }
 circus-s3           = { path = "./crates/s3", version = "0.14.0" }
+circus-transfer     = { path = "./crates/transfer", version = "0.14.0" }
 circus-server       = { path = "./crates/server", version = "0.14.0" }
 circus-types        = { path = "./crates/types", version = "0.14.0" }
 

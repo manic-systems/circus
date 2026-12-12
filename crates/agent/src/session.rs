@@ -50,7 +50,6 @@ use crate::{
   build,
   config::{Agent, EphemeralConfig, TlsConfig},
   psi,
-  sandbox::NixTool,
 };
 
 /// Open a connection and run it to completion.
@@ -507,9 +506,6 @@ fn fs_available_bytes(path: &Path) -> u64 {
 
 /// Below this, a second TLS handshake costs more than sharing the session.
 const OWN_CONNECTION_MIN_BYTES: u64 = 8 * 1024 * 1024;
-
-/// Well under the runner's `MAX_CLOSURE_PATHS` bound per `missing` call.
-const MISSING_QUERY_PATHS: usize = 8192;
 
 /// Process-global counter for concurrent builds. Bumped on `assign`,
 /// dropped on result. Exposed in heartbeats.
@@ -1021,18 +1017,16 @@ async fn export_outputs_to_sink(
     clippy::future_not_send,
     reason = "capnp futures are not Send; agent uses a single-threaded runtime"
   )]
-  // Import needs references registered first, so ship the whole closure.
-  let closure = query_requisites(output_paths, rootless).await?;
+  let nix_store = crate::sandbox::nix_store(rootless);
+  // Import needs references registered first, so offer the whole closure.
+  let closure = circus_transfer::requisites(output_paths, &nix_store).await?;
   if closure.is_empty() {
     return Ok(());
   }
 
-  // An older runner answers Unimplemented and still wants everything.
-  let wanted = match runner_missing_paths(sink, &closure).await {
-    Ok(missing) => missing,
-    Err(e) if e.kind == capnp::ErrorKind::Unimplemented => closure,
-    Err(e) => return Err(report!("query runner for missing paths: {e}")),
-  };
+  let wanted = circus_transfer::wanted_paths(sink, &closure)
+    .await
+    .map_err(|e| report!("query runner for missing paths: {e}"))?;
   if wanted.is_empty() {
     return Ok(());
   }
@@ -1040,7 +1034,7 @@ async fn export_outputs_to_sink(
   let own_sink = if token.is_empty() {
     None
   } else {
-    match nar_size(&wanted, rootless).await {
+    match circus_transfer::nar_size(&wanted, &nix_store).await {
       Ok(size) if size >= OWN_CONNECTION_MIN_BYTES => {
         match open_own_sink(endpoint, build_id, token).await {
           Ok(own) => Some(own),
@@ -1062,14 +1056,7 @@ async fn export_outputs_to_sink(
   };
   let target = own_sink.as_ref().map_or(sink, |own| &own.sink);
 
-  let chunks = argv_chunks(&wanted);
-  let export_res: misstep::Result<()> = async {
-    for (idx, paths) in chunks.iter().enumerate() {
-      export_chunk(paths, idx + 1 < chunks.len(), target, rootless).await?;
-    }
-    Ok(())
-  }
-  .await;
+  let export_res = circus_transfer::export(&wanted, target, &nix_store).await;
   if let Some(own) = own_sink {
     own.disconnect().await;
   }
@@ -1081,92 +1068,6 @@ async fn export_outputs_to_sink(
   export_res?;
   close_res
     .map_err(|e| report!("runner failed to import output closure: {e}"))?;
-  Ok(())
-}
-
-/// Split `paths` into runs whose combined argv stays far below `ARG_MAX`,
-/// keeping order so dependencies still come first.
-fn argv_chunks(paths: &[String]) -> Vec<&[String]> {
-  const MAX_ARGV_BYTES: usize = 512 * 1024;
-
-  let mut chunks = Vec::new();
-  let (mut start, mut bytes) = (0, 0);
-  for (pos, path) in paths.iter().enumerate() {
-    if pos > start && bytes + path.len() + 1 > MAX_ARGV_BYTES {
-      chunks.push(&paths[start..pos]);
-      (start, bytes) = (pos, 0);
-    }
-    bytes += path.len() + 1;
-  }
-  chunks.push(&paths[start..]);
-  chunks
-}
-
-/// `strip_trailer` drops the export's end-of-stream marker so the next
-/// export continues the same `nix-store --import` stream.
-async fn export_chunk(
-  paths: &[String],
-  strip_trailer: bool,
-  target: &output_sink::Client,
-  rootless: bool,
-) -> misstep::Result<()> {
-  #![expect(
-    clippy::future_not_send,
-    reason = "capnp futures are not Send; agent uses a single-threaded runtime"
-  )]
-  use tokio::io::AsyncReadExt as _;
-
-  const TRAILER: [u8; 8] = [0; 8];
-
-  let mut cmd = crate::sandbox::nix_command(rootless, NixTool::NixStore)?;
-  cmd
-    .arg("--export")
-    .args(paths)
-    .stdout(std::process::Stdio::piped())
-    .kill_on_drop(true);
-  let mut cmd = crate::sandbox::wrap_command(rootless, cmd)?;
-  let mut child = cmd.spawn().context("spawn nix-store --export")?;
-  let mut stdout = child
-    .stdout
-    .take()
-    .ok_or_else(|| report!("export stdout missing"))?;
-
-  let mut buf = vec![0u8; 1024 * 1024];
-  let mut held = 0;
-  loop {
-    let n = stdout
-      .read(&mut buf[held..])
-      .await
-      .map_err(|e| report!("read nix-store --export: {e}"))?;
-    if n == 0 {
-      break;
-    }
-    let len = held + n;
-    let send = if strip_trailer {
-      len.saturating_sub(TRAILER.len())
-    } else {
-      len
-    };
-    if send > 0 {
-      let mut req = target.write_request();
-      req.get().set_chunk(&buf[..send]);
-      req
-        .send()
-        .promise
-        .await
-        .map_err(|e| report!("stream output closure: {e}"))?;
-    }
-    buf.copy_within(send..len, 0);
-    held = len - send;
-  }
-  if strip_trailer && buf[..held] != TRAILER {
-    bail!("nix-store --export stream lacks its end marker");
-  }
-
-  let status = child.wait().await?;
-  if !status.success() {
-    bail!("nix-store --export exited with {status}");
-  }
   Ok(())
 }
 
@@ -1218,78 +1119,4 @@ async fn open_own_sink(
     disconnector,
     rpc,
   })
-}
-
-async fn nar_size(paths: &[String], rootless: bool) -> misstep::Result<u64> {
-  let mut total = 0;
-  for chunk in argv_chunks(paths) {
-    let mut cmd = crate::sandbox::nix_command(rootless, NixTool::NixStore)?;
-    cmd
-      .arg("--query")
-      .arg("--size")
-      .args(chunk)
-      .stdout(std::process::Stdio::piped());
-    let mut cmd = crate::sandbox::wrap_command(rootless, cmd)?;
-    let out = cmd.output().await.context("nix-store --query --size")?;
-    if !out.status.success() {
-      bail!("nix-store --query --size exited with {}", out.status);
-    }
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-      total += line
-        .trim()
-        .parse::<u64>()
-        .with_context(|| format!("bad nar size {line:?}"))?;
-    }
-  }
-  Ok(total)
-}
-
-async fn runner_missing_paths(
-  sink: &output_sink::Client,
-  closure: &[String],
-) -> Result<Vec<String>, capnp::Error> {
-  #![expect(
-    clippy::future_not_send,
-    reason = "capnp futures are not Send; agent uses a single-threaded runtime"
-  )]
-  let mut missing = Vec::new();
-  for chunk in closure.chunks(MISSING_QUERY_PATHS) {
-    let mut req = sink.missing_request();
-    let mut list = req.get().init_paths(chunk.len() as u32);
-    for (idx, path) in chunk.iter().enumerate() {
-      list.set(idx as u32, path);
-    }
-    let resp = req.send().promise.await?;
-    for path in resp.get()?.get_missing()? {
-      missing.push(path?.to_str()?.to_owned());
-    }
-  }
-  Ok(missing)
-}
-
-async fn query_requisites(
-  output_paths: &[String],
-  rootless: bool,
-) -> misstep::Result<Vec<String>> {
-  let mut cmd = crate::sandbox::nix_command(rootless, NixTool::NixStore)?;
-  cmd
-    .arg("--query")
-    .arg("--requisites")
-    .args(output_paths)
-    .stdout(std::process::Stdio::piped());
-  let mut cmd = crate::sandbox::wrap_command(rootless, cmd)?;
-  let out = cmd
-    .output()
-    .await
-    .context("nix-store --query --requisites")?;
-  if !out.status.success() {
-    bail!("nix-store --query --requisites exited with {}", out.status);
-  }
-  Ok(
-    String::from_utf8_lossy(&out.stdout)
-      .lines()
-      .map(str::to_owned)
-      .filter(|s| !s.is_empty())
-      .collect(),
-  )
 }
