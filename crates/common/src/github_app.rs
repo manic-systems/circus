@@ -1,6 +1,9 @@
 //! Repository-scoped installation tokens minted from a GitHub App.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+  collections::BTreeMap,
+  time::{SystemTime, UNIX_EPOCH},
+};
 
 use circus_config::GithubAppConfig;
 use circus_http::ResponseExt as _;
@@ -17,6 +20,7 @@ pub struct GithubApp {
   key:     RsaKeyPair,
   api_url: String,
   http:    reqwest::Client,
+  effects: BTreeMap<String, Vec<String>>,
 }
 
 /// What an installation token may write.
@@ -53,7 +57,10 @@ impl GithubApp {
     let pem = cfg.private_key.as_deref().ok_or_else(|| {
       report!("github_app needs private_key or private_key_file")
     })?;
-    Self::from_key(cfg.app_id, pem, &cfg.api_url)
+    Ok(Self {
+      effects: cfg.effect_repositories.clone(),
+      ..Self::from_key(cfg.app_id, pem, &cfg.api_url)?
+    })
   }
 
   /// # Errors
@@ -78,7 +85,17 @@ impl GithubApp {
       key,
       api_url: api_url.trim_end_matches('/').to_owned(),
       http: circus_http::api().build()?,
+      effects: BTreeMap::new(),
     })
+  }
+
+  /// The repositories besides its own that an effect of `owner/repo` writes.
+  #[must_use]
+  pub fn effect_repositories(&self, owner: &str, repo: &str) -> &[String] {
+    self
+      .effects
+      .get(&format!("{owner}/{repo}"))
+      .map_or(&[], Vec::as_slice)
   }
 
   fn jwt(&self) -> Result<String> {
@@ -119,6 +136,7 @@ impl GithubApp {
     &self,
     owner: &str,
     repo: &str,
+    others: &[String],
     permission: TokenPermission,
   ) -> Result<String> {
     let jwt = self.jwt()?;
@@ -152,7 +170,9 @@ impl GithubApp {
       .header("Accept", "application/vnd.github+json")
       .header("X-GitHub-Api-Version", circus_http::GITHUB_API_VERSION)
       .json(&serde_json::json!({
-        "repositories": [repo],
+        "repositories": std::iter::once(repo)
+          .chain(others.iter().map(String::as_str))
+          .collect::<Vec<_>>(),
         "permissions": { permission.as_str(): "write" },
       }))
       .send()

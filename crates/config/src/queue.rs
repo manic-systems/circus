@@ -1,4 +1,10 @@
-use std::{fmt, path::PathBuf, str::FromStr, time::Duration};
+use std::{
+  collections::BTreeMap,
+  fmt,
+  path::PathBuf,
+  str::FromStr,
+  time::Duration,
+};
 
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -97,15 +103,19 @@ impl Default for QueueRunnerConfig {
 /// A GitHub App installed on the repositories whose effects may push.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GithubAppConfig {
-  pub app_id:           u64,
+  pub app_id:              u64,
   /// PEM private key of the app.
   #[serde(default)]
-  pub private_key:      Option<String>,
+  pub private_key:         Option<String>,
   /// File containing the PEM private key. Used when `private_key` is unset.
   #[serde(default)]
-  pub private_key_file: Option<PathBuf>,
+  pub private_key_file:    Option<PathBuf>,
   #[serde(default = "default_github_api_url")]
-  pub api_url:          String,
+  pub api_url:             String,
+  /// Repositories of the same owner that an `owner/repo` effect's `GitToken`
+  /// also writes to.
+  #[serde(default)]
+  pub effect_repositories: BTreeMap<String, Vec<String>>,
 }
 
 fn default_github_api_url() -> String {

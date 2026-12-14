@@ -54,10 +54,11 @@ redact_debug!(GithubActionsPoolConfig {
 });
 
 redact_debug!(GithubAppConfig {
-  app_id:           visible,
-  private_key:      optional_secret,
-  private_key_file: visible,
-  api_url:          visible,
+  app_id:              visible,
+  private_key:         optional_secret,
+  private_key_file:    visible,
+  api_url:             visible,
+  effect_repositories: visible,
 });
 
 redact_debug!(GitHubOAuthConfig {
