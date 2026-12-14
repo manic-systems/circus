@@ -302,7 +302,7 @@ impl GerritReviewChannel {
     }
     let token = GithubApp::from_key(app_id, key, GITHUB_API)
       .map_err(|e| format!("GitHub App key: {e:#}"))?
-      .repository_token(&head.owner, &head.repo, TokenPermission::Checks)
+      .repository_token(&head.owner, &head.repo, &[], TokenPermission::Checks)
       .await
       .map_err(|e| format!("GitHub App token: {e:#}"))?;
     GITHUB_TOKENS
