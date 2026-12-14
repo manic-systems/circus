@@ -99,8 +99,8 @@ fn asks_recheck(text: &str) -> bool {
 /// Whether the current patchset runs, and why not when it does not.
 enum Gate {
   Run(ChangeRef),
-  /// A trivial rebase or a message-only update gets the verdict of the
-  /// patchset it came from.
+  /// A message-only update gets the verdict of the patchset it came from,
+  /// and a trivial rebase gets its pass.
   Copy {
     change_ref: ChangeRef,
     previous:   ChangeRef,
@@ -296,18 +296,23 @@ async fn gate(
     )));
   }
 
-  let trivial = match current.kind {
-    GerritChangeKind::TrivialRebase | GerritChangeKind::NoCodeChange => true,
-    GerritChangeKind::Rework
-    | GerritChangeKind::TrivialRebaseWithMessageUpdate
-    | GerritChangeKind::MergeFirstParentUpdate
-    | GerritChangeKind::NoChange => false,
+  // A rebase can fix a failure that came from the old base, so only a pass
+  // carries over one.
+  let copies = |passed: bool| {
+    match current.kind {
+      GerritChangeKind::NoCodeChange => true,
+      GerritChangeKind::TrivialRebase => passed,
+      GerritChangeKind::Rework
+      | GerritChangeKind::TrivialRebaseWithMessageUpdate
+      | GerritChangeKind::MergeFirstParentUpdate
+      | GerritChangeKind::NoChange => false,
+    }
   };
-  if trivial
-    && let Some(previous) = change_ref.previous()
+  if let Some(previous) = change_ref.previous()
     && let Some(passed) =
       repo::gerrit_reviews::posted_verdict(&state.pool, project_id, previous)
         .await?
+    && copies(passed)
   {
     return Ok(Gate::Copy {
       change_ref,
