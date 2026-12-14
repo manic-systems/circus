@@ -2311,6 +2311,7 @@ async fn effect_git_token(
     .repository_token(
       &effect.owner,
       &effect.repo,
+      app.effect_repositories(&effect.owner, &effect.repo),
       circus_common::github_app::TokenPermission::Contents,
     )
     .await

@@ -132,6 +132,15 @@ Install the app with `contents` write access on each repository whose effects
 push. `api_url` selects GitHub Enterprise. Without the app, or on other forges,
 an effect that asks for a token fails before it starts.
 
+`effect_repositories` widens one repository's token to others of the same
+owner, for an effect that starts a workflow there. The app must be installed on
+those too.
+
+```toml
+[queue_runner.github_app.effect_repositories]
+"acme/app" = ["app-plugins"]
+```
+
 ## State Files
 
 `getStateFile` and `putStateFile` from hercules-ci-effects work as on Hercules.
