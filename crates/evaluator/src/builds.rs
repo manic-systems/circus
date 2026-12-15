@@ -132,45 +132,16 @@ async fn show_derivations(
   derivations
 }
 
-/// Outputs neither in the local store nor on a substituter. Paths the checks
-/// cannot vouch for are treated as invalid so the derivation still gets
-/// enqueued.
+/// Outputs no substituter has. The evaluator's own store does not count
+/// because agents fetch only from substituters.
 async fn invalid_output_paths<'a>(
   derivations: impl Iterator<Item = &'a DerivationInfo>,
   substituters: &[String],
-  memory_limit: MemoryLimit,
 ) -> HashSet<String> {
-  let paths = derivations
+  let mut invalid = derivations
     .filter_map(|info| info.outputs.as_ref())
     .flat_map(|outputs| outputs.values().cloned())
-    .collect::<HashSet<String>>()
-    .into_iter()
-    .collect::<Vec<String>>();
-
-  let mut invalid = HashSet::new();
-  for chunk in paths.chunks(1024) {
-    let mut command = Command::new("nix-store");
-    command
-      .args(["--check-validity", "--print-invalid"])
-      .args(chunk)
-      .kill_on_drop(true);
-    let output = if memory_limit.apply_to(&mut command).is_ok() {
-      command.output().await.ok()
-    } else {
-      None
-    };
-    match output {
-      Some(output) if output.status.success() => {
-        invalid.extend(
-          String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::to_owned),
-        );
-      },
-      _ => invalid.extend(chunk.iter().cloned()),
-    }
-  }
-
+    .collect::<HashSet<String>>();
   for path in substitutable(&invalid, substituters).await {
     invalid.remove(&path);
   }
@@ -479,12 +450,8 @@ impl<'a> BuildStream<'a> {
       }
 
       let shown = show_derivations(&frontier, self.memory_limit).await;
-      let invalid_outputs = invalid_output_paths(
-        shown.values(),
-        &self.substituters,
-        self.memory_limit,
-      )
-      .await;
+      let invalid_outputs =
+        invalid_output_paths(shown.values(), &self.substituters).await;
       let mut next = Vec::new();
       for drv_path in std::mem::take(&mut frontier) {
         let Some(info) = shown.get(&drv_path) else {
