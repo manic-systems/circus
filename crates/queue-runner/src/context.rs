@@ -13,7 +13,12 @@ use circus_config::{
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::{caps::RunnerCaps, rpc::AgentPool, worker::ParkedBuilds};
+use crate::{
+  caps::RunnerCaps,
+  nix_store::NixStoreCache,
+  rpc::AgentPool,
+  worker::ParkedBuilds,
+};
 
 pub struct BuildContext {
   pub pool:                    PgPool,
@@ -28,6 +33,7 @@ pub struct BuildContext {
   pub signing_config:          Arc<SigningConfig>,
   pub cache_config:            Arc<CacheConfig>,
   pub cache_upload_config:     Arc<CacheUploadConfig>,
+  pub nix_store:               Option<Arc<NixStoreCache>>,
   pub alert_manager:           Arc<Option<AlertManager>>,
   pub upload_semaphore:        Arc<Semaphore>,
   pub worker_semaphore:        Arc<Semaphore>,

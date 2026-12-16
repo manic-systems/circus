@@ -78,6 +78,7 @@ async fn test_worker_pool_drain_stops_dispatch() {
     CacheConfig::default(),
     CacheUploadConfig::default(),
     None,
+    None,
     circus_queue_runner::rpc::AgentPool::new(),
     Arc::new(RunnerCaps::new(
       true,
@@ -195,6 +196,7 @@ async fn test_worker_pool_active_builds_cancel() {
     SigningConfig::default(),
     CacheConfig::default(),
     CacheUploadConfig::default(),
+    None,
     None,
     circus_queue_runner::rpc::AgentPool::new(),
     Arc::new(RunnerCaps::new(

@@ -12,6 +12,7 @@ pub struct UpsertParams<
     T8: crate::ArraySql<Item = T7>,
     T9: crate::StringSql,
     T10: crate::StringSql,
+    T11: crate::StringSql,
 > {
     pub store_path: T1,
     pub nar_hash: T2,
@@ -26,6 +27,7 @@ pub struct UpsertParams<
     pub ca: Option<T10>,
     pub build_id: Option<uuid::Uuid>,
     pub project_id: Option<uuid::Uuid>,
+    pub storage: T11,
 }
 #[derive(Debug)]
 pub struct UpsertProjectOwnerParams<T1: crate::StringSql> {
@@ -58,11 +60,21 @@ pub struct CountFilteredParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub hash_prefix: Option<T1>,
     pub package_query: Option<T2>,
 }
-#[derive(Clone, Copy, Debug)]
-pub struct ListGcCandidatesParams {
+#[derive(Debug)]
+pub struct ListGcCandidatesParams<T1: crate::StringSql> {
+    pub storage: T1,
     pub cutoff: Option<jiff::Timestamp>,
     pub max_size_bytes: Option<i64>,
     pub target_size_bytes: Option<i64>,
+}
+#[derive(Debug)]
+pub struct DeleteGcCandidatesParams<
+    T1: crate::StringSql,
+    T2: crate::StringSql,
+    T3: crate::ArraySql<Item = T2>,
+> {
+    pub storage: T1,
+    pub store_paths: T3,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct DeleteStaleProjectOwnersParams {
@@ -92,6 +104,7 @@ pub struct NarinfoCacheRow {
     pub build_id: Option<uuid::Uuid>,
     pub project_id: Option<uuid::Uuid>,
     pub last_fetched_at: Option<jiff::Timestamp>,
+    pub storage: String,
 }
 pub struct NarinfoCacheRowBorrowed<'a> {
     pub store_path: &'a str,
@@ -110,6 +123,7 @@ pub struct NarinfoCacheRowBorrowed<'a> {
     pub build_id: Option<uuid::Uuid>,
     pub project_id: Option<uuid::Uuid>,
     pub last_fetched_at: Option<jiff::Timestamp>,
+    pub storage: &'a str,
 }
 impl<'a> From<NarinfoCacheRowBorrowed<'a>> for NarinfoCacheRow {
     fn from(
@@ -130,6 +144,7 @@ impl<'a> From<NarinfoCacheRowBorrowed<'a>> for NarinfoCacheRow {
             build_id,
             project_id,
             last_fetched_at,
+            storage,
         }: NarinfoCacheRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -149,6 +164,7 @@ impl<'a> From<NarinfoCacheRowBorrowed<'a>> for NarinfoCacheRow {
             build_id,
             project_id,
             last_fetched_at,
+            storage: storage.into(),
         }
     }
 }
@@ -659,6 +675,70 @@ where
         Ok(mapped)
     }
 }
+pub struct StringQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
+    client: &'c C,
+    params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    query: &'static str,
+    cached: Option<&'s tokio_postgres::Statement>,
+    extractor: fn(&tokio_postgres::Row) -> Result<&str, tokio_postgres::Error>,
+    mapper: fn(&str) -> T,
+}
+impl<'c, 'a, 's, C, T: 'c, const N: usize> StringQuery<'c, 'a, 's, C, T, N>
+where
+    C: GenericClient,
+{
+    pub fn map<R>(self, mapper: fn(&str) -> R) -> StringQuery<'c, 'a, 's, C, R, N> {
+        StringQuery {
+            client: self.client,
+            params: self.params,
+            query: self.query,
+            cached: self.cached,
+            extractor: self.extractor,
+            mapper,
+        }
+    }
+    pub async fn one(self) -> Result<T, tokio_postgres::Error> {
+        let row =
+            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        Ok((self.mapper)((self.extractor)(&row)?))
+    }
+    pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
+        self.iter().await?.try_collect().await
+    }
+    pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
+        let opt_row =
+            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        Ok(opt_row
+            .map(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+            .transpose()?)
+    }
+    pub async fn iter(
+        self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<T, tokio_postgres::Error>> + 'c,
+        tokio_postgres::Error,
+    > {
+        let stream = crate::client::async_::raw(
+            self.client,
+            self.query,
+            crate::slice_iter(&self.params),
+            self.cached,
+        )
+        .await?;
+        let mapped = stream
+            .map(move |res| {
+                res.and_then(|row| {
+                    let extracted = (self.extractor)(&row)?;
+                    Ok((self.mapper)(extracted))
+                })
+            })
+            .into_stream();
+        Ok(mapped)
+    }
+}
 pub struct DeletedNarRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
@@ -729,7 +809,7 @@ where
 pub struct UpsertStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn upsert() -> UpsertStmt {
     UpsertStmt(
-        "INSERT INTO narinfo_cache ( store_path, nar_hash, nar_size, file_hash, file_size, compression, url, deriver, \"references\", sig, ca, build_id, project_id, updated_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW() ) ON CONFLICT (store_path) DO UPDATE SET nar_hash = EXCLUDED.nar_hash, nar_size = EXCLUDED.nar_size, file_hash = EXCLUDED.file_hash, file_size = EXCLUDED.file_size, compression = EXCLUDED.compression, url = EXCLUDED.url, deriver = EXCLUDED.deriver, \"references\" = EXCLUDED.\"references\", sig = EXCLUDED.sig, ca = EXCLUDED.ca, build_id = COALESCE(narinfo_cache.build_id, EXCLUDED.build_id), project_id = COALESCE(narinfo_cache.project_id, EXCLUDED.project_id), updated_at = NOW()",
+        "INSERT INTO narinfo_cache ( store_path, nar_hash, nar_size, file_hash, file_size, compression, url, deriver, \"references\", sig, ca, build_id, project_id, storage, updated_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW() ) ON CONFLICT (store_path) DO UPDATE SET nar_hash = EXCLUDED.nar_hash, nar_size = EXCLUDED.nar_size, file_hash = EXCLUDED.file_hash, file_size = EXCLUDED.file_size, compression = EXCLUDED.compression, url = EXCLUDED.url, deriver = EXCLUDED.deriver, \"references\" = EXCLUDED.\"references\", sig = EXCLUDED.sig, ca = EXCLUDED.ca, build_id = COALESCE(narinfo_cache.build_id, EXCLUDED.build_id), project_id = COALESCE(narinfo_cache.project_id, EXCLUDED.project_id), storage = EXCLUDED.storage, updated_at = NOW() WHERE narinfo_cache.storage = 'local' OR EXCLUDED.storage <> 'local'",
         None,
     )
 }
@@ -756,6 +836,7 @@ impl UpsertStmt {
         T8: crate::ArraySql<Item = T7>,
         T9: crate::StringSql,
         T10: crate::StringSql,
+        T11: crate::StringSql,
     >(
         &'s self,
         client: &'c C,
@@ -772,6 +853,7 @@ impl UpsertStmt {
         ca: &'a Option<T10>,
         build_id: &'a Option<uuid::Uuid>,
         project_id: &'a Option<uuid::Uuid>,
+        storage: &'a T11,
     ) -> Result<u64, tokio_postgres::Error> {
         client
             .execute(
@@ -790,6 +872,7 @@ impl UpsertStmt {
                     ca,
                     build_id,
                     project_id,
+                    storage,
                 ],
             )
             .await
@@ -808,12 +891,13 @@ impl<
     T8: crate::ArraySql<Item = T7>,
     T9: crate::StringSql,
     T10: crate::StringSql,
+    T11: crate::StringSql,
 >
     crate::client::async_::Params<
         'a,
         'a,
         'a,
-        UpsertParams<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>,
+        UpsertParams<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>,
         std::pin::Pin<
             Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
         >,
@@ -823,7 +907,7 @@ impl<
     fn params(
         &'a self,
         client: &'a C,
-        params: &'a UpsertParams<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>,
+        params: &'a UpsertParams<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>,
     ) -> std::pin::Pin<
         Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
     > {
@@ -842,6 +926,7 @@ impl<
             &params.ca,
             &params.build_id,
             &params.project_id,
+            &params.storage,
         ))
     }
 }
@@ -941,6 +1026,7 @@ impl GetStmt {
                     build_id: row.try_get(13)?,
                     project_id: row.try_get(14)?,
                     last_fetched_at: row.try_get(15)?,
+                    storage: row.try_get(16)?,
                 })
             },
             mapper: |it| NarinfoCacheRow::from(it),
@@ -993,6 +1079,7 @@ impl GetByHashPartStmt {
                     build_id: row.try_get(13)?,
                     project_id: row.try_get(14)?,
                     last_fetched_at: row.try_get(15)?,
+                    storage: row.try_get(16)?,
                 })
             },
             mapper: |it| NarinfoCacheRow::from(it),
@@ -1063,6 +1150,7 @@ impl GetByUrlStmt {
                     build_id: row.try_get(13)?,
                     project_id: row.try_get(14)?,
                     last_fetched_at: row.try_get(15)?,
+                    storage: row.try_get(16)?,
                 })
             },
             mapper: |it| NarinfoCacheRow::from(it),
@@ -1347,7 +1435,7 @@ impl TouchLastFetchedStmt {
 pub struct ListGcCandidatesStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_gc_candidates() -> ListGcCandidatesStmt {
     ListGcCandidatesStmt(
-        "WITH uploaded AS ( SELECT store_path, url, GREATEST(COALESCE(file_size, nar_size), 0)::bigint AS bytes, COALESCE(last_fetched_at, created_at) AS last_used_at FROM narinfo_cache n WHERE file_hash IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM build_dependencies d JOIN builds w ON w.id = d.build_id JOIN build_outputs o ON o.build = d.dependency_build_id WHERE w.status IN ('pending', 'running') AND o.path = n.store_path ) ), aged AS ( SELECT * FROM uploaded WHERE $1::timestamptz IS NOT NULL AND last_used_at < $1 ), remaining AS ( SELECT uploaded.* FROM uploaded WHERE NOT EXISTS ( SELECT 1 FROM aged WHERE aged.store_path = uploaded.store_path ) ), remaining_total AS ( SELECT COALESCE(SUM(bytes), 0)::bigint AS bytes FROM remaining ), ranked AS ( SELECT remaining.*, remaining_total.bytes AS total_bytes, (SUM(remaining.bytes) OVER ( ORDER BY remaining.last_used_at, remaining.store_path ))::bigint AS reclaimed_bytes FROM remaining CROSS JOIN remaining_total ), quota AS ( SELECT store_path, url, bytes, last_used_at FROM ranked WHERE $2::bigint IS NOT NULL AND total_bytes > $2 AND reclaimed_bytes - bytes < total_bytes - COALESCE($3, $2) ), selected AS ( SELECT store_path, url, bytes, last_used_at FROM aged UNION ALL SELECT store_path, url, bytes, last_used_at FROM quota ) SELECT store_path, url, bytes FROM selected ORDER BY last_used_at, store_path",
+        "WITH uploaded AS ( SELECT store_path, url, GREATEST(COALESCE(file_size, nar_size), 0)::bigint AS bytes, COALESCE(last_fetched_at, created_at) AS last_used_at FROM narinfo_cache n WHERE n.storage = $1 AND NOT EXISTS ( SELECT 1 FROM build_products bp JOIN builds b ON b.id = bp.build_id WHERE b.keep AND bp.path = n.store_path ) AND NOT EXISTS ( SELECT 1 FROM build_dependencies d JOIN builds w ON w.id = d.build_id JOIN build_outputs o ON o.build = d.dependency_build_id WHERE w.status IN ('pending', 'running') AND o.path = n.store_path ) ), aged AS ( SELECT * FROM uploaded WHERE $2::timestamptz IS NOT NULL AND last_used_at < $2 ), remaining AS ( SELECT uploaded.* FROM uploaded WHERE NOT EXISTS ( SELECT 1 FROM aged WHERE aged.store_path = uploaded.store_path ) ), remaining_total AS ( SELECT COALESCE(SUM(bytes), 0)::bigint AS bytes FROM remaining ), ranked AS ( SELECT remaining.*, remaining_total.bytes AS total_bytes, (SUM(remaining.bytes) OVER ( ORDER BY remaining.last_used_at, remaining.store_path ))::bigint AS reclaimed_bytes FROM remaining CROSS JOIN remaining_total ), quota AS ( SELECT store_path, url, bytes, last_used_at FROM ranked WHERE $3::bigint IS NOT NULL AND total_bytes > $3 AND reclaimed_bytes - bytes < total_bytes - COALESCE($4, $3) ), selected AS ( SELECT store_path, url, bytes, last_used_at FROM aged UNION ALL SELECT store_path, url, bytes, last_used_at FROM quota ) SELECT store_path, url, bytes FROM selected ORDER BY last_used_at, store_path",
         None,
     )
 }
@@ -1359,16 +1447,17 @@ impl ListGcCandidatesStmt {
         self.1 = Some(client.prepare(self.0).await?);
         Ok(self)
     }
-    pub fn bind<'c, 'a, 's, C: GenericClient>(
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
         &'s self,
         client: &'c C,
+        storage: &'a T1,
         cutoff: &'a Option<jiff::Timestamp>,
         max_size_bytes: &'a Option<i64>,
         target_size_bytes: &'a Option<i64>,
-    ) -> CacheGcCandidateRowQuery<'c, 'a, 's, C, CacheGcCandidateRow, 3> {
+    ) -> CacheGcCandidateRowQuery<'c, 'a, 's, C, CacheGcCandidateRow, 4> {
         CacheGcCandidateRowQuery {
             client,
-            params: [cutoff, max_size_bytes, target_size_bytes],
+            params: [storage, cutoff, max_size_bytes, target_size_bytes],
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1384,23 +1473,24 @@ impl ListGcCandidatesStmt {
         }
     }
 }
-impl<'c, 'a, 's, C: GenericClient>
+impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
     crate::client::async_::Params<
         'c,
         'a,
         's,
-        ListGcCandidatesParams,
-        CacheGcCandidateRowQuery<'c, 'a, 's, C, CacheGcCandidateRow, 3>,
+        ListGcCandidatesParams<T1>,
+        CacheGcCandidateRowQuery<'c, 'a, 's, C, CacheGcCandidateRow, 4>,
         C,
     > for ListGcCandidatesStmt
 {
     fn params(
         &'s self,
         client: &'c C,
-        params: &'a ListGcCandidatesParams,
-    ) -> CacheGcCandidateRowQuery<'c, 'a, 's, C, CacheGcCandidateRow, 3> {
+        params: &'a ListGcCandidatesParams<T1>,
+    ) -> CacheGcCandidateRowQuery<'c, 'a, 's, C, CacheGcCandidateRow, 4> {
         self.bind(
             client,
+            &params.storage,
             &params.cutoff,
             &params.max_size_bytes,
             &params.target_size_bytes,
@@ -1410,7 +1500,7 @@ impl<'c, 'a, 's, C: GenericClient>
 pub struct DeleteGcCandidatesStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn delete_gc_candidates() -> DeleteGcCandidatesStmt {
     DeleteGcCandidatesStmt(
-        "DELETE FROM narinfo_cache WHERE file_hash IS NOT NULL AND store_path = ANY($1)",
+        "DELETE FROM narinfo_cache WHERE storage = $1 AND store_path = ANY($2)",
         None,
     )
 }
@@ -1428,13 +1518,80 @@ impl DeleteGcCandidatesStmt {
         's,
         C: GenericClient,
         T1: crate::StringSql,
+        T2: crate::StringSql,
+        T3: crate::ArraySql<Item = T2>,
+    >(
+        &'s self,
+        client: &'c C,
+        storage: &'a T1,
+        store_paths: &'a T3,
+    ) -> Result<u64, tokio_postgres::Error> {
+        client.execute(self.0, &[storage, store_paths]).await
+    }
+}
+impl<
+    'a,
+    C: GenericClient + Send + Sync,
+    T1: crate::StringSql,
+    T2: crate::StringSql,
+    T3: crate::ArraySql<Item = T2>,
+>
+    crate::client::async_::Params<
+        'a,
+        'a,
+        'a,
+        DeleteGcCandidatesParams<T1, T2, T3>,
+        std::pin::Pin<
+            Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+        >,
+        C,
+    > for DeleteGcCandidatesStmt
+{
+    fn params(
+        &'a self,
+        client: &'a C,
+        params: &'a DeleteGcCandidatesParams<T1, T2, T3>,
+    ) -> std::pin::Pin<
+        Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+    > {
+        Box::pin(self.bind(client, &params.storage, &params.store_paths))
+    }
+}
+pub struct ListExistingStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn list_existing() -> ListExistingStmt {
+    ListExistingStmt(
+        "SELECT store_path FROM narinfo_cache WHERE store_path = ANY($1)",
+        None,
+    )
+}
+impl ListExistingStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<
+        'c,
+        'a,
+        's,
+        C: GenericClient,
+        T1: crate::StringSql,
         T2: crate::ArraySql<Item = T1>,
     >(
         &'s self,
         client: &'c C,
         store_paths: &'a T2,
-    ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(self.0, &[store_paths]).await
+    ) -> StringQuery<'c, 'a, 's, C, String, 1> {
+        StringQuery {
+            client,
+            params: [store_paths],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor: |row| Ok(row.try_get(0)?),
+            mapper: |it| it.into(),
+        }
     }
 }
 pub struct DeleteStaleProjectOwnersStmt(&'static str, Option<tokio_postgres::Statement>);

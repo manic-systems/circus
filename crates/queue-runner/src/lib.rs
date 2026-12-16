@@ -8,6 +8,7 @@ pub mod dispatch;
 pub mod features;
 pub mod gha;
 pub mod helpers;
+pub mod nix_store;
 pub mod rpc;
 pub mod runner_loop;
 pub mod worker;

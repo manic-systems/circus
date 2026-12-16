@@ -559,6 +559,9 @@ pub struct CacheUploadConfig {
   pub store_uri:                  Option<String>,
   /// S3-specific configuration (used when `store_uri` starts with s3://)
   pub s3:                         Option<S3CacheConfig>,
+  /// Selects agent-direct uploads into the `ssh-ng://` store at
+  /// `store_uri`, served over HTTP by harmonia.
+  pub nix_store:                  Option<NixStoreCacheConfig>,
   /// Number of concurrent `nix copy` invocations for multi-output builds
   /// (default 4)
   #[serde(default = "default_upload_concurrency")]
@@ -597,12 +600,82 @@ impl Default for CacheUploadConfig {
       enabled:                    false,
       store_uri:                  None,
       s3:                         None,
+      nix_store:                  None,
       upload_concurrency:         default_upload_concurrency(),
       upload_max_retries:         default_upload_retries(),
       fail_build_on_upload_error: false,
       compression:                default_upload_compression(),
     }
   }
+}
+
+/// Where uploaded outputs live, classified once from the validated
+/// `[cache_upload]` table.
+#[derive(Debug, Clone, Copy)]
+pub enum CacheBackend<'cfg> {
+  /// An S3 bucket. Agents upload through presigned URLs when `s3` carries
+  /// credentials, otherwise the runner runs `nix copy`.
+  S3 {
+    store_uri: &'cfg str,
+    s3:        Option<&'cfg S3CacheConfig>,
+  },
+  /// A remote Nix store that agents copy into themselves.
+  NixStore {
+    store_uri: &'cfg str,
+    config:    &'cfg NixStoreCacheConfig,
+  },
+  /// Any other store the runner pushes to with `nix copy`.
+  Copy { store_uri: &'cfg str },
+}
+
+impl CacheUploadConfig {
+  /// `None` without a `store_uri`. Valid only after [`Config::validate`].
+  #[must_use]
+  pub fn backend(&self) -> Option<CacheBackend<'_>> {
+    let store_uri = self.store_uri.as_deref()?;
+    if let Some(config) = &self.nix_store {
+      return Some(CacheBackend::NixStore { store_uri, config });
+    }
+    if store_uri.starts_with("s3://") {
+      return Some(CacheBackend::S3 {
+        store_uri,
+        s3: self.s3.as_ref(),
+      });
+    }
+    Some(CacheBackend::Copy { store_uri })
+  }
+}
+
+/// A remote Nix store, reached over `ssh-ng`, as the binary cache.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NixStoreCacheConfig {
+  /// `ssh-ng://` store for the runner. Its user must be in the store
+  /// host's `trusted-users`, unlike the agents' `store_uri` user.
+  pub admin_store_uri: String,
+  /// Base URL clients fetch NARs from, the harmonia serving that store.
+  pub public_url:      Url,
+  /// Absolute directory on the store host for the runner's GC roots,
+  /// writable by the admin user.
+  pub gc_roots_dir:    PathBuf,
+  /// Secret key the store host trusts for agent uploads. Clients must never
+  /// trust its public half. Only the queue runner reads it.
+  pub ingest_key_file: Option<PathBuf>,
+  #[serde(default)]
+  pub verify:          NixStoreVerify,
+}
+
+/// How the runner checks an uploaded output before publishing it.
+#[derive(
+  Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum NixStoreVerify {
+  /// Compare the store's path info with what was signed. Does not scan the
+  /// NAR, so references the agent left out go unnoticed.
+  #[default]
+  Metadata,
+  /// Also stream the NAR from the store and scan it for references.
+  Nar,
 }
 
 /// S3-specific cache configuration.
