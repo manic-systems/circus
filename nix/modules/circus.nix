@@ -6,8 +6,8 @@
 }: let
   inherit (lib.modules) mkIf mkDefault mkMerge;
   inherit (lib.options) mkEnableOption mkOption;
-  inherit (lib.types) bool int listOf nullOr package path str submodule;
-  inherit (lib.lists) concatMap optional;
+  inherit (lib.types) bool enum int listOf nullOr package path str submodule;
+  inherit (lib.lists) concatMap optional optionals;
   inherit (lib.meta) getExe';
 
   cfg = config.services.circus;
@@ -222,7 +222,7 @@
                 };
               };
               default = {};
-              description = "Retention and size-pressure policy for uploaded S3 NAR objects.";
+              description = "Retention and size-pressure policy for uploaded NARs, in S3 or the Nix store cache.";
             };
           };
         };
@@ -275,7 +275,10 @@
             store_uri = mkOption {
               type = nullOr str;
               default = null;
-              description = "Target store URI for uploads.";
+              description = ''
+                Target store URI for uploads. With {option}`nix_store`, the
+                untrusted `ssh-ng://` store agents copy into.
+              '';
               example = "s3://my-bucket?region=us-east-1";
             };
             upload_concurrency = mkOption {
@@ -326,6 +329,53 @@
               });
               default = null;
               description = "S3-specific upload settings (used when store_uri is s3://).";
+            };
+            nix_store = mkOption {
+              type = nullOr (submodule {
+                freeformType = settingsType;
+                options = {
+                  admin_store_uri = mkOption {
+                    type = str;
+                    example = "ssh-ng://circus-admin@cache.internal";
+                    description = ''
+                      `ssh-ng://` store the queue runner manages the cache
+                      through. Its user must be in the store host's
+                      `trusted-users` and differ from the {option}`store_uri` user.
+                    '';
+                  };
+                  public_url = mkOption {
+                    type = str;
+                    example = "https://cache.example.org";
+                    description = "Base URL of the harmonia serving the cache store, where NAR requests are redirected.";
+                  };
+                  gc_roots_dir = mkOption {
+                    type = str;
+                    example = "/nix/var/nix/gcroots/circus";
+                    description = "Directory on the store host for cache GC roots, writable by the admin user.";
+                  };
+                  ingest_key_file = mkOption {
+                    type = nullOr path;
+                    default = null;
+                    description = ''
+                      Secret key the store host trusts for agent uploads. Only
+                      the queue runner reads it. Clients must never trust its
+                      public half.
+                    '';
+                  };
+                  verify = mkOption {
+                    type = enum ["metadata" "nar"];
+                    default = "metadata";
+                    description = ''
+                      How uploads are checked before publishing. `metadata`
+                      compares the store's path info with what was signed and
+                      does not scan for references the agent left out. `nar`
+                      also streams every NAR back and scans it.
+                    '';
+                  };
+                };
+              });
+              default = null;
+              description = "Use a Nix store served by harmonia as the cache, in place of S3.";
             };
           };
         };
@@ -391,6 +441,13 @@
       // {
         cache = builtins.removeAttrs cfg.settings.cache ["secret_key_file"];
         signing = builtins.removeAttrs cfg.settings.signing ["key_file"];
+        cache_upload = let
+          upload = cfg.settings.cache_upload;
+        in
+          upload
+          // lib.optionalAttrs (upload.nix_store != null) {
+            nix_store = builtins.removeAttrs upload.nix_store ["ingest_key_file"];
+          };
       });
   evaluatorFiles = serviceFiles "circus-evaluator" {
     inherit (cfg.settings) database;
@@ -414,24 +471,17 @@
     evaluatorFiles.credentials
     ++ optional (evaluatorSsh.privateKeyFile != null) "ssh-private-key:${evaluatorSsh.privateKeyFile}"
     ++ optional (evaluatorSsh.knownHostsFile != null) "ssh-known-hosts:${evaluatorSsh.knownHostsFile}";
-  # systemd follows the /etc/ssh/ssh_config symlink when bind mounting it.
-  # Concatenate the system config at build time so the mount cannot hide an Include target.
-  evaluatorSshConfig = pkgs.concatText "circus-evaluator-ssh-config" [
-    (pkgs.writeText "circus-evaluator-ssh-options" ''
-      Host *
-        IdentityFile ''${CREDENTIALS_DIRECTORY}/ssh-private-key
-        IdentityAgent none
-        IdentitiesOnly yes
-        UserKnownHostsFile ''${CREDENTIALS_DIRECTORY}/ssh-known-hosts
-        GlobalKnownHostsFile /dev/null
-        StrictHostKeyChecking yes
-        BatchMode yes
-        KnownHostsCommand none
-        VerifyHostKeyDNS no
-        ControlPath none
-    '')
-    config.environment.etc."ssh/ssh_config".source
-  ];
+  sshConfig = import ./ssh-config.nix {inherit pkgs config;};
+  evaluatorSshConfig = sshConfig "circus-evaluator";
+
+  runnerSsh = cfg.queueRunner.ssh;
+  runnerSshEnabled = runnerSsh.privateKeyFile != null;
+  runnerCredentials =
+    runnerFiles.credentials
+    ++ optionals runnerSshEnabled [
+      "ssh-private-key:${runnerSsh.privateKeyFile}"
+      "ssh-known-hosts:${runnerSsh.knownHostsFile}"
+    ];
 in {
   options.services.circus = {
     enable = mkEnableOption "circus system";
@@ -488,7 +538,33 @@ in {
     };
 
     server.enable = mkEnableOption "circus server (REST API)";
-    queueRunner.enable = mkEnableOption "circus queue runner (build dispatch)";
+    queueRunner = {
+      enable = mkEnableOption "circus queue runner (build dispatch)";
+      ssh = {
+        privateKeyFile = mkOption {
+          type = nullOr str;
+          default = null;
+          example = "/run/secrets/circus-store-admin-key";
+          description = ''
+            Runtime path to an unencrypted SSH private key the queue runner
+            uses for `ssh-ng://` stores, such as
+            {option}`settings.cache_upload.nix_store.admin_store_uri`.
+            Passed through systemd credentials and requires
+            {option}`knownHostsFile`.
+          '';
+        };
+
+        knownHostsFile = mkOption {
+          type = nullOr path;
+          default = null;
+          example = "/run/secrets/circus-ssh-known-hosts";
+          description = ''
+            Path to verified SSH `known_hosts` entries for the queue runner's
+            `ssh-ng://` stores. Required with {option}`privateKeyFile`.
+          '';
+        };
+      };
+    };
     evaluator = {
       enable = mkEnableOption "circus evaluator (Git polling and nix evaluation)";
       ssh = {
@@ -579,6 +655,25 @@ in {
       {
         assertion = evaluatorSshEnabled == (evaluatorSsh.knownHostsFile != null);
         message = "services.circus.evaluator.ssh requires knownHostsFile together with exactly one private key file.";
+      }
+      {
+        assertion = runnerSshEnabled == (runnerSsh.knownHostsFile != null);
+        message = "services.circus.queueRunner.ssh requires privateKeyFile and knownHostsFile together.";
+      }
+      {
+        assertion = let
+          upload = cfg.settings.cache_upload;
+        in
+          !(cfg.queueRunner.enable && upload.enabled && upload.nix_store != null)
+          || (upload.nix_store.ingest_key_file != null && cfg.settings.signing.enabled && cfg.settings.signing.key_file != null);
+        message = "services.circus.settings.cache_upload.nix_store needs ingest_key_file, and signing.enabled with signing.key_file.";
+      }
+      {
+        assertion = let
+          upload = cfg.settings.cache_upload;
+        in
+          upload.nix_store == null || (upload.s3 == null && upload.store_uri != null && upload.nix_store.admin_store_uri != upload.store_uri);
+        message = "services.circus.settings.cache_upload.nix_store needs an ssh-ng:// store_uri for agents, a different admin_store_uri, and no cache_upload.s3.";
       }
     ];
 
@@ -796,8 +891,10 @@ in {
               logDirectory
             ];
             UMask = "0027";
-            LoadCredential = runnerFiles.credentials;
-            BindReadOnlyPaths = optional (runnerFiles.credentials != []) "%d:/run/circus-credentials";
+            LoadCredential = runnerCredentials;
+            BindReadOnlyPaths =
+              optional (runnerFiles.credentials != []) "%d:/run/circus-credentials"
+              ++ optional runnerSshEnabled "${sshConfig "circus-queue-runner"}:/etc/ssh/ssh_config";
 
             # Hardening
             ProtectSystem = "strict";
