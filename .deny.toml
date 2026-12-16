@@ -40,6 +40,12 @@ exceptions = [
   ], crate = "flub-derive" },
   { allow = [
     "EUPL-1.2",
+  ], crate = "hallmark" },
+  { allow = [
+    "EUPL-1.2",
+  ], crate = "medium" },
+  { allow = [
+    "EUPL-1.2",
   ], crate = "misstep" },
   { allow = [
     "EUPL-1.2",
