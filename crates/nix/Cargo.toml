@@ -7,16 +7,17 @@ repository.workspace = true
 description          = "Nix data types and helpers for Circus"
 
 [dependencies]
-circus-types.workspace = true
-regex.workspace        = true
-serde.workspace        = true
-serde_json.workspace   = true
-thiserror.workspace    = true
-tokio.workspace        = true
-tracing.workspace      = true
-
-[dev-dependencies]
-tempfile.workspace = true
+circus-types.workspace     = true
+data-encoding.workspace    = true
+medium.workspace           = true
+percent-encoding.workspace = true
+regex.workspace            = true
+serde.workspace            = true
+serde_json.workspace       = true
+tempfile.workspace         = true
+thiserror.workspace        = true
+tokio.workspace            = true
+tracing.workspace          = true
 
 [lints]
 workspace = true

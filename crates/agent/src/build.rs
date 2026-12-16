@@ -9,10 +9,20 @@ use std::{
 };
 
 use circus_logs::ErrorChain;
+use circus_nix::daemon::{DaemonError, format_log_message};
 use circus_proto::{log_sink, nix_log};
+use medium::{
+  BuildMode,
+  BuildResult,
+  BuildStatus,
+  Client,
+  DerivedPath,
+  KeyedBuildResult,
+  Outputs,
+};
 use nix::sys::statvfs::statvfs;
 use tokio::{
-  io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, BufWriter},
+  io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, join},
   process::{Child, Command},
   sync::{OnceCell, mpsc},
   task::{JoinError, JoinHandle},
@@ -20,10 +30,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-  daemon::{BuildMode, BuildResult, BuildStatus, Connection, DaemonError},
-  sandbox::NixTool,
-};
+use crate::sandbox::NixTool;
 
 /// Keep log writes below the 1MiB wire cap without sending one RPC per line.
 const MAX_LOG_BATCH_BYTES: usize = 256 * 1024;
@@ -321,16 +328,28 @@ where
   R: AsyncRead + Unpin,
   W: AsyncWrite + Unpin,
 {
-  let mut conn =
-    Connection::handshake(BufReader::new(reader), BufWriter::new(writer), log)
-      .await?;
-  let result = conn.build(&drv_path, mode).await?;
-  let outputs = if result.status.succeeded() {
-    conn
-      .output_paths(&drv_path)
+  let mut client = Client::connect(join(reader, writer)).await?;
+  let targets = [DerivedPath::Built {
+    drv:     drv_path.clone(),
+    outputs: Outputs::All,
+  }];
+  let results = client
+    .build_paths_with_results(&targets, mode, async move |message| {
+      for line in format_log_message(message) {
+        let _ = log.send(Ok(line)).await;
+      }
+    })
+    .await?;
+  let Ok([KeyedBuildResult { result, .. }]) = <[_; 1]>::try_from(results)
+  else {
+    return Err(DaemonError::Protocol("a result count other than one"));
+  };
+  let outputs = if result.status.is_success() {
+    client
+      .query_derivation_output_map(&drv_path)
       .await?
       .into_iter()
-      .map(|(name, path)| ResolvedOutput { name, path })
+      .filter_map(|(name, path)| Some(ResolvedOutput { name, path: path? }))
       .collect()
   } else {
     Vec::new()
@@ -769,8 +788,7 @@ where
   }
   let _ = timeout(tun.write_timeout, close_log(&log_sink)).await;
 
-  let failed =
-    |status: Option<BuildStatus>| status.map_or(1, BuildStatus::exit_status);
+  let failed = |status: Option<BuildStatus>| status.map_or(1, exit_status);
   let (outcome, exit_code, outputs) = if killed && timed_out {
     (circus_proto::BuildOutcome::TimedOut, -1, Vec::new())
   } else if killed && aborted {
@@ -781,12 +799,12 @@ where
     (circus_proto::BuildOutcome::BuildFailure, -1, Vec::new())
   } else {
     match realised {
-      Some(Ok(Realised { result, outputs })) if result.status.succeeded() => {
+      Some(Ok(Realised { result, outputs })) if result.status.is_success() => {
         (circus_proto::BuildOutcome::Success, 0, outputs)
       },
       Some(Ok(Realised { result, .. })) => {
         if error_message.is_empty() {
-          error_message = result.error;
+          error_message = result.error_msg;
         }
         let oom_killed = oom_kills_before
           .zip(kernel_oom_kills())
@@ -893,7 +911,28 @@ fn failure_outcome(
     BuildStatus::InputRejected
     | BuildStatus::DependencyFailed
     | BuildStatus::MiscFailure
-    | BuildStatus::NoSubstituters => circus_proto::BuildOutcome::InfraFailure,
+    | BuildStatus::NoSubstituters
+    | _ => circus_proto::BuildOutcome::InfraFailure,
+  }
+}
+
+const fn exit_status(status: BuildStatus) -> i32 {
+  match status {
+    BuildStatus::Built
+    | BuildStatus::Substituted
+    | BuildStatus::AlreadyValid
+    | BuildStatus::ResolvesToAlreadyValid => 0,
+    BuildStatus::PermanentFailure | BuildStatus::TransientFailure => 100,
+    BuildStatus::TimedOut => 101,
+    BuildStatus::OutputRejected => 102,
+    BuildStatus::NotDeterministic => 104,
+    BuildStatus::InputRejected
+    | BuildStatus::CachedFailure
+    | BuildStatus::MiscFailure
+    | BuildStatus::DependencyFailed
+    | BuildStatus::LogLimitExceeded
+    | BuildStatus::NoSubstituters
+    | _ => 1,
   }
 }
 
@@ -1016,10 +1055,10 @@ mod tests {
 
   use capnp::capability::Promise;
   use circus_proto::log_sink;
+  use medium::stderr::{STDERR_LAST, STDERR_START_ACTIVITY};
   use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
   use super::*;
-  use crate::daemon::{STDERR_LAST, STDERR_START_ACTIVITY};
 
   struct TestSink {
     chunks:     Rc<RefCell<Vec<Vec<u8>>>>,
@@ -1111,17 +1150,15 @@ mod tests {
     String::from_utf8(bytes).expect("utf8")
   }
 
-  /// The server side of the handshake and of one build, as Nix 2.34 sends it.
+  /// The server side of the handshake and of one build at protocol 1.35.
   async fn fake_daemon(mut io: DuplexStream, answer: Answer) {
     assert_eq!(io.read_u64_le().await.expect("magic"), 0x6E69_7863);
     if matches!(answer, Answer::Hangup) {
       return;
     }
-    io.read_u64_le().await.expect("version");
     io.write_u64_le(0x6478_696F).await.expect("write");
-    io.write_u64_le(0x126).await.expect("write");
-    assert_eq!(io.read_u64_le().await.expect("features"), 0);
-    io.write_u64_le(0).await.expect("write");
+    io.write_u64_le(0x123).await.expect("write");
+    io.read_u64_le().await.expect("version");
     io.read_u64_le().await.expect("affinity");
     io.read_u64_le().await.expect("reserve space");
     put_string(&mut io, "2.34.8").await;
@@ -1155,7 +1192,7 @@ mod tests {
     put_string(&mut io, &format!("{DRV}!*")).await;
     io.write_u64_le(status).await.expect("write");
     put_string(&mut io, if status == 0 { "" } else { "builder failed" }).await;
-    for value in [1, 0, 0, 0, 0, 0, 0] {
+    for value in [1, 0, 0, 0, 0] {
       io.write_u64_le(value).await.expect("write");
     }
 
