@@ -22,6 +22,7 @@ capnp.workspace               = true
 capnp-rpc.workspace           = true
 data-encoding.workspace       = true
 libc.workspace                = true
+medium.workspace              = true
 misstep.workspace             = true
 nix.workspace                 = true
 parking_lot.workspace         = true

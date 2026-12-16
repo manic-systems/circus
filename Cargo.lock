@@ -522,6 +522,7 @@ dependencies = [
  "circus-proto",
  "data-encoding",
  "libc",
+ "medium",
  "misstep",
  "nix",
  "parking_lot 0.13.0",
@@ -746,6 +747,8 @@ name = "circus-nix"
 version = "0.14.0"
 dependencies = [
  "circus-types",
+ "data-encoding",
+ "medium",
  "regex",
  "serde",
  "serde_json",
@@ -2770,6 +2773,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hallmark"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecaa90a827ee8ac1bb4a62209c4945065d712e866ece484dec3f8dce8d3ffca5"
+dependencies = [
+ "flub",
+ "hmac-sha256",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2850,6 +2863,12 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hmac-sha256"
+version = "1.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31a17b77a21a02f480e364d98169d1ffff4d510db7fbd968bcc1f7a501decef9"
 
 [[package]]
 name = "http"
@@ -3566,6 +3585,17 @@ name = "md5"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
+
+[[package]]
+name = "medium"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf3c16bc26e9866cd21f18aa7519ff7318aab1e33c5ddcd6145c092878cd60b8"
+dependencies = [
+ "hallmark",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "memchr"

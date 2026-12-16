@@ -2,6 +2,7 @@
 //! flake probing.
 
 pub mod base32;
+pub mod daemon;
 pub mod derivation;
 pub mod error;
 pub mod flake;
