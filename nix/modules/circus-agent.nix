@@ -6,6 +6,7 @@
 }: let
   inherit (lib.modules) mkIf;
   inherit (lib.attrsets) recursiveUpdate;
+  inherit (lib.lists) optional optionals;
   settingsFormat = pkgs.formats.toml {};
 
   cfg = config.services.circus-agent;
@@ -22,6 +23,8 @@
     agent.${tokenKey} = "@CIRCUS_AGENT_AUTH_TOKEN@";
     tracing.show_timestamps = false;
   });
+  sshEnabled = cfg.ssh.privateKeyFile != null;
+  sshConfig = import ./ssh-config.nix {inherit pkgs config;} "circus-agent";
 in {
   imports = [./circus-agent-options.nix];
 
@@ -42,7 +45,7 @@ in {
       wants = ["network-online.target"];
       wantedBy = ["multi-user.target"];
 
-      path = [config.nix.package];
+      path = [config.nix.package pkgs.openssh];
 
       environment.SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
 
@@ -56,7 +59,13 @@ in {
 
         # Render the auth token into a runtime config that is private to
         # this unit. The token never lands in the Nix store.
-        LoadCredential = "auth_token:${tokenFile}";
+        LoadCredential =
+          ["auth_token:${tokenFile}"]
+          ++ optionals sshEnabled [
+            "ssh-private-key:${cfg.ssh.privateKeyFile}"
+            "ssh-known-hosts:${cfg.ssh.knownHostsFile}"
+          ];
+        BindReadOnlyPaths = optional sshEnabled "${sshConfig}:/etc/ssh/ssh_config";
         ExecStartPre = pkgs.writeShellScript "circus-agent-render-config" ''
           set -eu
           token="$(cat "$CREDENTIALS_DIRECTORY/auth_token")"
