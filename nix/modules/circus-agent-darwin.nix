@@ -94,10 +94,19 @@ in {
         StandardErrorPath = "${toString cfg.settings.agent.work_dir}/stderr.log";
         SoftResourceLimits.NumberOfFiles = 1048576;
         HardResourceLimits.NumberOfFiles = 1048576;
-        EnvironmentVariables = {
-          PATH = "${lib.makeBinPath [pkgs.coreutils]}:${nixBin}";
-          RUST_LOG = "info";
-        };
+        EnvironmentVariables =
+          {
+            PATH = "${lib.makeBinPath [pkgs.coreutils pkgs.openssh]}:${nixBin}";
+            RUST_LOG = "info";
+          }
+          // lib.optionalAttrs (cfg.ssh.privateKeyFile != null) {
+            NIX_SSHOPTS = lib.concatStringsSep " " [
+              "-i ${cfg.ssh.privateKeyFile}"
+              "-o IdentitiesOnly=yes"
+              "-o UserKnownHostsFile=${toString cfg.ssh.knownHostsFile}"
+              "-o StrictHostKeyChecking=yes"
+            ];
+          };
       };
     };
 
