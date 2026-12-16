@@ -981,11 +981,21 @@ impl builder::Server for BuilderImpl {
           None
         }
       };
-      let fail_build_on_upload_error = job
+      let mut fail_build_on_upload_error = job
         .get_presigned_upload()
         .is_ok_and(
           circus_proto::presigned_upload_opts::Reader::get_fail_build_on_upload_error,
         );
+      let store_upload = if job.has_nix_store_upload() {
+        let opts = job.get_nix_store_upload()?;
+        fail_build_on_upload_error = opts.get_fail_build_on_upload_error();
+        Some(crate::store_upload::StoreUpload {
+          store_uri:   opts.get_store_uri()?.to_str()?.to_owned(),
+          max_retries: opts.get_max_retries(),
+        })
+      } else {
+        None
+      };
       let log: log_sink::Client = pr.get_log()?;
       let result: result_sink::Client = pr.get_result()?;
       let output = if pr.has_output() {
@@ -1164,6 +1174,39 @@ impl builder::Server for BuilderImpl {
                 local.error_message.push('\n');
               }
               let _ = write!(local.error_message, "upload: {e}");
+              if fail_build_on_upload_error {
+                local.outcome = circus_proto::BuildOutcome::UploadFailure;
+                local.exit_code = 1;
+              }
+            },
+          }
+        }
+
+        if let (Some(opts), Ok(local)) = (&store_upload, outcome.as_mut())
+          && matches!(local.outcome, circus_proto::BuildOutcome::Success)
+          && !local.outputs.is_empty()
+          && let Some((_, binding)) = link.wait_bound(deadline).await
+        {
+          match crate::store_upload::upload(
+            &binding.runner,
+            &machine_id,
+            &build_id_str,
+            opts,
+            &local.outputs,
+            inner_for_task.rootless,
+          )
+          .await
+          {
+            Ok(elapsed_ms) => {
+              local.upload_time_ms = elapsed_ms;
+              tracing::info!(%build_id, elapsed_ms, "store upload finished");
+            },
+            Err(e) => {
+              tracing::warn!(%build_id, "store upload failed: {e:#}");
+              if !local.error_message.is_empty() {
+                local.error_message.push('\n');
+              }
+              let _ = write!(local.error_message, "upload: {e:#}");
               if fail_build_on_upload_error {
                 local.outcome = circus_proto::BuildOutcome::UploadFailure;
                 local.exit_code = 1;

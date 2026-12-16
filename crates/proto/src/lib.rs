@@ -12,7 +12,7 @@
 /// Wire-format version. Increment on any breaking schema change. The
 /// agent and runner exchange this on `register` and refuse to talk on
 /// mismatch.
-pub const PROTO_VERSION: &str = "circus-proto/2";
+pub const PROTO_VERSION: &str = "circus-proto/3";
 
 /// Conservative protocol limits shared by hand-written implementations.
 ///
@@ -29,6 +29,7 @@ pub mod limits {
   pub const MAX_STORE_PATH_LEN: usize = 4096;
   pub const MAX_HASH_LEN: usize = 512;
   pub const MAX_PRESIGNED_URL_REQUESTS: u32 = 128;
+  pub const MAX_STORE_UPLOAD_PATHS: u32 = 4096;
   pub const MAX_LOG_CHUNK_BYTES: usize = 1024 * 1024;
   pub const MAX_NAR_CHUNK_BYTES: usize = 4 * 1024 * 1024;
   pub const MAX_IMPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
@@ -65,6 +66,7 @@ pub use circus_capnp::{
   join_info,
   log_sink,
   nar_info,
+  nix_store_upload_opts,
   output_info,
   output_sink,
   presigned_nar_request,
@@ -74,4 +76,6 @@ pub use circus_capnp::{
   result_sink,
   runner,
   step_status,
+  store_path_info,
+  store_path_signature,
 };

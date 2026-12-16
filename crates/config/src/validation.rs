@@ -8,12 +8,15 @@ use misstep::{self, ResultExt, bail};
 use url::{Host, Url};
 
 use crate::{
+  CacheBackend,
   CacheGcConfig,
   CacheUploadConfig,
   Config,
   DatabaseConfig,
   EvaluatorSystems,
+  NixStoreCacheConfig,
   RemoteCacheConfig,
+  SigningConfig,
 };
 
 /// Leaves at least 15 characters of the 32-character username limit for the
@@ -123,14 +126,17 @@ impl CacheGcConfig {
   }
 
   fn validate_storage(upload: &CacheUploadConfig) -> misstep::Result<()> {
-    if upload
-      .store_uri
-      .as_deref()
-      .is_none_or(|uri| !uri.starts_with("s3://"))
-    {
-      bail!("cache.gc requires an S3 cache_upload.store_uri");
-    }
-    let Some(s3) = upload.s3.as_ref() else {
+    let s3 = match upload.backend() {
+      Some(CacheBackend::NixStore { .. }) => return Ok(()),
+      Some(CacheBackend::S3 { s3, .. }) => s3,
+      Some(CacheBackend::Copy { .. }) | None => {
+        bail!(
+          "cache.gc requires an S3 cache_upload.store_uri or \
+           [cache_upload.nix_store]"
+        );
+      },
+    };
+    let Some(s3) = s3 else {
       bail!("cache.gc requires cache_upload.s3 credentials");
     };
     if s3.access_key_id.is_none()
@@ -139,6 +145,74 @@ impl CacheGcConfig {
       bail!(
         "cache.gc requires cache_upload.s3.access_key_id and a secret access \
          key"
+      );
+    }
+    Ok(())
+  }
+}
+
+impl CacheUploadConfig {
+  fn validate(&self, signing: &SigningConfig) -> misstep::Result<()> {
+    if !matches!(self.compression.as_str(), "zstd" | "xz" | "gzip" | "none") {
+      bail!(
+        "cache_upload.compression must be one of zstd, xz, gzip, none; got {}",
+        self.compression
+      );
+    }
+    match self.backend() {
+      Some(CacheBackend::NixStore { store_uri, config }) => {
+        Self::validate_nix_store(store_uri, config, self.s3.is_some(), signing)
+      },
+      None if self.nix_store.is_some() => {
+        bail!("[cache_upload.nix_store] requires cache_upload.store_uri")
+      },
+      Some(CacheBackend::Copy { .. }) if self.s3.is_some() => {
+        bail!("[cache_upload.s3] requires an s3:// cache_upload.store_uri")
+      },
+      Some(CacheBackend::S3 { .. } | CacheBackend::Copy { .. }) | None => {
+        Ok(())
+      },
+    }
+  }
+
+  fn validate_nix_store(
+    store_uri: &str,
+    config: &NixStoreCacheConfig,
+    has_s3: bool,
+    signing: &SigningConfig,
+  ) -> misstep::Result<()> {
+    if has_s3 {
+      bail!("[cache_upload.s3] and [cache_upload.nix_store] are exclusive");
+    }
+    for (field, uri) in [
+      ("cache_upload.store_uri", store_uri),
+      (
+        "cache_upload.nix_store.admin_store_uri",
+        &config.admin_store_uri,
+      ),
+    ] {
+      if !uri.starts_with("ssh-ng://") {
+        bail!(
+          "{field} must be an ssh-ng:// store for [cache_upload.nix_store]"
+        );
+      }
+    }
+    if config.admin_store_uri == store_uri {
+      bail!(
+        "cache_upload.nix_store.admin_store_uri must differ from \
+         cache_upload.store_uri, agents must not connect as the trusted user"
+      );
+    }
+    if !matches!(config.public_url.scheme(), "http" | "https") {
+      bail!("cache_upload.nix_store.public_url must be an http(s) URL");
+    }
+    if !config.gc_roots_dir.is_absolute() {
+      bail!("cache_upload.nix_store.gc_roots_dir must be absolute");
+    }
+    if !signing.enabled {
+      bail!(
+        "[cache_upload.nix_store] requires signing.enabled, it publishes only \
+         runner-signed narinfos"
       );
     }
     Ok(())
@@ -608,15 +682,7 @@ impl Config {
         );
       }
     }
-    if !matches!(
-      self.cache_upload.compression.as_str(),
-      "zstd" | "xz" | "gzip" | "none"
-    ) {
-      bail!(
-        "cache_upload.compression must be one of zstd, xz, gzip, none; got {}",
-        self.cache_upload.compression
-      );
-    }
+    self.cache_upload.validate(&self.signing)?;
 
     // Validate LDAP settings
     if let Some(ldap) = self.server.ldap.as_ref() {

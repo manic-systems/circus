@@ -46,10 +46,10 @@ use crate::{
     pool::{
       AGENT_CAPACITY_CHANGED,
       AgentMeta,
+      AgentUpload,
       DispatchCommand,
       DispatchResult,
       EffectContext,
-      PresignedUpload,
       SlotGuard,
     },
   },
@@ -338,13 +338,11 @@ fn strategy_order(
 pub struct AgentDispatch<'a> {
   /// Cancelled once the runner shuts down, which leaves agent builds running
   /// for the next runner to reattach.
-  pub draining:                   &'a CancellationToken,
-  pub timeout:                    Duration,
-  pub max_silent_time:            Duration,
-  pub extra_nix_args:             &'a [String],
-  pub cache_upload_enabled_s3:    bool,
-  pub cache_upload_compression:   &'a str,
-  pub fail_build_on_upload_error: bool,
+  pub draining:        &'a CancellationToken,
+  pub timeout:         Duration,
+  pub max_silent_time: Duration,
+  pub extra_nix_args:  &'a [String],
+  pub upload:          AgentUpload,
 }
 
 pub enum AgentRunOutcome {
@@ -664,14 +662,12 @@ pub async fn run_on_agent(
 ) -> AgentRunOutcome {
   let (tx, rx) = oneshot::channel();
   let (abort_tx, abort_rx) = oneshot::channel();
-  let presigned_upload =
-    (opts.cache_upload_enabled_s3 && effect_context.is_none()).then(|| {
-      PresignedUpload {
-        compression:                opts.cache_upload_compression.to_owned(),
-        fail_build_on_upload_error: opts.fail_build_on_upload_error,
-      }
-    });
-  let cache_upload_handled = presigned_upload.is_some();
+  let upload = if effect_context.is_some() {
+    AgentUpload::StreamBack
+  } else {
+    opts.upload.clone()
+  };
+  let streams_back = matches!(upload, AgentUpload::StreamBack);
 
   let cmd = DispatchCommand {
     build_id: build.id,
@@ -688,7 +684,7 @@ pub async fn run_on_agent(
     build_timeout: opts.timeout.as_secs().try_into().unwrap_or(u32::MAX),
     extra_args: opts.extra_nix_args.to_vec(),
     log_path: live_log_path.to_path_buf(),
-    presigned_upload,
+    upload,
     abort: abort_rx,
     reservation: slot,
     adopt,
@@ -715,7 +711,7 @@ pub async fn run_on_agent(
       stdout: String::new(),
       stderr,
       output_paths,
-      cache_upload_handled,
+      cache_upload_handled: !streams_back,
       transient: false,
     }
   };
@@ -757,7 +753,7 @@ pub async fn run_on_agent(
           ));
         },
       };
-      if !opts.cache_upload_enabled_s3 {
+      if streams_back {
         match invalid_store_paths(&outputs).await {
           Ok(missing) if missing.is_empty() => {},
           Ok(missing) => {

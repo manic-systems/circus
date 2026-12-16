@@ -303,7 +303,7 @@ configuration or the Nix store.
 | `signing`            | `key_file`                                             | none                                                | Signing key file path                                                     |
 | `signing`            | `public_key`                                           | none                                                | Public half of `key_file`, for the server                                 |
 | `cache_upload`       | `enabled`                                              | `false`                                             | Upload builds to external cache store                                     |
-| `cache_upload`       | `store_uri`                                            | none                                                | Cache store URI (`s3://bucket/path`)                                      |
+| `cache_upload`       | `store_uri`                                            | none                                                | Cache store URI (`s3://bucket/path` or `ssh-ng://` with `nix_store`)      |
 | `cache_upload`       | `s3.region`                                            | none                                                | AWS region                                                                |
 | `cache_upload`       | `s3.prefix`                                            | none                                                | Extra path prefix within bucket                                           |
 | `cache_upload`       | `s3.access_key_id`                                     | none                                                | Access key for presigned S3 uploads/redirects                             |
@@ -317,6 +317,11 @@ configuration or the Nix store.
 | `cache_upload`       | `upload_max_retries`                                   | `3`                                                 | Max retry attempts per path                                               |
 | `cache_upload`       | `fail_build_on_upload_error`                           | `false`                                             | Mark build failed on upload error                                         |
 | `cache_upload`       | `compression`                                          | `zstd`                                              | Agent presigned-upload NAR compression                                    |
+| `cache_upload`       | `nix_store.admin_store_uri`                            | none                                                | Trusted `ssh-ng://` store the runner manages the cache through            |
+| `cache_upload`       | `nix_store.public_url`                                 | none                                                | harmonia URL that NAR requests redirect to                                |
+| `cache_upload`       | `nix_store.gc_roots_dir`                               | none                                                | GC root directory on the store host                                       |
+| `cache_upload`       | `nix_store.ingest_key_file`                            | none                                                | Key the store host trusts for agent uploads                               |
+| `cache_upload`       | `nix_store.verify`                                     | `metadata`                                          | `metadata` or `nar`, how uploads are checked                              |
 | `notifications`      | `webhook_url`                                          | none                                                | HTTP endpoint for build status JSON                                       |
 | `notifications`      | `public_url`                                           | none                                                | Public Circus base URL for links in forge commit statuses                 |
 | `notifications`      | `webhook_url_file`                                     | none                                                | File containing generic webhook URL                                       |

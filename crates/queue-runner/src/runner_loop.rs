@@ -507,7 +507,15 @@ fn spawn_succeeded_output_closure_publication(
           tracing::warn!(%build_id, "Failed to record closure size: {error}");
         }
       },
-      None => closure::record(&pool, build_id, &output_paths).await,
+      None => {
+        closure::record(
+          &pool,
+          worker_pool.nix_store(),
+          build_id,
+          &output_paths,
+        )
+        .await;
+      },
     }
 
     publish_succeeded_output_closure(
@@ -748,11 +756,21 @@ pub async fn run(
           if use_fod_shortcut(build.kind, build.is_fod, interval_rebuild)
             && let Some(output_path) = fod_output
           {
-            let valid = tokio::process::Command::new("nix-store")
-              .args(["--check-validity", &output_path])
-              .status()
-              .await
-              .is_ok_and(|s| s.success());
+            let valid = match worker_pool.nix_store() {
+              Some(cache) => {
+                cache
+                  .valid_paths(std::slice::from_ref(&output_path))
+                  .await
+                  .is_ok_and(|valid| !valid.is_empty())
+              },
+              None => {
+                tokio::process::Command::new("nix-store")
+                  .args(["--check-validity", &output_path])
+                  .status()
+                  .await
+                  .is_ok_and(|s| s.success())
+              },
+            };
 
             if valid {
               tracing::info!(

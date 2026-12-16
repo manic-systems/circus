@@ -48,14 +48,22 @@ interface Runner {
   # the runner. The agent stores both and presents the session token as
   # `AgentInfo.authToken` on every later `register`.
   join @6 (info :JoinInfo) -> (machineId :Text, sessionToken :Text);
+
+  # Sign build outputs and source paths with the ingest key. Paths already
+  # valid in the cache store get an empty signature, and anything else gets an
+  # `errorMessage`. Responses are in request order.
+  signStoreUploads @7 (machineId :Text, buildId :Text,
+                       paths :List(StorePathInfo))
+                   -> (signatures :List(StorePathSignature));
 }
 
 # Capability the agent passes to the runner during register. The runner calls
 # these methods to push work to the agent.
 interface Builder {
   # Run one build. `log`, `result`, and `output` are runner-side capabilities
-  # the agent calls back into during execution. `output` is null for S3 builds,
-  # otherwise the agent streams the output closure into it.
+  # the agent calls back into during execution. `output` is null for builds
+  # that upload to S3 or a Nix store, otherwise the agent streams the output
+  # closure into it.
   assign @0 (job :BuildAssignment, log :LogSink, result :ResultSink,
              output :OutputSink) -> ();
 
@@ -175,6 +183,9 @@ struct BuildAssignment {
   # the derivation's builder impurely (network, secrets, no realisation)
   # instead of building it. Absent (`hasField=false`) for regular builds.
   effect @12 :EffectOpts;
+  # When set, the agent signs via `Runner.signStoreUploads` and copies outputs
+  # directly to the Nix store.
+  nixStoreUpload   @13 :NixStoreUploadOpts;
 }
 
 # Job context for one effect run. The agent resolves its local secrets.json
@@ -190,6 +201,26 @@ struct EffectOpts {
   isDefaultBranch @7 :Bool;   # the jobset's configured branch counts as default
   taskToken       @8 :Text;   # bearer for the current-task API, valid for this attempt only
   gitToken        @9 :Text;   # forge token for a `GitToken` secret, empty unless requested
+}
+
+struct NixStoreUploadOpts {
+  storeUri               @0 :Text;   # ssh-ng:// store to `nix copy` into
+  failBuildOnUploadError @1 :Bool;
+  maxRetries             @2 :UInt32;
+}
+
+struct StorePathInfo {
+  storePath  @0 :Text;
+  narHash    @1 :Text;        # sha256:... over the NAR
+  narSize    @2 :UInt64;
+  references @3 :List(Text);  # absolute store paths
+  ca         @4 :Text;        # content address, may be empty
+}
+
+struct StorePathSignature {
+  storePath    @0 :Text;
+  signature    @1 :Text;      # empty when already cached or errorMessage is set
+  errorMessage @2 :Text;
 }
 
 struct PresignedUploadOpts {

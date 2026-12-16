@@ -30,7 +30,10 @@ use circus_binary_cache::{
   fmt::Any as AnyHashFmt,
   format_narinfo_txt,
 };
-use circus_common::{PgPool, repo::cache::PersistedNarinfoSig};
+use circus_common::{
+  PgPool,
+  repo::{cache::PersistedNarinfoSig, narinfo_cache::NarStorage},
+};
 use serde::Deserialize;
 use tokio_rusqlite::{
   Connection as SqliteConnection,
@@ -561,7 +564,8 @@ async fn narinfo_for_settings(
   if let Ok(row) = row
     && persisted_row_is_trusted(&row, state.cache_public_key.as_deref())
   {
-    let local_nar_route = narinfo_row_uses_local_nar_route(&row);
+    let local_nar_route = row.storage == NarStorage::Local
+      && narinfo_row_uses_local_nar_route(&row);
     if local_nar_route
       && !local_narinfo_row_is_servable(&state, hash, settings.scope).await?
     {
@@ -799,6 +803,10 @@ async fn serve_persisted_local_nar(
     return Ok(Some(StatusCode::NOT_FOUND.into_response()));
   }
 
+  if row.storage == NarStorage::NixStore {
+    return Ok(Some(redirect_nix_store_nar(state, row, cache_name)));
+  }
+
   if tokio::fs::metadata(&row.store_path).await.is_err() {
     return Ok(Some(StatusCode::NOT_FOUND.into_response()));
   }
@@ -810,6 +818,39 @@ async fn serve_persisted_local_nar(
     nar_size,
     cache_name,
   )))
+}
+
+/// Send the client to the harmonia serving the cache store, which uses the
+/// same `nar/<nar hash>.nar?hash=<path hash>` layout.
+fn redirect_nix_store_nar(
+  state: &AppState,
+  row: circus_common::repo::narinfo_cache::NarInfo,
+  cache_name: &str,
+) -> Response {
+  let Some(circus_config::CacheBackend::NixStore { config, .. }) =
+    state.config.cache_upload.backend()
+  else {
+    tracing::warn!(
+      url = %row.url,
+      "NAR lives in a Nix store cache, but [cache_upload.nix_store] is not \
+       configured"
+    );
+    return StatusCode::NOT_FOUND.into_response();
+  };
+  let location = format!(
+    "{}/{}",
+    config.public_url.as_str().trim_end_matches('/'),
+    row.url
+  );
+  let Ok(location) = HeaderValue::from_str(&location) else {
+    tracing::warn!(url = %row.url, "failed to construct NAR redirect URL");
+    return StatusCode::NOT_FOUND.into_response();
+  };
+  state.record_cache_serve(cache_name, row.nar_size.max(0) as u64);
+  spawn_touch_last_fetched(state, row.store_path);
+  let mut response = StatusCode::TEMPORARY_REDIRECT.into_response();
+  response.headers_mut().insert(header::LOCATION, location);
+  response
 }
 
 /// Fire-and-forget best-effort `last_fetched_at` stamp for a served path. Never
@@ -1027,6 +1068,7 @@ mod tests {
       created_at:      now,
       updated_at:      now,
       last_fetched_at: None,
+      storage:         NarStorage::Local,
     }
   }
 

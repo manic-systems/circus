@@ -21,7 +21,15 @@ use std::{
 use capnp::capability::Promise;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use circus_common::{BuildStatus, PgPool, models::AuthKind, repo};
-use circus_config::{RpcAgentToken, RpcConfig, RpcJoinToken, TokenHash};
+use circus_config::{
+  NixStoreVerify,
+  RpcAgentToken,
+  RpcConfig,
+  RpcJoinToken,
+  TokenHash,
+};
+use circus_logs::ErrorChain;
+use circus_nix::{base32::decode_sha256, daemon::DaemonProcess};
 use circus_proto::{
   PROTO_VERSION,
   agent_session,
@@ -69,6 +77,7 @@ use super::{
   pool::{
     Adoption,
     AgentMeta,
+    AgentUpload,
     DispatchCommand,
     DispatchResult,
     EffectContext,
@@ -79,7 +88,7 @@ use super::{
   session::SessionImpl,
   upload_verify::UploadedNar,
 };
-use crate::rpc::pool::MAX_AGENT_MAX_JOBS;
+use crate::{nix_store::NixStoreCache, rpc::pool::MAX_AGENT_MAX_JOBS};
 
 /// How long past `build_timeout` an agent has to return its outputs.
 const OUTPUT_RETURN_GRACE: Duration = Duration::from_mins(10);
@@ -171,22 +180,138 @@ pub struct ServerConfig {
   uploads:                Arc<parking_lot::Mutex<HashMap<Uuid, BuildUploads>>>,
   /// Mints `GitToken` secrets for effects that request one.
   pub github_app:         Option<Arc<circus_common::github_app::GithubApp>>,
+  nix_store:              Option<Arc<NixStoreCache>>,
   /// `build_id` -> (`outputToken`, sink) for builds streaming outputs back.
   output_sinks:
     Arc<parking_lot::Mutex<HashMap<Uuid, (String, OutputSinkImpl)>>>,
 }
 
-/// Presigned uploads for one assigned build. Verified narinfos are published
-/// only once the build reports success.
+/// Uploads for one assigned build. Verified narinfos are published only once
+/// the build reports success.
 struct BuildUploads {
   machine_id: Uuid,
   drv_path:   String,
   is_fod:     bool,
   outputs:    HashSet<String>,
   referable:  Arc<BTreeSet<String>>,
+  sources:    BTreeSet<String>,
   discarded:  BTreeSet<String>,
   expected:   HashMap<String, ExpectedUpload>,
   verified:   Vec<VerifiedNarInfo>,
+  /// Paths signed for a Nix store upload, as the agent claimed them.
+  signed:     HashMap<String, SignedPath>,
+}
+
+struct SignedPath {
+  nar_hash:   String,
+  nar_size:   u64,
+  references: BTreeSet<String>,
+}
+
+struct StoreUpload {
+  store_path: String,
+  nar_hash:   String,
+  nar_size:   u64,
+  references: Vec<String>,
+  ca:         Option<String>,
+}
+
+struct StoreUploadGraph {
+  outputs:   HashSet<String>,
+  sources:   BTreeSet<String>,
+  referable: Arc<BTreeSet<String>>,
+  is_fod:    bool,
+}
+
+enum Admit {
+  Sign,
+  AlreadyPresent,
+}
+
+impl StoreUploadGraph {
+  /// Decide whether to sign `upload`, skip it (already valid on the cache
+  /// store), or reject it. Sources must match the runner's local store, and
+  /// admitted outputs are rooted before `nix copy` runs.
+  async fn admit(
+    &self,
+    upload: &StoreUpload,
+    cache: &NixStoreCache,
+    pool: &PgPool,
+    local: &mut Option<DaemonProcess>,
+  ) -> Result<Admit, String> {
+    validate_store_path(&upload.store_path).map_err(|e| e.to_string())?;
+    if upload
+      .nar_hash
+      .strip_prefix("sha256:")
+      .is_none_or(|hash| decode_sha256(hash).is_err())
+    {
+      return Err("nar_hash must be sha256 in Nix base32".into());
+    }
+    for reference in &upload.references {
+      validate_store_path(reference).map_err(|e| e.to_string())?;
+    }
+    if let Some(ca) = &upload.ca
+      && (ca.len() > limits::MAX_HASH_LEN
+        || !ca.bytes().all(|byte| byte.is_ascii_graphic()))
+    {
+      return Err("ca is malformed".into());
+    }
+
+    if self.outputs.contains(&upload.store_path) {
+      if let Some(reference) = upload
+        .references
+        .iter()
+        .find(|path| !self.referable.contains(*path))
+      {
+        return Err(format!("reference {reference} is not in the build graph"));
+      }
+      if upload.ca.is_some() && !self.is_fod {
+        return Err("ca is only accepted for fixed-output derivations".into());
+      }
+      cache
+        .root(pool, &upload.store_path)
+        .await
+        .map_err(|e| format!("root the output: {e:#}"))?;
+      return Ok(Admit::Sign);
+    }
+    if !self.sources.contains(&upload.store_path) {
+      if self.referable.contains(&upload.store_path)
+        && cache
+          .path_info(&upload.store_path)
+          .await
+          .map_err(|e| format!("query the cache store: {e:#}"))?
+          .is_some()
+      {
+        return Ok(Admit::AlreadyPresent);
+      }
+      return Err("not an output or source of this build's derivation".into());
+    }
+
+    let daemon = match local {
+      Some(daemon) => daemon,
+      None => {
+        local.insert(DaemonProcess::local().await.map_err(|e| {
+          format!("connect to the runner's store: {}", ErrorChain(&e))
+        })?)
+      },
+    };
+    let ours = match daemon.query_path_info(&upload.store_path).await {
+      Ok(Some(info)) => info,
+      Ok(None) => return Err("source is not in the runner's store".into()),
+      Err(e) => {
+        *local = None;
+        return Err(format!("query the runner's store: {}", ErrorChain(&e)));
+      },
+    };
+    let references = upload.references.iter().collect::<BTreeSet<_>>();
+    if ours.nar_hash != upload.nar_hash
+      || ours.nar_size != upload.nar_size
+      || ours.references.iter().collect::<BTreeSet<_>>() != references
+    {
+      return Err("source differs from the runner's copy".into());
+    }
+    Ok(Admit::Sign)
+  }
 }
 
 struct VerifiedNarInfo {
@@ -282,6 +407,7 @@ impl ServerConfig {
       oidc,
       uploads: Arc::new(parking_lot::Mutex::new(HashMap::new())),
       github_app: None,
+      nix_store: None,
       output_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
     })
   }
@@ -322,6 +448,12 @@ impl ServerConfig {
       self.presigner = Some(Arc::new(p));
       self.upload_compression.clone_from(&cache_cfg.compression);
     }
+    self
+  }
+
+  #[must_use]
+  pub fn with_nix_store(mut self, cache: Option<Arc<NixStoreCache>>) -> Self {
+    self.nix_store = cache;
     self
   }
 
@@ -1281,8 +1413,8 @@ impl runner::Server for RunnerImpl {
       let get_url =
         presigner.presign_get(&expected.nar_path, self_cfg.presign_expiry);
       let verified = tokio::spawn(super::upload_verify::verify(
+        get_url,
         super::upload_verify::VerifyRequest {
-          get_url,
           compression: compression.clone(),
           nar_hash: nar_hash.clone(),
           nar_size,
@@ -1355,6 +1487,133 @@ impl runner::Server for RunnerImpl {
         ca,
       });
       drop(uploads);
+      Ok(())
+    })
+  }
+
+  fn sign_store_uploads(
+    self: capnp::capability::Rc<Self>,
+    params: runner::SignStoreUploadsParams,
+    mut results: runner::SignStoreUploadsResults,
+  ) -> Promise<(), capnp::Error> {
+    let self_cfg = Arc::clone(&self.cfg);
+    let db_pool = self.db_pool.clone();
+    Promise::from_future(async move {
+      let pr = params.get()?;
+      let machine_id =
+        parse_uuid_param(pr.get_machine_id()?.to_str()?, "machine_id")?;
+      let build_id =
+        parse_uuid_param(pr.get_build_id()?.to_str()?, "build_id")?;
+      let list = pr.get_paths()?;
+      if list.len() > limits::MAX_STORE_UPLOAD_PATHS {
+        return Err(capnp::Error::failed(format!(
+          "too many store upload paths: {} > {}",
+          list.len(),
+          limits::MAX_STORE_UPLOAD_PATHS
+        )));
+      }
+      let mut requests = Vec::with_capacity(list.len() as usize);
+      for entry in list {
+        let ca = entry.get_ca()?.to_str()?;
+        requests.push(StoreUpload {
+          store_path: entry.get_store_path()?.to_str()?.to_owned(),
+          nar_hash:   entry.get_nar_hash()?.to_str()?.to_owned(),
+          nar_size:   entry.get_nar_size(),
+          references: read_bounded_text_list(
+            entry.get_references()?,
+            "references",
+            limits::MAX_CLOSURE_PATHS,
+            limits::MAX_STORE_PATH_LEN,
+          )?,
+          ca:         (!ca.is_empty()).then(|| ca.to_owned()),
+        });
+      }
+      let Some(cache) = self_cfg.nix_store.clone() else {
+        return Err(capnp::Error::failed(
+          "runner has no Nix store cache configured".into(),
+        ));
+      };
+
+      self.live_session(machine_id)?;
+      let graph = self_cfg
+        .uploads
+        .lock()
+        .get(&build_id)
+        .filter(|build| build.machine_id == machine_id)
+        .map(|build| {
+          StoreUploadGraph {
+            outputs:   build.outputs.clone(),
+            sources:   build.sources.clone(),
+            referable: Arc::clone(&build.referable),
+            is_fod:    build.is_fod,
+          }
+        })
+        .ok_or_else(|| {
+          capnp::Error::failed(
+            "build_id has no store uploads for this agent".into(),
+          )
+        })?;
+
+      let mut local = None;
+      let mut verdicts = Vec::with_capacity(requests.len());
+      for request in &requests {
+        let verdict = graph
+          .admit(request, &cache, &db_pool, &mut local)
+          .await
+          .map(|admit| {
+            match admit {
+              Admit::Sign => {
+                Some(cache.ingest_signature(
+                  &request.store_path,
+                  &request.nar_hash,
+                  request.nar_size,
+                  &request.references,
+                ))
+              },
+              Admit::AlreadyPresent => None,
+            }
+          });
+        if let Err(error) = &verdict {
+          tracing::warn!(%machine_id, %build_id, store_path = %request.store_path, "refused to sign a store upload: {error}");
+        }
+        verdicts.push(verdict);
+      }
+
+      let signed = requests
+        .iter()
+        .zip(&verdicts)
+        .filter(|(_, verdict)| matches!(verdict, Ok(Some(_))))
+        .map(|(request, _)| {
+          (request.store_path.clone(), SignedPath {
+            nar_hash:   request.nar_hash.clone(),
+            nar_size:   request.nar_size,
+            references: request.references.iter().cloned().collect(),
+          })
+        });
+      self_cfg
+        .uploads
+        .lock()
+        .get_mut(&build_id)
+        .filter(|build| build.machine_id == machine_id)
+        .ok_or_else(|| {
+          capnp::Error::failed(
+            "build finished before its upload was signed".into(),
+          )
+        })?
+        .signed
+        .extend(signed);
+
+      let mut out = results.get().init_signatures(verdicts.len() as u32);
+      for (i, (request, verdict)) in requests.iter().zip(&verdicts).enumerate()
+      {
+        let mut slot = out.reborrow().get(i as u32);
+        slot.set_store_path(request.store_path.as_str());
+        match verdict {
+          Ok(Some(signature)) => slot.set_signature(signature.as_str()),
+          Ok(None) => {},
+          Err(error) => slot.set_error_message(error.as_str()),
+        }
+      }
       Ok(())
     })
   }
@@ -1708,7 +1967,7 @@ async fn dispatch_one(
   let output_token = Uuid::new_v4().simple().to_string();
   let output_sink = if cmd.effect.is_some() {
     None
-  } else if cmd.presigned_upload.is_none() {
+  } else if matches!(cmd.upload, AgentUpload::StreamBack) {
     let prepared = match &cfg.import_sandbox {
       Ok(sandbox) => {
         OutputSinkImpl::new(
@@ -1773,16 +2032,18 @@ async fn dispatch_one(
       mut allowed,
       sources,
     } = graph;
-    allowed.extend(sources);
+    allowed.extend(sources.iter().cloned());
     cfg.uploads.lock().insert(cmd.build_id, BuildUploads {
       machine_id,
       drv_path: cmd.drv_path.clone(),
       is_fod: cmd.is_fod,
       outputs: outputs.into_iter().collect(),
       referable: Arc::new(allowed),
+      sources,
       discarded,
       expected: HashMap::new(),
       verified: Vec::new(),
+      signed: HashMap::new(),
     });
     None
   };
@@ -1828,13 +2089,28 @@ async fn dispatch_one(
         for (i, a) in cmd.extra_args.iter().enumerate() {
           args.set(i as u32, a.as_str());
         }
-        if let Some(upload) = cmd.presigned_upload.as_ref() {
-          let mut opts = job.reborrow().init_presigned_upload();
-          opts.set_upload_debug_info(false);
-          opts.set_compression(upload.compression.as_str());
-          opts.set_compression_level(0);
-          opts
-            .set_fail_build_on_upload_error(upload.fail_build_on_upload_error);
+        match &cmd.upload {
+          AgentUpload::StreamBack => {},
+          AgentUpload::Presigned {
+            compression,
+            fail_build_on_upload_error,
+          } => {
+            let mut opts = job.reborrow().init_presigned_upload();
+            opts.set_upload_debug_info(false);
+            opts.set_compression(compression.as_str());
+            opts.set_compression_level(0);
+            opts.set_fail_build_on_upload_error(*fail_build_on_upload_error);
+          },
+          AgentUpload::NixStore {
+            store_uri,
+            fail_build_on_upload_error,
+            max_retries,
+          } => {
+            let mut opts = job.reborrow().init_nix_store_upload();
+            opts.set_store_uri(store_uri.as_str());
+            opts.set_fail_build_on_upload_error(*fail_build_on_upload_error);
+            opts.set_max_retries(*max_retries);
+          },
         }
         if let Some(effect) = cmd.effect.as_ref() {
           set_effect_options(
@@ -1973,44 +2249,29 @@ async fn publish_uploads(
   let Some(build) = cfg.uploads.lock().remove(&cmd.build_id) else {
     return DispatchResult::Succeeded { error_message };
   };
-  let published = async {
-    if build.verified.is_empty() {
-      return Ok(());
-    }
-    let project_id =
-      repo::builds::project_id_for_build(pool, cmd.build_id).await?;
-    let infos = build.verified.iter().map(|info| {
-      repo::narinfo_cache::UpsertNarInfo {
-        store_path: &info.store_path,
-        nar_hash: &info.nar.nar_hash,
-        nar_size: info.nar.nar_size as i64,
-        file_hash: Some(&info.nar.file_hash),
-        file_size: (info.compression != "none")
-          .then_some(info.nar.file_size as i64),
-        compression: &info.compression,
-        url: &info.url,
-        deriver: Some(&build.drv_path),
-        references: &info.references,
-        sig: info.sig.as_deref(),
-        ca: info.ca.as_deref(),
-        build_id: Some(cmd.build_id),
-        project_id,
+  let published = match &cmd.upload {
+    AgentUpload::NixStore { .. } => {
+      match cfg.nix_store.as_deref() {
+        Some(cache) => {
+          publish_store_uploads(pool, cache, cmd.build_id, &build)
+            .await
+            .map_err(|error| format!("{error:#}"))
+        },
+        None => Err("the runner has no Nix store cache configured".into()),
       }
-    });
-    repo::narinfo_cache::upsert_all(pool, infos).await?;
-    Ok::<_, circus_common::error::CiError>(())
-  }
-  .await;
+    },
+    AgentUpload::Presigned { .. } | AgentUpload::StreamBack => {
+      publish_presigned(pool, cmd.build_id, &build)
+        .await
+        .map_err(|error| error.to_string())
+    },
+  };
 
   let Err(error) = published else {
     return DispatchResult::Succeeded { error_message };
   };
   let message = format!("publish uploaded narinfos: {error}");
-  if cmd
-    .presigned_upload
-    .as_ref()
-    .is_some_and(|upload| upload.fail_build_on_upload_error)
-  {
+  if cmd.upload.fail_build_on_upload_error() {
     return DispatchResult::Failed(message);
   }
   tracing::warn!(build_id = %cmd.build_id, "{message}");
@@ -2021,6 +2282,109 @@ async fn publish_uploads(
   DispatchResult::Succeeded {
     error_message: Some(error_message),
   }
+}
+
+async fn publish_presigned(
+  pool: &PgPool,
+  build_id: Uuid,
+  build: &BuildUploads,
+) -> circus_common::Result<()> {
+  if build.verified.is_empty() {
+    return Ok(());
+  }
+  let project_id = repo::builds::project_id_for_build(pool, build_id).await?;
+  let infos = build.verified.iter().map(|info| {
+    repo::narinfo_cache::UpsertNarInfo {
+      store_path: &info.store_path,
+      nar_hash: &info.nar.nar_hash,
+      nar_size: info.nar.nar_size as i64,
+      file_hash: Some(&info.nar.file_hash),
+      file_size: (info.compression != "none")
+        .then_some(info.nar.file_size as i64),
+      compression: &info.compression,
+      url: &info.url,
+      deriver: Some(&build.drv_path),
+      references: &info.references,
+      sig: info.sig.as_deref(),
+      ca: info.ca.as_deref(),
+      build_id: Some(build_id),
+      project_id,
+      storage: repo::narinfo_cache::NarStorage::S3,
+    }
+  });
+  repo::narinfo_cache::upsert_all(pool, infos).await
+}
+
+/// Every output must be in the cache store as the agent reported it when it
+/// was signed, or as the runner published it before.
+async fn publish_store_uploads(
+  pool: &PgPool,
+  cache: &NixStoreCache,
+  build_id: Uuid,
+  build: &BuildUploads,
+) -> misstep::Result<()> {
+  let mut outputs = build.outputs.iter().cloned().collect::<Vec<_>>();
+  outputs.sort();
+  let mut endorsed = BTreeSet::new();
+  for output in &outputs {
+    let Some(claim) = build.signed.get(output) else {
+      misstep::bail!("{output} was never signed for upload");
+    };
+    let info = cache.path_info(output).await?.ok_or_else(|| {
+      misstep::report!("{output} never reached the cache store")
+    })?;
+    let as_claimed = info.nar_hash == claim.nar_hash
+      && info.nar_size == claim.nar_size
+      && info.references.iter().cloned().collect::<BTreeSet<_>>()
+        == claim.references;
+    if !as_claimed {
+      if cache.published_signature(output, &info).is_some() {
+        continue;
+      }
+      misstep::bail!(
+        "{output} in the cache store differs from what the agent reported"
+      );
+    }
+    if cache.verify == NixStoreVerify::Nar {
+      let nar = cache.nar(output).await?;
+      tokio::spawn(super::upload_verify::verify_reader(
+        Box::pin(nar),
+        super::upload_verify::VerifyRequest {
+          compression:         "none".to_owned(),
+          nar_hash:            info.nar_hash.clone(),
+          nar_size:            info.nar_size,
+          file_hash:           None,
+          file_size:           None,
+          references:          info.references.clone(),
+          referable:           Arc::clone(&build.referable),
+          undeclared_rejected: !build.discarded.contains(output),
+        },
+      ))
+      .await
+      .context("NAR verification panicked")?
+      .with_context(|| format!("verify {output}"))?;
+    }
+    endorsed.insert(output.clone());
+  }
+
+  cache
+    .publish(
+      pool,
+      build_id,
+      Some(&build.drv_path),
+      &outputs,
+      |path, info| {
+        endorsed.contains(path)
+          || (build.sources.contains(path)
+            && (info.ca.is_some()
+              || build
+                .signed
+                .get(path)
+                .is_some_and(|claim| claim.nar_hash == info.nar_hash)))
+      },
+    )
+    .await?;
+  Ok(())
 }
 
 async fn reconcile_effect_result(

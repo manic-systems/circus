@@ -22,5 +22,6 @@ mod process;
 pub mod psi;
 pub mod sandbox;
 pub mod session;
+pub mod store_upload;
 pub mod tls;
 pub mod upload;

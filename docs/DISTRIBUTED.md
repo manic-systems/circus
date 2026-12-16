@@ -206,6 +206,15 @@ The flow is as follows
    hash/size, and signs the narinfo. Signed narinfos are persisted only after
    the build reports success. Expected-upload state and unpublished narinfos are
    cleared when the build completes or disconnects.
+10. With `[cache_upload.nix_store]`, `BuildAssignment.nixStoreUpload` asks the
+    agent to `nix copy` its outputs into the cache store itself. The agent sends
+    path info for its outputs and any unsigned, non-CA closure paths to
+    `Runner.signStoreUploads`. The runner signs them with the ingest key, the
+    agent attaches those signatures locally, and the copy runs as an untrusted
+    user. Once the build reports success, the runner verifies the store's path
+    info over its admin connection, roots the outputs, adds its public
+    signature, and records the narinfos. See
+    [Nix store cache](#nix-store-cache).
 
 ## Scheduling
 
@@ -603,6 +612,87 @@ secret manager (e.g., `sops` or agenix) or another encrypted channel, and
 restrict their file permissions. For token-only TLS, omit client certificate
 files and set `require_client_cert = false`.
 
+### Nix store cache
+
+Instead of S3, the cache can be a dedicated Nix store host served by
+[harmonia](https://github.com/nix-community/harmonia). Agents and the
+queue-runner's local builds copy outputs into it over `ssh-ng://`. Circus keeps
+the narinfos in Postgres and serves them as before, and NAR requests get a `307`
+to harmonia.
+
+```toml
+[signing]
+enabled    = true
+key_file   = "/run/secrets/circus-signing-key"
+public_key = "ci.example.org-1:..."
+
+[cache_upload]
+enabled   = true
+store_uri = "ssh-ng://circus-ingest@cache.internal"
+
+[cache_upload.nix_store]
+admin_store_uri = "ssh-ng://circus-admin@cache.internal"
+public_url      = "https://cache.example.org"
+gc_roots_dir    = "/nix/var/nix/gcroots/circus"
+ingest_key_file = "/run/secrets/circus-ingest-key"
+verify          = "metadata"   # or "nar"
+```
+
+The setup uses two signing keys.
+
+- The **public key** (`signing.key_file`) is the one clients trust. Only the
+  queue-runner holds it, and it signs a path only after checking what landed in
+  the store.
+- The **ingest key** (`ingest_key_file`) exists so an untrusted SSH user can add
+  paths. The runner signs each upload with it before the agent copies. Clients
+  must never trust it. A path that carries only the ingest signature is
+  unverified agent output.
+
+#### Store host setup
+
+- Create two users. `circus-ingest` is the `store_uri` user and must not be in
+  `trusted-users`. `circus-admin` is the `admin_store_uri` user and must be in
+  `trusted-users`. The runner refuses cache operations unless the admin
+  connection reports itself trusted, and config validation rejects the same URI
+  for both.
+- Add the ingest public key, the Circus public key, and any upstream cache keys
+  agents substitute from to `trusted-public-keys`. Paths without a trusted
+  signature or content address are refused.
+- Make `gc_roots_dir` writable by `circus-admin`. `nix-daemon --stdio` runs as
+  the SSH user and creates the root symlinks itself.
+- Dedicate the store to the cache. Cache GC (`[cache.gc]`) runs a full
+  `CollectGarbage` there, which deletes every path the runner has not rooted,
+  including anything else on the host.
+
+The runner holds a bounded table of root slots in `nix_store_roots`. Each
+published output gets a `slot-N` link under `gc_roots_dir`. GC releases a slot
+by pointing its link at a placeholder path, collects garbage, and drops only the
+narinfo rows for paths the store reports deleted. Outputs of pinned builds are
+never GC candidates. Roots left by a runner that crashed before publishing are
+released after 24 hours.
+
+`verify` picks how much the runner checks before it publishes.
+
+- `metadata` (the default) compares the store's NAR hash, size, and references
+  with what it signed. It does not read the NAR, so an agent that left a
+  reference out of the path info it sent goes unnoticed. Declared references are
+  still bounded to the build's inputs and outputs.
+- `nar` also streams every output NAR back over the admin connection and scans
+  it for references, as the S3 path does. It costs one full read per output.
+
+When the store already holds different content for an output path, the runner
+publishes what is there only if it already carries a valid Circus signature.
+Otherwise the build's publish fails.
+
+harmonia has no authentication. Anyone who can reach `public_url` can fetch any
+NAR in the store, including the outputs of private projects and unverified
+uploads, so restrict it to the networks your clients use. Clients still trust
+only what Circus signed, since they read narinfos from Circus.
+
+With the NixOS modules, `services.circus.queueRunner.ssh` and
+`services.circus-agent.ssh` take each side's SSH key and `known_hosts` as
+systemd credentials.
+
 ## GitHub Actions Ephemeral Pool
 
 `[[queue_runner.ephemeral_pools]]` lets the queue-runner scale one or more
@@ -738,6 +828,12 @@ Operational notes:
   the deriver itself and accepts a content address only for fixed-output builds.
   Verified narinfos stay unpublished until the build reports success, so a
   failed build leaves nothing in the cache.
+- Nix store uploads are signed only for the build's outputs and the source paths
+  in its derivation graph. Output references must stay within the build's inputs
+  and outputs, and a content address is accepted only for fixed-output builds. A
+  source must match the runner's own store. The runner publishes an output only
+  after the cache store's path info matches what it signed, and a missing
+  intermediate fails the publish.
 - OIDC-authenticated agents only receive trusted-ref builds. PR/MR evaluations
   and jobsets without a concrete branch stay on persistent agents or local
   builds. Ephemeral lifecycle alone does not make an internal

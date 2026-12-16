@@ -31,7 +31,6 @@ pub struct UploadedNar {
 
 #[derive(Debug, Clone)]
 pub struct VerifyRequest {
-  pub get_url:             String,
   pub compression:         String,
   pub nar_hash:            String,
   pub nar_size:            u64,
@@ -51,7 +50,25 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     .expect("build upload-verify HTTP client")
 });
 
-pub async fn verify(req: VerifyRequest) -> misstep::Result<UploadedNar> {
+pub async fn verify(
+  get_url: String,
+  req: VerifyRequest,
+) -> misstep::Result<UploadedNar> {
+  let response = HTTP
+    .get(&get_url)
+    .send_checked()
+    .await
+    .context("fetch the uploaded NAR")?;
+  let stream = response.bytes_stream();
+  let stream = stream.map_err(std::io::Error::other);
+  verify_reader(Box::pin(StreamReader::new(stream)), req).await
+}
+
+/// Check `raw`, the NAR file as stored, against `req`.
+pub async fn verify_reader(
+  raw: Pin<Box<dyn AsyncRead + Send>>,
+  req: VerifyRequest,
+) -> misstep::Result<UploadedNar> {
   if let Some(reference) = req
     .references
     .iter()
@@ -65,18 +82,10 @@ pub async fn verify(req: VerifyRequest) -> misstep::Result<UploadedNar> {
     .map(|path| hash_part(path))
     .collect::<misstep::Result<HashSet<_>>>()?;
 
-  let response = HTTP
-    .get(&req.get_url)
-    .send_checked()
-    .await
-    .context("fetch the uploaded NAR")?;
-  let stream = response.bytes_stream();
-  let stream = stream.map_err(std::io::Error::other);
-  let raw = StreamReader::new(stream);
   let file_hasher = Arc::new(Mutex::new(Sha256::new()));
   let file_counter = Arc::new(AtomicU64::new(0));
   let hashed = HashingReader {
-    inner:   Box::pin(raw),
+    inner:   raw,
     hasher:  Arc::clone(&file_hasher),
     counter: Arc::clone(&file_counter),
   };

@@ -20,6 +20,7 @@ pub mod jobset_schedules;
 pub mod jobsets;
 pub mod narinfo_cache;
 pub mod news;
+pub mod nix_store_roots;
 pub mod notification_configs;
 pub mod notification_tasks;
 pub mod project_members;

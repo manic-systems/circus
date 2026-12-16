@@ -47,23 +47,18 @@ pub struct DispatchCommand {
   pub build_timeout:    u32,
   pub extra_args:       Vec<String>,
   pub log_path:         std::path::PathBuf,
-  /// `Some(compression)` enables the presigned-upload path: after a
-  /// successful build the agent pushes each output's NAR directly to S3
-  /// via a presigned URL minted by the runner. `None` disables it; the
-  /// runner's own `nix copy --to s3://...` post-build path stays in
-  /// charge.
-  pub presigned_upload: Option<PresignedUpload>,
+  pub upload:           AgentUpload,
   /// Signals the connection task to abort the assignment on drop.
   pub abort:            tokio::sync::oneshot::Receiver<()>,
   /// Keep the agent slot reservation with the command so failed handoff and
   /// connection-task cleanup use the same release path.
-  pub reservation:      SlotGuard,
+  pub reservation:     SlotGuard,
   /// Rebind a build the agent already runs instead of assigning a new one.
-  pub adopt:            bool,
+  pub adopt:           bool,
   /// Completion signal: the per-connection task sends the outcome here
   /// after the agent reports via `ResultSink`. Some scheduler errors are
   /// also surfaced here (queue full, connection closed mid-dispatch).
-  pub completion:       tokio::sync::oneshot::Sender<DispatchResult>,
+  pub completion:      tokio::sync::oneshot::Sender<DispatchResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,10 +72,42 @@ pub struct EffectContext {
   pub is_default_branch: bool,
 }
 
+/// Where an agent puts a successful build's outputs.
 #[derive(Debug, Clone)]
-pub struct PresignedUpload {
-  pub compression:                String,
-  pub fail_build_on_upload_error: bool,
+pub enum AgentUpload {
+  /// Streamed back into the runner's store, which pushes them on with its
+  /// own `nix copy` if a cache is configured.
+  StreamBack,
+  /// Each output's NAR goes straight to S3 through a URL the runner
+  /// presigns.
+  Presigned {
+    compression:                String,
+    fail_build_on_upload_error: bool,
+  },
+  /// `nix copy` into the runner's Nix store cache, after the runner signs
+  /// the outputs for upload.
+  NixStore {
+    store_uri:                  String,
+    fail_build_on_upload_error: bool,
+    max_retries:                u32,
+  },
+}
+
+impl AgentUpload {
+  #[must_use]
+  pub const fn fail_build_on_upload_error(&self) -> bool {
+    match self {
+      Self::StreamBack => false,
+      Self::Presigned {
+        fail_build_on_upload_error,
+        ..
+      }
+      | Self::NixStore {
+        fail_build_on_upload_error,
+        ..
+      } => *fail_build_on_upload_error,
+    }
+  }
 }
 
 #[derive(Debug)]

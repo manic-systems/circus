@@ -6,6 +6,8 @@
 //! here when answering `<hash>.narinfo` queries, so a path uploaded by
 //! any agent in the cluster is immediately visible to substituters.
 
+use std::str::FromStr;
+
 use circus_codegen::queries::narinfo_cache as q;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -35,11 +37,50 @@ pub struct NarInfo {
   pub created_at:      Timestamp,
   pub updated_at:      Timestamp,
   pub last_fetched_at: Option<Timestamp>,
+  pub storage:         NarStorage,
 }
 
-impl From<q::NarinfoCacheRow> for NarInfo {
-  fn from(r: q::NarinfoCacheRow) -> Self {
-    Self {
+/// Where a row's NAR bytes live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarStorage {
+  /// The server's own Nix store.
+  Local,
+  /// An S3 object at the row's `url`.
+  S3,
+  /// The Nix store behind `[cache_upload.nix_store]`.
+  NixStore,
+}
+
+impl NarStorage {
+  #[must_use]
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Local => "local",
+      Self::S3 => "s3",
+      Self::NixStore => "nix_store",
+    }
+  }
+}
+
+impl FromStr for NarStorage {
+  type Err = CiError;
+
+  fn from_str(value: &str) -> Result<Self> {
+    match value {
+      "local" => Ok(Self::Local),
+      "s3" => Ok(Self::S3),
+      "nix_store" => Ok(Self::NixStore),
+      other => Err(CiError::Validation(format!("unknown NAR storage {other}"))),
+    }
+  }
+}
+
+impl TryFrom<q::NarinfoCacheRow> for NarInfo {
+  type Error = CiError;
+
+  fn try_from(r: q::NarinfoCacheRow) -> Result<Self> {
+    Ok(Self {
       store_path:      r.store_path,
       nar_hash:        r.nar_hash,
       nar_size:        r.nar_size,
@@ -56,7 +97,8 @@ impl From<q::NarinfoCacheRow> for NarInfo {
       created_at:      from_pg_timestamp(r.created_at),
       updated_at:      from_pg_timestamp(r.updated_at),
       last_fetched_at: r.last_fetched_at.map(from_pg_timestamp),
-    }
+      storage:         r.storage.parse()?,
+    })
   }
 }
 
@@ -74,9 +116,11 @@ pub struct UpsertNarInfo<'a> {
   pub ca:          Option<&'a str>,
   pub build_id:    Option<Uuid>,
   pub project_id:  Option<Uuid>,
+  pub storage:     NarStorage,
 }
 
-/// Insert or replace the narinfo for one store path.
+/// Insert or replace the narinfo for one store path. A local row never
+/// replaces one whose NAR lives elsewhere.
 ///
 /// # Errors
 ///
@@ -115,6 +159,7 @@ pub async fn upsert_all<'a>(
         &info.ca,
         &info.build_id,
         &info.project_id,
+        &info.storage.as_str(),
       )
       .await?;
     if let Some(project_id) = info.project_id {
@@ -139,7 +184,8 @@ pub async fn get(pool: &PgPool, store_path: &str) -> Result<NarInfo> {
     .bind(&client, &store_path)
     .opt()
     .await?
-    .map(NarInfo::from)
+    .map(NarInfo::try_from)
+    .transpose()?
     .ok_or_else(|| CiError::NotFound(format!("narinfo for {store_path}")))
 }
 
@@ -162,7 +208,8 @@ pub async fn get_by_hash_part(
     .bind(&client, &pattern, &project_id)
     .opt()
     .await?
-    .map(NarInfo::from)
+    .map(NarInfo::try_from)
+    .transpose()?
     .ok_or_else(|| narinfo_not_found("hash", hash_part, project_id))
 }
 
@@ -184,7 +231,8 @@ pub async fn get_by_url(
     .bind(&client, &url, &project_id)
     .opt()
     .await?
-    .map(NarInfo::from)
+    .map(NarInfo::try_from)
+    .transpose()?
     .ok_or_else(|| narinfo_not_found("URL", url, project_id))
 }
 
@@ -524,6 +572,7 @@ pub async fn delete_stale(
 /// Returns the underlying database error.
 pub async fn list_gc_candidates(
   pool: &PgPool,
+  storage: NarStorage,
   cutoff: Option<Timestamp>,
   max_size_bytes: Option<i64>,
   target_size_bytes: Option<i64>,
@@ -531,7 +580,13 @@ pub async fn list_gc_candidates(
   let cutoff = cutoff.map(to_pg_timestamp);
   let client = pool.get().await?;
   let rows = q::list_gc_candidates()
-    .bind(&client, &cutoff, &max_size_bytes, &target_size_bytes)
+    .bind(
+      &client,
+      &storage.as_str(),
+      &cutoff,
+      &max_size_bytes,
+      &target_size_bytes,
+    )
     .all()
     .await?;
   Ok(rows.into_iter().map(CacheGcCandidate::from).collect())
@@ -544,6 +599,7 @@ pub async fn list_gc_candidates(
 /// Returns the underlying database error.
 pub async fn delete_gc_candidates(
   pool: &PgPool,
+  storage: NarStorage,
   store_paths: &[String],
 ) -> Result<u64> {
   if store_paths.is_empty() {
@@ -552,7 +608,23 @@ pub async fn delete_gc_candidates(
   let client = pool.get().await?;
   Ok(
     q::delete_gc_candidates()
-      .bind(&client, &store_paths)
+      .bind(&client, &storage.as_str(), &store_paths)
       .await?,
   )
+}
+
+/// The subset of `store_paths` that has a row.
+///
+/// # Errors
+///
+/// Returns the underlying database error.
+pub async fn list_existing(
+  pool: &PgPool,
+  store_paths: &[String],
+) -> Result<Vec<String>> {
+  if store_paths.is_empty() {
+    return Ok(Vec::new());
+  }
+  let client = pool.get().await?;
+  Ok(q::list_existing().bind(&client, &store_paths).all().await?)
 }
