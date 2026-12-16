@@ -786,6 +786,7 @@ async fn test_cache_serves_only_signed_persisted_narinfo() {
       ca:          None,
       build_id:    None,
       project_id:  None,
+      storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await
@@ -824,6 +825,7 @@ async fn test_cache_serves_only_signed_persisted_narinfo() {
       ca:          None,
       build_id:    None,
       project_id:  None,
+      storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await
@@ -895,6 +897,7 @@ async fn test_project_cache_serves_only_owned_persisted_narinfo() {
       ca:          None,
       build_id:    None,
       project_id:  Some(project_a.id),
+      storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await
@@ -987,6 +990,7 @@ async fn test_project_cache_keeps_shared_narinfo_for_each_owner() {
         ca:          None,
         build_id:    None,
         project_id:  Some(project_id),
+        storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
       },
     )
     .await
@@ -1046,6 +1050,7 @@ async fn test_cache_narinfo_local_url_requires_local_store_path() {
       ca:          None,
       build_id:    None,
       project_id:  None,
+      storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await
@@ -1180,6 +1185,7 @@ async fn test_cache_nar_route_accepts_signed_persisted_narinfo_provenance() {
       ca:          None,
       build_id:    None,
       project_id:  None,
+      storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await
@@ -2373,6 +2379,7 @@ async fn seed_project_narinfo(
       ca: None,
       build_id: None,
       project_id: Some(project_id),
+      storage: circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await
@@ -2651,6 +2658,7 @@ async fn test_project_cache_includes_local_product_when_other_project_uploaded_s
       ca:          None,
       build_id:    None,
       project_id:  Some(project_a.id),
+      storage:     circus_common::repo::narinfo_cache::NarStorage::Local,
     },
   )
   .await

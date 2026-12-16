@@ -22,11 +22,18 @@ use uuid::Uuid;
 
 use crate::{
   dispatch::invalid_store_paths,
+  nix_store::NixStoreCache,
   worker::{ClosurePathInfo, get_recursive_path_infos_with_nix},
 };
 
-pub async fn record(pool: &PgPool, build_id: Uuid, output_paths: &[String]) {
-  let Some(closure) = path_infos(output_paths).await else {
+/// `store` is the cache store when the outputs live there instead of here.
+pub async fn record(
+  pool: &PgPool,
+  store: Option<&NixStoreCache>,
+  build_id: Uuid,
+  output_paths: &[String],
+) {
+  let Some(closure) = path_infos(store, output_paths).await else {
     return;
   };
 
@@ -36,13 +43,16 @@ pub async fn record(pool: &PgPool, build_id: Uuid, output_paths: &[String]) {
     tracing::warn!(%build_id, "Failed to record closure size: {error}");
   }
 
-  if let Err(error) = record_package_changes(pool, build_id, &closure).await {
+  if let Err(error) =
+    record_package_changes(pool, store, build_id, &closure).await
+  {
     tracing::warn!(%build_id, "Failed to diff the closure: {error}");
   }
 }
 
 async fn record_package_changes(
   pool: &PgPool,
+  store: Option<&NixStoreCache>,
   build_id: Uuid,
   closure: &[ClosurePathInfo],
 ) -> Result<()> {
@@ -57,13 +67,24 @@ async fn record_package_changes(
     .into_iter()
     .filter_map(|output| output.path)
     .collect::<Vec<String>>();
-  let garbage_collected = invalid_store_paths(&previous_outputs)
-    .await
-    .is_ok_and(|missing| !missing.is_empty());
+  let garbage_collected = match store {
+    Some(cache) => {
+      cache
+        .valid_paths(&previous_outputs)
+        .await
+        .is_ok_and(|valid| valid.len() != previous_outputs.len())
+    },
+    None => {
+      invalid_store_paths(&previous_outputs)
+        .await
+        .is_ok_and(|missing| !missing.is_empty())
+    },
+  };
   if garbage_collected {
     return Ok(());
   }
-  let Some(previous_closure) = path_infos(&previous_outputs).await else {
+  let Some(previous_closure) = path_infos(store, &previous_outputs).await
+  else {
     return Ok(());
   };
 
@@ -153,9 +174,24 @@ fn counted(version: &Version, amount: NonZeroUsize) -> String {
   }
 }
 
-async fn path_infos(output_paths: &[String]) -> Option<Vec<ClosurePathInfo>> {
+async fn path_infos(
+  store: Option<&NixStoreCache>,
+  output_paths: &[String],
+) -> Option<Vec<ClosurePathInfo>> {
   if output_paths.is_empty() {
     return None;
   }
-  get_recursive_path_infos_with_nix(Path::new("nix"), output_paths).await
+  let Some(cache) = store else {
+    return get_recursive_path_infos_with_nix(Path::new("nix"), output_paths)
+      .await;
+  };
+  match cache.closure_infos(output_paths).await {
+    Ok(closure) => Some(closure),
+    Err(error) => {
+      tracing::warn!(
+        "Failed to read the closure from the cache store: {error:#}"
+      );
+      None
+    },
+  }
 }

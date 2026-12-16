@@ -7,12 +7,13 @@
 INSERT INTO
   narinfo_cache (
     store_path, nar_hash, nar_size, file_hash, file_size, compression, url,
-    deriver, "references", sig, ca, build_id, project_id, updated_at
+    deriver, "references", sig, ca, build_id, project_id, storage, updated_at
   )
 VALUES
   (
     :store_path, :nar_hash, :nar_size, :file_hash, :file_size, :compression,
-    :url, :deriver, :references, :sig, :ca, :build_id, :project_id, NOW()
+    :url, :deriver, :references, :sig, :ca, :build_id, :project_id, :storage,
+    NOW()
   )
 ON CONFLICT (store_path) DO UPDATE
 SET
@@ -28,7 +29,9 @@ SET
   ca = EXCLUDED.ca,
   build_id = COALESCE(narinfo_cache.build_id, EXCLUDED.build_id),
   project_id = COALESCE(narinfo_cache.project_id, EXCLUDED.project_id),
-  updated_at = NOW();
+  storage = EXCLUDED.storage,
+  updated_at = NOW()
+WHERE narinfo_cache.storage = 'local' OR EXCLUDED.storage <> 'local';
 
 --! upsert_project_owner (build_id?)
 INSERT INTO
@@ -281,8 +284,7 @@ UPDATE narinfo_cache SET last_fetched_at = NOW() WHERE store_path = :store_path;
 -- Select remotely uploaded NAR objects eligible for automatic cleanup. Age
 -- candidates are removed from the size calculation first, then least-recently
 -- used entries are selected until the configured target would be reached.
--- A non-null file hash distinguishes verified object uploads from metadata for
--- NARs served directly from the local Nix store.
+-- Outputs of pinned builds are never candidates.
 --! list_gc_candidates (cutoff?, max_size_bytes?, target_size_bytes?) : CacheGcCandidateRow
 WITH uploaded AS (
   SELECT
@@ -290,8 +292,14 @@ WITH uploaded AS (
     url,
     GREATEST(COALESCE(file_size, nar_size), 0)::bigint AS bytes,
     COALESCE(last_fetched_at, created_at) AS last_used_at
-  FROM narinfo_cache
-  WHERE file_hash IS NOT NULL
+  FROM narinfo_cache n
+  WHERE n.storage = :storage
+    AND NOT EXISTS (
+      SELECT 1
+      FROM build_products bp
+      JOIN builds b ON b.id = bp.build_id
+      WHERE b.keep AND bp.path = n.store_path
+    )
 ),
 aged AS (
   SELECT *
@@ -338,8 +346,11 @@ ORDER BY last_used_at, store_path;
 
 --! delete_gc_candidates
 DELETE FROM narinfo_cache
-WHERE file_hash IS NOT NULL
+WHERE storage = :storage
   AND store_path = ANY(:store_paths);
+
+--! list_existing
+SELECT store_path FROM narinfo_cache WHERE store_path = ANY(:store_paths);
 
 --! delete_stale_project_owners (cutoff?)
 DELETE FROM narinfo_cache_projects ncp

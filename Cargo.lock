@@ -636,6 +636,7 @@ name = "circus-config"
 version = "0.14.0"
 dependencies = [
  "circus-logs",
+ "circus-nix",
  "circus-types",
  "data-encoding",
  "jiff 1.1.0",
@@ -789,6 +790,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.4",
  "jiff 1.1.0",
+ "medium",
  "misstep",
  "nix",
  "parking_lot 0.13.0",

@@ -124,9 +124,9 @@ testers.runNixOSTest {
         signed_hash = "cccccccccccccccccccccccccccccccc"
         machine.succeed(
             "setpriv --reuid=circus --regid=circus --init-groups psql -U circus -d circus -c \""
-            "INSERT INTO narinfo_cache (store_path, nar_hash, nar_size, compression, url, \\\"references\\\", sig) VALUES "
-            "('/nix/store/" + unsigned_hash + "-unsigned-cache-test', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'none', 'nar/" + unsigned_hash + ".nar', '{}', NULL), "
-            "('/nix/store/" + signed_hash + "-signed-cache-test', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'none', 'nar/" + signed_hash + ".nar', '{}', 'circus-test-cache:sig')"
+            "INSERT INTO narinfo_cache (store_path, nar_hash, nar_size, compression, url, \\\"references\\\", sig, storage) VALUES "
+            "('/nix/store/" + unsigned_hash + "-unsigned-cache-test', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'none', 'nar/" + unsigned_hash + ".nar', '{}', NULL, 'local'), "
+            "('/nix/store/" + signed_hash + "-signed-cache-test', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'none', 'nar/" + signed_hash + ".nar', '{}', 'circus-test-cache:sig', 'local')"
             "\""
         )
         machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:3000/nix-cache/{unsigned_hash}.narinfo | grep -q 404")
@@ -154,8 +154,8 @@ testers.runNixOSTest {
         assert project_data["cache_upstreams"][0]["public_key"] == "cache.nixos.org-1:abc", project_data
         machine.succeed(
             "setpriv --reuid=circus --regid=circus --init-groups psql -U circus -d circus -c \""
-            "INSERT INTO narinfo_cache (store_path, nar_hash, nar_size, compression, url, \\\"references\\\", sig, project_id) VALUES "
-            "('/nix/store/" + project_hash + "-project-cache-test', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'none', 'nar/" + project_hash + ".nar', '{}', 'circus-test-cache:sig', '" + project_a_id + "')"
+            "INSERT INTO narinfo_cache (store_path, nar_hash, nar_size, compression, url, \\\"references\\\", sig, project_id, storage) VALUES "
+            "('/nix/store/" + project_hash + "-project-cache-test', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'none', 'nar/" + project_hash + ".nar', '{}', 'circus-test-cache:sig', '" + project_a_id + "', 'local')"
             "\""
         )
         project_narinfo = machine.succeed(f"curl -sf http://127.0.0.1:3000/projects/cache-project-a/nix-cache/{project_hash}.narinfo")

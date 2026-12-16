@@ -79,6 +79,7 @@ const MIGRATIONS: &[Migration] = migrations![
   (57, "0057_evaluation_jobset_time_index"),
   (59, "0059_user_preferences"),
   (60, "0060_brewery"),
+  (61, "0061_nix_store_cache"),
 ];
 
 /// Runs all migrations, creating the database first if it doesn't exist.
