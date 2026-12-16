@@ -68,13 +68,13 @@ pkgs.testers.nixosTest {
     # keep the literal SQL free of nested identifier quoting.
     psql(
         "INSERT INTO narinfo_cache "
-        "(store_path, nar_hash, nar_size, file_size, compression, url, sig) VALUES "
-        f"('/nix/store/{foo_hash}-foopkg', 'sha256:aaaa', 200, 100, 'zstd', 'nar/{foo_hash}.nar.zst', '{foo_sig}')"
+        "(store_path, nar_hash, nar_size, file_size, compression, url, sig, storage) VALUES "
+        f"('/nix/store/{foo_hash}-foopkg', 'sha256:aaaa', 200, 100, 'zstd', 'nar/{foo_hash}.nar.zst', '{foo_sig}', 's3')"
     )
     psql(
         "INSERT INTO narinfo_cache "
-        "(store_path, nar_hash, nar_size, file_size, compression, url, sig) VALUES "
-        f"('/nix/store/{bar_hash}-barpkg', 'sha256:bbbb', 300, 150, 'zstd', 'nar/{bar_hash}.nar.zst', '{bar_sig}')"
+        "(store_path, nar_hash, nar_size, file_size, compression, url, sig, storage) VALUES "
+        f"('/nix/store/{bar_hash}-barpkg', 'sha256:bbbb', 300, 150, 'zstd', 'nar/{bar_hash}.nar.zst', '{bar_sig}', 's3')"
     )
 
     with subtest("Admin cache list reports the global cache with storage"):

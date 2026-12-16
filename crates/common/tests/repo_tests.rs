@@ -2253,6 +2253,7 @@ async fn test_cache_gc_combines_age_and_size_rules_without_over_deleting() {
       ca: None,
       build_id: None,
       project_id: None,
+      storage: repo::narinfo_cache::NarStorage::S3,
     })
     .await
     .expect("seed uploaded NAR");
@@ -2272,10 +2273,15 @@ async fn test_cache_gc_combines_age_and_size_rules_without_over_deleting() {
 
   let cutoff =
     jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * 30);
-  let age_candidates =
-    repo::narinfo_cache::list_gc_candidates(&pool, Some(cutoff), None, None)
-      .await
-      .expect("select age-based cache GC candidates");
+  let age_candidates = repo::narinfo_cache::list_gc_candidates(
+    &pool,
+    repo::narinfo_cache::NarStorage::S3,
+    Some(cutoff),
+    None,
+    None,
+  )
+  .await
+  .expect("select age-based cache GC candidates");
   assert_eq!(
     age_candidates
       .iter()
@@ -2286,6 +2292,7 @@ async fn test_cache_gc_combines_age_and_size_rules_without_over_deleting() {
 
   let candidates = repo::narinfo_cache::list_gc_candidates(
     &pool,
+    repo::narinfo_cache::NarStorage::S3,
     Some(cutoff),
     Some(120),
     Some(60),
@@ -2309,22 +2316,36 @@ async fn test_cache_gc_combines_age_and_size_rules_without_over_deleting() {
     .map(|candidate| candidate.store_path)
     .collect::<Vec<_>>();
   assert_eq!(
-    repo::narinfo_cache::delete_gc_candidates(&pool, &selected_paths)
-      .await
-      .expect("delete selected cache entries"),
+    repo::narinfo_cache::delete_gc_candidates(
+      &pool,
+      repo::narinfo_cache::NarStorage::S3,
+      &selected_paths,
+    )
+    .await
+    .expect("delete selected cache entries"),
     3
   );
   assert!(
-    repo::narinfo_cache::list_gc_candidates(&pool, None, Some(120), Some(60),)
-      .await
-      .expect("recheck cache size policy")
-      .is_empty()
+    repo::narinfo_cache::list_gc_candidates(
+      &pool,
+      repo::narinfo_cache::NarStorage::S3,
+      None,
+      Some(120),
+      Some(60),
+    )
+    .await
+    .expect("recheck cache size policy")
+    .is_empty()
   );
 
   let remaining = vec![entries[3].0.clone()];
-  repo::narinfo_cache::delete_gc_candidates(&pool, &remaining)
-    .await
-    .expect("clean up remaining cache entry");
+  repo::narinfo_cache::delete_gc_candidates(
+    &pool,
+    repo::narinfo_cache::NarStorage::S3,
+    &remaining,
+  )
+  .await
+  .expect("clean up remaining cache entry");
 }
 
 #[tokio::test]

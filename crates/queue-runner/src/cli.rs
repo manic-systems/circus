@@ -16,6 +16,7 @@ use circus_common::{
   repo,
 };
 use circus_config::{
+  CacheBackend,
   CacheGcConfig,
   CacheUploadConfig,
   Config,
@@ -34,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
   caps::RunnerCaps,
   gha::Autoscaler,
+  nix_store::NixStoreCache,
   rpc,
   rpc::{AgentPool, server::ServerConfig as RpcServerConfig},
   runner_loop,
@@ -125,6 +127,25 @@ where
   let cache_upload_config = config.cache_upload;
   let cache_upload_for_rpc = cache_upload_config.clone();
   let cache_upload_for_gc = cache_upload_config.clone();
+  let backend = cache_upload_config
+    .enabled
+    .then(|| cache_upload_config.backend())
+    .flatten();
+  let nix_store = match (backend, &signing_config.key_file) {
+    (Some(CacheBackend::NixStore { config, .. }), Some(key_file)) => {
+      Some(Arc::new(
+        NixStoreCache::new(config, key_file)
+          .await
+          .context("set up the Nix store cache")?,
+      ))
+    },
+    (Some(CacheBackend::NixStore { .. }), None) => {
+      return Err(report!(
+        "[cache_upload.nix_store] requires signing.key_file"
+      ));
+    },
+    _ => None,
+  };
   let qr_config = config.queue_runner;
   let ephemeral_pools = qr_config.ephemeral_pools.clone();
   let nix_store_dir = config.nix.store_dir;
@@ -190,6 +211,7 @@ where
     signing_config,
     cache_config,
     cache_upload_config,
+    nix_store.clone(),
     alert_config,
     Arc::clone(&agent_pool),
     runner_caps,
@@ -246,6 +268,7 @@ where
       work_dir,
       cache_upload_for_rpc,
       signing_config_for_rpc,
+      nix_store.clone(),
       Arc::clone(&agent_pool),
       db.pool().clone(),
     )?)
@@ -267,7 +290,7 @@ where
               tracing::error!("Runner loop failed: {e}");
           }
       }
-      () = gc_loops(gc_config_for_loop, store_dir_for_gc, cache_gc_config, cache_upload_for_gc, database_url.clone(), db.pool().clone()) => {}
+      () = gc_loops(gc_config_for_loop, store_dir_for_gc, cache_gc_config, cache_upload_for_gc, nix_store, database_url.clone(), db.pool().clone()) => {}
       () = failed_paths_cleanup_loop(db.pool().clone(), Arc::clone(&hot_config), failed_paths_cache) => {}
       () = cancel_checker_loop(db.pool().clone(), active_builds) => {}
       () = notification_retry_loop(db.pool().clone(), Arc::clone(&hot_config)) => {}
@@ -396,6 +419,7 @@ async fn gc_loops(
   store_dir: PathBuf,
   cache: CacheGcConfig,
   upload: CacheUploadConfig,
+  nix_store: Option<Arc<NixStoreCache>>,
   database_url: String,
   pool: circus_common::PgPool,
 ) {
@@ -404,7 +428,7 @@ async fn gc_loops(
   tokio::join!(
     drv_roots_loop(pool.clone(), drv_roots.clone(), store_dir.clone(), max_age),
     gc_loop(roots, drv_roots, store_dir, database_url, pool.clone()),
-    crate::cache_gc::run(cache, upload, pool),
+    crate::cache_gc::run(cache, upload, nix_store, pool),
   );
 }
 
@@ -476,6 +500,7 @@ fn spawn_rpc_thread(
   work_dir: PathBuf,
   cache_cfg: CacheUploadConfig,
   signing_cfg: SigningConfig,
+  nix_store: Option<Arc<NixStoreCache>>,
   pool: Arc<AgentPool>,
   db_pool: circus_common::PgPool,
 ) -> misstep::Result<oneshot::Receiver<misstep::Report>> {
@@ -488,6 +513,7 @@ fn spawn_rpc_thread(
         &work_dir,
         &cache_cfg,
         signing_cfg,
+        nix_store,
         pool,
         db_pool,
       ) {
@@ -505,6 +531,7 @@ fn run_rpc_thread(
   work_dir: &Path,
   cache_cfg: &CacheUploadConfig,
   signing_cfg: SigningConfig,
+  nix_store: Option<Arc<NixStoreCache>>,
   pool: Arc<AgentPool>,
   db_pool: circus_common::PgPool,
 ) -> misstep::Result<()> {
@@ -520,7 +547,8 @@ fn run_rpc_thread(
         .enabled
         .then_some(signing_cfg.key_file)
         .flatten(),
-    );
+    )
+    .with_nix_store(nix_store);
   let local = tokio::task::LocalSet::new();
   rt.block_on(local.run_until(rpc::serve(server_cfg, pool, db_pool)))
 }

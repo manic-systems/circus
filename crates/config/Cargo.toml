@@ -11,6 +11,7 @@ ignored = [ "humantime-serde" ] # used by a Serde `with` attr
 
 [dependencies]
 circus-logs.workspace   = true
+circus-nix.workspace    = true
 circus-types.workspace  = true
 data-encoding.workspace = true
 jiff.workspace          = true

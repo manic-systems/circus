@@ -36,9 +36,9 @@ use crate::{
     pool::{
       AGENT_CAPACITY_CHANGED,
       AgentMeta,
+      AgentUpload,
       DispatchCommand,
       DispatchResult,
-      PresignedUpload,
       SlotGuard,
     },
   },
@@ -256,13 +256,11 @@ fn strategy_order(
 pub struct AgentDispatch<'a> {
   /// Cancelled once the runner shuts down, which leaves agent builds running
   /// for the next runner to reattach.
-  pub draining:                   &'a CancellationToken,
-  pub timeout:                    Duration,
-  pub max_silent_time:            Duration,
-  pub extra_nix_args:             &'a [String],
-  pub cache_upload_enabled_s3:    bool,
-  pub cache_upload_compression:   &'a str,
-  pub fail_build_on_upload_error: bool,
+  pub draining:        &'a CancellationToken,
+  pub timeout:         Duration,
+  pub max_silent_time: Duration,
+  pub extra_nix_args:  &'a [String],
+  pub upload:          AgentUpload,
 }
 
 /// Reserve capacity before the build is claimed as running. [`None`] means
@@ -500,12 +498,7 @@ pub async fn run_on_agent(
   adopt: bool,
 ) -> Option<BuildResult> {
   let (tx, rx) = oneshot::channel();
-  let presigned_upload = opts.cache_upload_enabled_s3.then(|| {
-    PresignedUpload {
-      compression:                opts.cache_upload_compression.to_owned(),
-      fail_build_on_upload_error: opts.fail_build_on_upload_error,
-    }
-  });
+  let streams_back = matches!(opts.upload, AgentUpload::StreamBack);
 
   let cmd = DispatchCommand {
     build_id: build.id,
@@ -520,7 +513,7 @@ pub async fn run_on_agent(
     build_timeout: opts.timeout.as_secs().try_into().unwrap_or(u32::MAX),
     extra_args: opts.extra_nix_args.to_vec(),
     log_path: live_log_path.to_path_buf(),
-    presigned_upload,
+    upload: opts.upload.clone(),
     reservation: slot,
     adopt,
     completion: tx,
@@ -546,7 +539,7 @@ pub async fn run_on_agent(
       stdout: String::new(),
       stderr,
       output_paths,
-      cache_upload_handled: opts.cache_upload_enabled_s3,
+      cache_upload_handled: !streams_back,
       transient: false,
     }
   };
@@ -578,7 +571,7 @@ pub async fn run_on_agent(
           ));
         },
       };
-      if !opts.cache_upload_enabled_s3 {
+      if streams_back {
         match invalid_store_paths(&outputs).await {
           Ok(missing) if missing.is_empty() => {},
           Ok(missing) => {

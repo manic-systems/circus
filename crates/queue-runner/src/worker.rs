@@ -26,6 +26,7 @@ use circus_common::{
 };
 use circus_config::{
   AlertConfig,
+  CacheBackend,
   CacheConfig,
   CacheUploadConfig,
   GcConfig,
@@ -58,20 +59,21 @@ use crate::{
     get_project_for_build,
     is_interval_rebuild,
   },
+  nix_store::NixStoreCache,
   rpc::{
     AgentPool,
-    pool::{Adoption, AgentMeta, SlotGuard},
+    pool::{Adoption, AgentMeta, AgentUpload, SlotGuard},
   },
 };
 
 #[derive(Debug, Clone)]
 pub(crate) struct ClosurePathInfo {
   pub(crate) store_path: String,
-  nar_hash:              String,
+  pub(crate) nar_hash:   String,
   pub(crate) nar_size:   i64,
-  references:            Vec<String>,
-  deriver:               Option<String>,
-  ca:                    Option<String>,
+  pub(crate) references: Vec<String>,
+  pub(crate) deriver:    Option<String>,
+  pub(crate) ca:         Option<String>,
 }
 
 pub type ActiveBuilds = Arc<DashMap<Uuid, CancellationToken>>;
@@ -115,6 +117,7 @@ pub struct WorkerPool {
   signing_config:      Arc<SigningConfig>,
   cache_config:        Arc<CacheConfig>,
   cache_upload_config: Arc<CacheUploadConfig>,
+  nix_store:           Option<Arc<NixStoreCache>>,
   alert_manager:       Arc<Option<AlertManager>>,
   agent_pool:          Arc<AgentPool>,
   runner_caps:         Arc<RunnerCaps>,
@@ -147,6 +150,7 @@ impl WorkerPool {
     signing_config: SigningConfig,
     cache_config: CacheConfig,
     cache_upload_config: CacheUploadConfig,
+    nix_store: Option<Arc<NixStoreCache>>,
     alert_config: Option<AlertConfig>,
     agent_pool: Arc<AgentPool>,
     runner_caps: Arc<RunnerCaps>,
@@ -167,6 +171,7 @@ impl WorkerPool {
       signing_config: Arc::new(signing_config),
       cache_config: Arc::new(cache_config),
       cache_upload_config: Arc::new(cache_upload_config),
+      nix_store,
       alert_manager: Arc::new(alert_manager),
       agent_pool,
       runner_caps,
@@ -227,12 +232,23 @@ impl WorkerPool {
     &self.orphan_gate
   }
 
+  #[must_use]
+  pub fn nix_store(&self) -> Option<&NixStoreCache> {
+    self.nix_store.as_deref()
+  }
+
+  /// Publish narinfos for outputs that already exist (for example,
+  /// deduplicated builds).
   pub async fn persist_closure_narinfos(
     &self,
     build_id: Uuid,
     output_paths: &[String],
     project_id: Option<Uuid>,
   ) {
+    if let Some(cache) = self.nix_store() {
+      publish_existing(&self.pool, cache, build_id, output_paths).await;
+      return;
+    }
     persist_closure_narinfos(
       &self.pool,
       build_id,
@@ -319,6 +335,7 @@ impl WorkerPool {
     let signing_config = Arc::clone(&self.signing_config);
     let cache_config = Arc::clone(&self.cache_config);
     let cache_upload_config = Arc::clone(&self.cache_upload_config);
+    let nix_store = self.nix_store.clone();
     let alert_manager = Arc::clone(&self.alert_manager);
     let agent_pool = Arc::clone(&self.agent_pool);
     let runner_caps = Arc::clone(&self.runner_caps);
@@ -384,6 +401,7 @@ impl WorkerPool {
           signing_config,
           cache_config,
           cache_upload_config,
+          nix_store,
           alert_manager,
           upload_semaphore,
           worker_semaphore: semaphore,
@@ -676,6 +694,7 @@ async fn persist_closure_narinfos_with_nix(
         ca: info.ca.as_deref(),
         build_id: Some(build_id),
         project_id,
+        storage: repo::narinfo_cache::NarStorage::Local,
       })
       .await
     {
@@ -975,17 +994,66 @@ fn build_s3_store_uri(
   format!("{base_uri}?{query}")
 }
 
-fn presigned_s3_upload_available(config: &CacheUploadConfig) -> bool {
-  if !config.enabled {
-    return false;
+/// Publish what this runner built and copied into the cache store itself.
+async fn publish_local(
+  pool: &PgPool,
+  cache: &NixStoreCache,
+  build_id: Uuid,
+  drv_path: &str,
+  outputs: &[String],
+) -> misstep::Result<()> {
+  cache
+    .publish(pool, build_id, Some(drv_path), outputs, |path, info| {
+      outputs.iter().any(|output| output == path)
+        || (info.ca.is_some() && info.signatures.is_empty())
+    })
+    .await
+    .map(drop)
+}
+
+/// Publish outputs already in the cache store. Content-addressed outputs are
+/// signed if needed, while other paths must already carry a valid signature.
+async fn publish_existing(
+  pool: &PgPool,
+  cache: &NixStoreCache,
+  build_id: Uuid,
+  outputs: &[String],
+) {
+  let published = cache
+    .publish(pool, build_id, None, outputs, |path, info| {
+      info.ca.is_some() && outputs.iter().any(|output| output == path)
+    })
+    .await;
+  if let Err(error) = published {
+    tracing::warn!(%build_id, "Failed to publish cached outputs: {error:#}");
   }
-  let Some(store_uri) = config.store_uri.as_deref() else {
-    return false;
-  };
-  let Some(s3_config) = config.s3.as_ref() else {
-    return false;
-  };
-  circus_s3::Presigner::from_config(store_uri, s3_config).is_some()
+}
+
+fn agent_upload(config: &CacheUploadConfig) -> AgentUpload {
+  if !config.enabled {
+    return AgentUpload::StreamBack;
+  }
+  match config.backend() {
+    Some(CacheBackend::S3 {
+      store_uri,
+      s3: Some(s3),
+    }) if circus_s3::Presigner::from_config(store_uri, s3).is_some() => {
+      AgentUpload::Presigned {
+        compression:                config.compression.clone(),
+        fail_build_on_upload_error: config.fail_build_on_upload_error,
+      }
+    },
+    Some(CacheBackend::NixStore { store_uri, .. }) => {
+      AgentUpload::NixStore {
+        store_uri:                  store_uri.to_owned(),
+        fail_build_on_upload_error: config.fail_build_on_upload_error,
+        max_retries:                config.upload_max_retries,
+      }
+    },
+    Some(CacheBackend::S3 { .. } | CacheBackend::Copy { .. }) | None => {
+      AgentUpload::StreamBack
+    },
+  }
 }
 
 #[expect(clippy::ref_option, reason = "used as fn parameter pattern")]
@@ -1131,6 +1199,7 @@ async fn run_build(
     signing_config,
     cache_config,
     cache_upload_config,
+    nix_store,
     alert_manager,
     upload_semaphore,
     worker_semaphore,
@@ -1140,6 +1209,7 @@ async fn run_build(
     parked_builds,
     ..
   } = ctx;
+  let nix_store = nix_store.as_deref();
   let pool = &pool;
   let work_dir = work_dir.as_path();
   let nix_store_dir = nix_store_dir.as_path();
@@ -1254,9 +1324,6 @@ async fn run_build(
     let _ = fs::remove_file(&live_log_path).await;
   }
 
-  let cache_upload_enabled_s3 =
-    presigned_s3_upload_available(cache_upload_config);
-
   let result = match venue {
     dispatch::ExecutionReservation::Agent { meta, snap, slot } => {
       let opts = dispatch::AgentDispatch {
@@ -1264,10 +1331,7 @@ async fn run_build(
         timeout,
         max_silent_time,
         extra_nix_args: &build_extra_nix_args,
-        cache_upload_enabled_s3,
-        cache_upload_compression: &cache_upload_config.compression,
-        fail_build_on_upload_error: cache_upload_config
-          .fail_build_on_upload_error,
+        upload: agent_upload(cache_upload_config),
       };
       let parked = Parked::new(&parked_builds, build.id);
       let agent_result = dispatch::run_on_agent(
@@ -1372,6 +1436,10 @@ async fn run_build(
       };
 
       if build_result.success {
+        // An agent copied the outputs into the cache store, not this one.
+        let remote_store =
+          nix_store.filter(|_| build_result.cache_upload_handled);
+
         // Build a reverse lookup map: path -> output_name
         // The outputs JSON is a HashMap<String, String> where keys are output
         // names and values are store paths. We need to match paths to
@@ -1430,11 +1498,13 @@ async fn run_build(
 
           // Register GC root
           let mut gc_root_path = None;
-          if let Ok(gc_roots) = GcRoots::new(
-            gc_config.gc_roots_dir.clone(),
-            nix_store_dir.to_path_buf(),
-            gc_config.enabled,
-          ) {
+          if remote_store.is_none()
+            && let Ok(gc_roots) = GcRoots::new(
+              gc_config.gc_roots_dir.clone(),
+              nix_store_dir.to_path_buf(),
+              gc_config.enabled,
+            )
+          {
             let gc_id = if i == 0 {
               build.id
             } else {
@@ -1452,8 +1522,18 @@ async fn run_build(
           }
 
           // Get metadata from nix path-info
-          let (sha256_hash, file_size) = match get_path_info(output_path).await
-          {
+          let path_info = match remote_store {
+            Some(cache) => {
+              cache
+                .path_info(output_path)
+                .await
+                .ok()
+                .flatten()
+                .map(|info| (info.nar_hash, info.nar_size as i64))
+            },
+            None => get_path_info(output_path).await,
+          };
+          let (sha256_hash, file_size) = match path_info {
             Some((hash, size)) => (Some(hash), Some(size)),
             None => (None, None),
           };
@@ -1482,43 +1562,105 @@ async fn run_build(
         }
 
         // Sign outputs at build time
-        if sign_outputs(&build_result.output_paths, signing_config).await
+        let signed = match remote_store {
+          Some(_) => {
+            repo::narinfo_cache::list_existing(pool, &build_result.output_paths)
+              .await
+              .is_ok_and(|published| {
+                published.len() == build_result.output_paths.len()
+              })
+          },
+          None => {
+            sign_outputs(&build_result.output_paths, signing_config).await
+          },
+        };
+        if signed
           && let Err(e) = repo::builds::mark_signed(pool, build.id).await
         {
           tracing::warn!(build_id = %build.id, "Failed to mark build as signed: {e}");
         }
 
         // Outputs an agent uploaded straight to S3 never reach this store.
-        if !build_result.cache_upload_handled {
-          closure::record(pool, build.id, &build_result.output_paths).await;
+        if !build_result.cache_upload_handled || remote_store.is_some() {
+          closure::record(
+            pool,
+            remote_store,
+            build.id,
+            &build_result.output_paths,
+          )
+          .await;
         }
 
-        persist_closure_narinfos(
-          pool,
-          build.id,
-          &build_result.output_paths,
-          signing_config,
-          project_context.as_ref().map(|(project, _)| project.id),
-        )
-        .await;
+        if !build_result.cache_upload_handled && nix_store.is_none() {
+          persist_closure_narinfos(
+            pool,
+            build.id,
+            &build_result.output_paths,
+            signing_config,
+            project_context.as_ref().map(|(project, _)| project.id),
+          )
+          .await;
+        }
 
         // Push to external binary cache if configured
         let upload_failed_paths = if cache_upload_config.enabled
           && !build_result.cache_upload_handled
-          && let Some(ref store_uri) = cache_upload_config.store_uri
+          && let Some(backend) = cache_upload_config.backend()
         {
-          push_to_cache(
-            &build_result.output_paths,
-            store_uri,
-            cache_upload_config.s3.as_ref(),
-            signing_config
-              .key_file
-              .as_deref()
-              .filter(|_| signing_config.enabled),
-            Arc::clone(&upload_semaphore),
-            cache_upload_config.upload_max_retries,
-          )
-          .await
+          let signing_key = signing_config
+            .key_file
+            .as_deref()
+            .filter(|_| signing_config.enabled);
+          let (store_uri, signing_key) = match backend {
+            CacheBackend::NixStore { config, .. } => {
+              (config.admin_store_uri.as_str(), None)
+            },
+            CacheBackend::S3 { store_uri, .. }
+            | CacheBackend::Copy { store_uri } => (store_uri, signing_key),
+          };
+          // Rooted first, so a collection on the store host cannot take an
+          // output between its copy and its root.
+          let rooted = async {
+            if let Some(cache) = nix_store {
+              for output in &build_result.output_paths {
+                cache.root(pool, output).await?;
+              }
+            }
+            Ok::<_, misstep::Report>(())
+          }
+          .await;
+          let mut failed = match rooted {
+            Ok(()) => {
+              push_to_cache(
+                &build_result.output_paths,
+                store_uri,
+                cache_upload_config.s3.as_ref(),
+                signing_key,
+                Arc::clone(&upload_semaphore),
+                cache_upload_config.upload_max_retries,
+              )
+              .await
+            },
+            Err(error) => {
+              tracing::warn!(build_id = %build.id, "Failed to root outputs on the cache store: {error:#}");
+              build_result.output_paths.clone()
+            },
+          };
+          if failed.is_empty()
+            && let Some(cache) = nix_store
+            && let Err(error) = publish_local(
+              pool,
+              cache,
+              build.id,
+              drv_path,
+              &build_result.output_paths,
+            )
+            .await
+          {
+            tracing::warn!(build_id = %build.id, "Failed to publish to the cache store: {error:#}");
+            failed.clone_from(&build_result.output_paths);
+          }
+          failed
         } else {
           Vec::new()
         };
@@ -2100,7 +2242,10 @@ mod tests {
       s3: Some(S3CacheConfig::default()),
       ..Default::default()
     };
-    assert!(!presigned_s3_upload_available(&missing_credentials));
+    assert!(matches!(
+      agent_upload(&missing_credentials),
+      AgentUpload::StreamBack
+    ));
 
     let ready = CacheUploadConfig {
       enabled: true,
@@ -2112,7 +2257,10 @@ mod tests {
       }),
       ..Default::default()
     };
-    assert!(presigned_s3_upload_available(&ready));
+    assert!(matches!(
+      agent_upload(&ready),
+      AgentUpload::Presigned { .. }
+    ));
   }
 
   #[test]
