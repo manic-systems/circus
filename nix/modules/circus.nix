@@ -628,6 +628,8 @@ in {
       extra-trusted-users = ["circus"];
     };
 
+    environment.systemPackages = [cfg.migratePackage];
+
     services.postgresql = mkIf cfg.database.createLocally {
       enable = true;
       ensureDatabases = ["circus"];
