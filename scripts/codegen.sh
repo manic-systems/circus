@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate checked-in bindings against a temporary migrated PostgreSQL database.
-# Required tools are included in the development shell.
+# Run inside `nix develop .#codegen`.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

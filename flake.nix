@@ -321,7 +321,7 @@
             pg_ctl -D "$PGDATA" -m immediate stop >/dev/null || true
             if ! diff -ru ${./db/circus-codegen} "$TMPDIR/work/db/circus-codegen"; then
               echo "ERROR: db/circus-codegen/ is out of date relative to queries/ x migrations/." >&2
-              echo "Run scripts/codegen.sh and commit the regenerated db/circus-codegen/." >&2
+              echo "Run nix develop .#codegen --command scripts/codegen.sh and commit the regenerated db/circus-codegen/." >&2
               exit 1
             fi
             touch "$out"
@@ -340,8 +340,6 @@
         nativeBuildInputs = with pkgs; [
           pkg-config
           postgresql_18
-          # DB query codegen: `scripts/codegen.sh` runs `cornucopia live`.
-          (cornucopiaFor pkgs)
 
           # circus-evaluator builds evix's Nix C bindings.
           nixVersions.nix_2_34.dev
@@ -357,6 +355,12 @@
         # bindgen (via nix-bindings-sys) needs libclang and a glibc sysroot.
         LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
         BINDGEN_EXTRA_CLANG_ARGS = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "--sysroot=${pkgs.glibc.dev}";
+      };
+
+      # The patched cornucopia misses cache.nixos.org, so only `scripts/codegen.sh` pays for its build.
+      codegen = pkgs.mkShell {
+        name = "circus-codegen";
+        nativeBuildInputs = with pkgs; [postgresql_18 (cornucopiaFor pkgs) rustfmt];
       };
     });
 
