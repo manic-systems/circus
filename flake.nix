@@ -44,6 +44,11 @@
           (fs.fileFilter (file: file.name == "Cargo.toml") (s + /db/circus-codegen))
         ];
       };
+    # Every package sets doCheck = false, so check and dev-dependency artifacts go unused.
+    depsOnlyArgs = {
+      doCheck = false;
+      cargoCheckCommand = "true";
+    };
     mkAgent = pkgs: let
       craneLib = crane.mkLib pkgs;
       # The agent also builds on Darwin, so it skips the control plane's
@@ -60,7 +65,8 @@
         // {
           src = cargoDepsSrc;
           cargoExtraArgs = "--package circus-agent";
-        });
+        }
+        // depsOnlyArgs);
     in {
       inherit cargoArtifacts;
       package = pkgs.callPackage ./nix/packages/circus-agent.nix {
@@ -88,7 +94,7 @@
         };
       };
       depsCommonArgs = commonArgs // {src = cargoDepsSrc;};
-      cargoArtifacts = craneLib.buildDepsOnly depsCommonArgs;
+      cargoArtifacts = craneLib.buildDepsOnly (depsCommonArgs // depsOnlyArgs);
       # Kept out of commonArgs so the shared dependency artifacts stay cached across commits
       buildShaArgs = {
         env = commonArgs.env // {CIRCUS_BUILD_SHA = self.rev or self.dirtyRev or "";};
@@ -191,7 +197,7 @@
         hardeningDisable = ["fortify" "fortify3"];
         env.CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static";
       };
-      staticCargoArtifacts = staticCraneLib.buildDepsOnly staticAgentArgs;
+      staticCargoArtifacts = staticCraneLib.buildDepsOnly (staticAgentArgs // depsOnlyArgs);
     in
       packageSet.packages
       // {
