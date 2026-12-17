@@ -197,26 +197,20 @@
       // {
         demo-vm = pkgs.callPackage ./nix/demo-vm.nix {inherit self;};
 
-        ci-cargo-artifacts = pkgs.linkFarm "ci-cargo-artifacts" ([
-            {
-              name = "deps";
-              path = cargoArtifacts;
-            }
-            {
-              name = "vendor";
-              path = craneLib.vendorCargoDeps depsCommonArgs;
-            }
-            {
-              name = "deps-agent";
-              path = agentCargoArtifacts;
-            }
-          ]
-          ++ lib.optionals (muslCrossAttr ? ${system}) [
-            {
-              name = "deps-static";
-              path = staticCargoArtifacts;
-            }
-          ]);
+        ci-cargo-artifacts = pkgs.linkFarm "ci-cargo-artifacts" [
+          {
+            name = "deps";
+            path = cargoArtifacts;
+          }
+          {
+            name = "vendor";
+            path = craneLib.vendorCargoDeps depsCommonArgs;
+          }
+          {
+            name = "deps-agent";
+            path = agentCargoArtifacts;
+          }
+        ];
       }
       // lib.optionalAttrs (muslCrossAttr ? ${system}) {
         circus-agent-static = staticCraneLib.buildPackage (

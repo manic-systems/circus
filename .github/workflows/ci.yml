@@ -111,9 +111,9 @@ jobs:
       flake-check: false
       build: true
       build-command: >-
-        nix build .#circus-agent-static .#circus-server .#circus-cli
-        .#circus-queue-runner .#circus-evaluator .#circus-remote-cache
-        .#circus-agent .#ci-cargo-artifacts -L --out-link "$RUNNER_TEMP/gc-root"
+        nix build .#circus-server .#circus-cli .#circus-queue-runner
+        .#circus-evaluator .#circus-remote-cache .#circus-agent
+        .#ci-cargo-artifacts -L --out-link "$RUNNER_TEMP/gc-root"
       cache: true
       cache-save: true
       cache-hash-files: |
