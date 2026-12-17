@@ -249,6 +249,7 @@
         capability-scheduling = callTest ./nix/tests/capability-scheduling.nix;
         s3-cache = callTest ./nix/tests/s3-cache.nix;
         caches = callTest ./nix/tests/caches.nix;
+        nix-store-cache = callTest ./nix/tests/nix-store-cache.nix;
       };
       filteredNixosTests = lib.filterAttrs (_: t: builtins.length (lib.attrNames t.config.containers) > 0 -> pkgs.stdenv.hostPlatform.isLinux) nixosTests;
     in

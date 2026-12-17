@@ -37,6 +37,29 @@ in {
       '';
     };
 
+    ssh = {
+      privateKeyFile = mkOption {
+        type = nullOr str;
+        default = null;
+        example = "/run/secrets/circus-store-upload-key";
+        description = ''
+          Runtime path to an unencrypted SSH private key for `nix copy` into
+          the runner's `ssh-ng://` cache store. Its user must not be trusted
+          by the store host. Requires {option}`knownHostsFile`.
+        '';
+      };
+
+      knownHostsFile = mkOption {
+        type = nullOr path;
+        default = null;
+        example = "/run/secrets/circus-ssh-known-hosts";
+        description = ''
+          Path to verified SSH `known_hosts` entries for the cache store.
+          Required with {option}`privateKeyFile`.
+        '';
+      };
+    };
+
     settings = mkOption {
       type = submodule {
         freeformType = settingsFormat.type;
@@ -126,6 +149,10 @@ in {
       {
         assertion = (config.services.circus-agent.authTokenFile == null) != (config.services.circus-agent.joinTokenFile == null);
         message = "services.circus-agent needs exactly one of authTokenFile and joinTokenFile.";
+      }
+      {
+        assertion = (config.services.circus-agent.ssh.privateKeyFile == null) == (config.services.circus-agent.ssh.knownHostsFile == null);
+        message = "services.circus-agent.ssh needs privateKeyFile and knownHostsFile together.";
       }
     ];
   };

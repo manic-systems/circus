@@ -61,3 +61,21 @@ enabled = true
 # [[cache.upstreams]]
 # url = "https://cache.nixos.org/"
 # public_key = "cache.nixos.org-1:..."
+
+# Keep built outputs in a Nix store served by harmonia. See
+# docs/DISTRIBUTED.md for the two keys and the store host setup.
+# [signing]
+# enabled    = true
+# key_file   = "/run/secrets/circus-signing-key"
+# public_key = "ci.example.org-1:..."
+#
+# [cache_upload]
+# enabled   = true
+# store_uri = "ssh-ng://circus-ingest@cache.internal"
+#
+# [cache_upload.nix_store]
+# admin_store_uri = "ssh-ng://circus-admin@cache.internal"
+# public_url      = "https://cache.example.org"
+# gc_roots_dir    = "/nix/var/nix/gcroots/circus"
+# ingest_key_file = "/run/secrets/circus-ingest-key"
+# verify          = "metadata"

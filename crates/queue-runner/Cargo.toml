@@ -27,6 +27,7 @@ dix.workspace               = true
 futures.workspace           = true
 getrandom.workspace         = true
 jiff.workspace              = true
+medium.workspace            = true
 misstep.workspace           = true
 nix                         = { workspace = true, features = [ "dir" ] }
 parking_lot.workspace       = true

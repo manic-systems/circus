@@ -14,10 +14,10 @@
 pub mod build;
 pub mod cli;
 pub mod config;
-mod daemon;
 pub mod drv_sink;
 pub mod psi;
 pub mod sandbox;
 pub mod session;
+pub mod store_upload;
 pub mod tls;
 pub mod upload;

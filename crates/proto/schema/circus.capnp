@@ -48,14 +48,22 @@ interface Runner {
   # the runner. The agent stores both and presents the session token as
   # `AgentInfo.authToken` on every later `register`.
   join @6 (info :JoinInfo) -> (machineId :Text, sessionToken :Text);
+
+  # Sign build outputs and source paths with the ingest key. Paths already
+  # valid in the cache store get an empty signature, and anything else gets an
+  # `errorMessage`. Responses are in request order.
+  signStoreUploads @7 (machineId :Text, buildId :Text,
+                       paths :List(StorePathInfo))
+                   -> (signatures :List(StorePathSignature));
 }
 
 # Capability the agent passes to the runner during register. The runner calls
 # these methods to push work to the agent.
 interface Builder {
   # Run one build. `log`, `result`, and `output` are runner-side capabilities
-  # the agent calls back into during execution. `output` is null for S3 builds,
-  # otherwise the agent streams the output closure into it.
+  # the agent calls back into during execution. `output` is null for builds
+  # that upload to S3 or a Nix store, otherwise the agent streams the output
+  # closure into it.
   assign @0 (job :BuildAssignment, log :LogSink, result :ResultSink,
              output :OutputSink) -> ();
 
@@ -170,6 +178,29 @@ struct BuildAssignment {
   cacheSubstituter @9 :Text;      # Cache to substitute the drv closure from
   cachePublicKey   @10 :Text;     # Key to trust for it
   outputToken      @11 :Text;     # Opens this build's OutputSink, empty for S3 builds
+  # When set, the agent signs via `Runner.signStoreUploads` and copies outputs
+  # directly to the Nix store.
+  nixStoreUpload   @12 :NixStoreUploadOpts;
+}
+
+struct NixStoreUploadOpts {
+  storeUri               @0 :Text;   # ssh-ng:// store to `nix copy` into
+  failBuildOnUploadError @1 :Bool;
+  maxRetries             @2 :UInt32;
+}
+
+struct StorePathInfo {
+  storePath  @0 :Text;
+  narHash    @1 :Text;        # sha256:... over the NAR
+  narSize    @2 :UInt64;
+  references @3 :List(Text);  # absolute store paths
+  ca         @4 :Text;        # content address, may be empty
+}
+
+struct StorePathSignature {
+  storePath    @0 :Text;
+  signature    @1 :Text;      # empty when already cached or errorMessage is set
+  errorMessage @2 :Text;
 }
 
 struct PresignedUploadOpts {
