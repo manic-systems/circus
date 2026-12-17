@@ -65,7 +65,7 @@ jobs:
     with:
       install-nix: true
       policy-command: nix build .#checks.x86_64-linux.cargo-deny --no-link -L
-      audit-command: nix develop --command cargo deny check advisories
+      audit-command: nix shell --inputs-from . nixpkgs#cargo nixpkgs#cargo-deny --command cargo deny check advisories
 
   agent-macos:
     name: Build Agent Package (macOS)
