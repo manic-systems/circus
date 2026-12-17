@@ -93,27 +93,25 @@
           BINDGEN_EXTRA_CLANG_ARGS = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "--sysroot=${pkgs.glibc.dev}";
         };
       };
+      # One package list for deps and binaries keeps Cargo's feature unification identical.
+      cargoExtraArgs = "--locked --package circus-server --package circus-evaluator --package circus-queue-runner --package circus-remote-cache --package circus-cli";
       depsCommonArgs = commonArgs // {src = cargoDepsSrc;};
-      cargoArtifacts = craneLib.buildDepsOnly (depsCommonArgs // depsOnlyArgs);
+      cargoArtifacts = craneLib.buildDepsOnly (depsCommonArgs // depsOnlyArgs // {inherit cargoExtraArgs;});
       # Kept out of commonArgs so the shared dependency artifacts stay cached across commits
       buildShaArgs = {
         env = commonArgs.env // {CIRCUS_BUILD_SHA = self.rev or self.dirtyRev or "";};
       };
-      callCratePackage = path:
-        pkgs.callPackage path {
-          inherit craneLib cargoArtifacts;
-          commonArgs = commonArgs // buildShaArgs // {doCheck = false;};
-        };
+      circus = pkgs.callPackage ./nix/packages/circus.nix {
+        inherit craneLib cargoArtifacts cargoExtraArgs;
+        commonArgs = commonArgs // buildShaArgs // {doCheck = false;};
+      };
     in {
       inherit craneLib cargoArtifacts depsCommonArgs;
+      inherit (circus) workspace;
       agentCargoArtifacts = agent.cargoArtifacts;
       packages = {
-        circus-cli = callCratePackage ./nix/packages/circus-cli.nix;
+        inherit (circus) circus-cli circus-evaluator circus-queue-runner circus-remote-cache circus-server;
         circus-agent = agent.package;
-        circus-evaluator = callCratePackage ./nix/packages/circus-evaluator.nix;
-        circus-queue-runner = callCratePackage ./nix/packages/circus-queue-runner.nix;
-        circus-remote-cache = callCratePackage ./nix/packages/circus-remote-cache.nix;
-        circus-server = callCratePackage ./nix/packages/circus-server.nix;
       };
     };
   in {
@@ -333,7 +331,7 @@
     in {
       default = pkgs.mkShell {
         name = "circus-dev";
-        inputsFrom = [self.packages.${system}.circus-server];
+        inputsFrom = [(mkPackageSet pkgs).workspace];
 
         strictDeps = true;
         buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [pkgs.glibc.dev];
