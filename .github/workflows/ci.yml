@@ -113,10 +113,11 @@ jobs:
       build-command: >-
         nix build .#circus-agent-static .#circus-server .#circus-cli
         .#circus-queue-runner .#circus-evaluator .#circus-remote-cache
-        .#circus-agent .#ci-cargo-artifacts -L --no-link
+        .#circus-agent .#ci-cargo-artifacts -L --out-link "$RUNNER_TEMP/gc-root"
       cache: true
       cache-save: true
       cache-hash-files: |
+        .github/workflows/ci.yml
         **/*.nix
         **/flake.lock
         Cargo.lock
@@ -161,6 +162,7 @@ jobs:
       build-command: nix build .#checks.x86_64-linux.${{ matrix.check }} -L --no-link
       cache: true
       cache-hash-files: |
+        .github/workflows/ci.yml
         **/*.nix
         **/flake.lock
         Cargo.lock
