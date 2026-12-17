@@ -1631,15 +1631,47 @@ async fn run_build(
   if build.kind.is_effect() {
     // Ordinary output signing never includes derivation files or Effect inputs.
     let effect_roots = effect_cache_roots(drv_path).await?;
-    persist_closure_narinfos_with_nix(
-      Path::new("nix"),
-      pool,
-      build.id,
-      &effect_roots,
-      signing_config,
-      project_context.as_ref().map(|(project, _)| project.id),
-    )
-    .await?;
+    match (nix_store, cache_upload_config.backend()) {
+      (Some(cache), Some(CacheBackend::NixStore { config, .. })) => {
+        // Inputs agents built are already in the cache store and absent here,
+        // where nix would try to substitute them.
+        let mut local = Vec::new();
+        for root in &effect_roots {
+          if matches!(fs::try_exists(root).await, Ok(true)) {
+            local.push(root.clone());
+          }
+        }
+        let failed = push_to_cache(
+          &local,
+          &config.admin_store_uri,
+          None,
+          None,
+          Arc::clone(&upload_semaphore),
+          cache_upload_config.upload_max_retries,
+        )
+        .await;
+        if !failed.is_empty() {
+          return Err(misstep::report!(
+            "copying Effect inputs to the cache store failed: {}",
+            failed.join(" ")
+          ));
+        }
+        cache
+          .publish(pool, build.id, None, &effect_roots, |_, _| true)
+          .await?;
+      },
+      _ => {
+        persist_closure_narinfos_with_nix(
+          Path::new("nix"),
+          pool,
+          build.id,
+          &effect_roots,
+          signing_config,
+          project_context.as_ref().map(|(project, _)| project.id),
+        )
+        .await?;
+      },
+    }
   }
 
   // Dispatch build started notification
