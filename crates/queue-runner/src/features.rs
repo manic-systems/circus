@@ -51,9 +51,12 @@ async fn will_build_set(drv_path: &str) -> misstep::Result<Vec<String>> {
 
 /// Union `requiredSystemFeatures` over the drvs the runner's nix says will
 /// be built for `drv_path` given current store and substituter state.
-async fn compute(drv_path: &str) -> misstep::Result<Vec<String>> {
-  let drvs = will_build_set(drv_path).await?;
-  Ok(circus_nix::derivation::show_required_features(&drvs).await?)
+async fn compute(build: &Build) -> misstep::Result<Vec<String>> {
+  let Some(system) = build.system.as_deref() else {
+    misstep::bail!("build has no system");
+  };
+  let drvs = will_build_set(&build.drv_path).await?;
+  Ok(circus_nix::derivation::show_required_features(&drvs, system).await?)
 }
 
 /// Floor the computed set to the job-level features so a silent dry-run
@@ -91,7 +94,7 @@ pub async fn ensure_effective_features(
     .acquire()
     .await
     .expect("compute semaphore is never closed");
-  match compute(&build.drv_path).await {
+  match compute(&build).await {
     Ok(computed) => {
       let features = with_required_floor(computed, &build.required_features);
       if let Err(e) =

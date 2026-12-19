@@ -80,14 +80,17 @@ pub fn union_required_features(parsed: &serde_json::Value) -> Vec<String> {
   out.into_iter().collect::<Vec<String>>()
 }
 
-/// Run `nix derivation show` over `drvs` and union their
-/// `requiredSystemFeatures`.
+/// Run `nix derivation show` over `drvs` and union the
+/// `requiredSystemFeatures` of those built for `system`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Eval`] when nix cannot be spawned, exits
 /// non-zero, or emits unparseable JSON.
-pub async fn show_required_features(drvs: &[String]) -> Result<Vec<String>> {
+pub async fn show_required_features(
+  drvs: &[String],
+  system: &str,
+) -> Result<Vec<String>> {
   let mut features = BTreeSet::new();
   for chunk in drvs.chunks(1024) {
     let out = required_features_command(chunk)
@@ -104,7 +107,22 @@ pub async fn show_required_features(drvs: &[String]) -> Result<Vec<String>> {
     }
     let parsed = serde_json::from_slice::<serde_json::Value>(&out.stdout)
       .map_err(|e| Error::Eval(format!("nix derivation show output: {e}")))?;
-    features.extend(union_required_features(&parsed));
+    let Some(obj) = parsed.as_object() else {
+      continue;
+    };
+    let shown = obj
+      .get("derivations")
+      .and_then(|v| v.as_object())
+      .unwrap_or(obj);
+
+    // Another system's drvs in the closure are separate jobs on other
+    // agents, so their features (xcode on darwin) can't gate this one.
+    for drv in shown
+      .values()
+      .filter(|drv| drv.get("system").and_then(|v| v.as_str()) == Some(system))
+    {
+      features_of_drv(drv, &mut features);
+    }
   }
   Ok(features.into_iter().collect())
 }
