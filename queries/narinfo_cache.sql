@@ -282,7 +282,8 @@ UPDATE narinfo_cache SET last_fetched_at = NOW() WHERE store_path = :store_path;
 -- candidates are removed from the size calculation first, then least-recently
 -- used entries are selected until the configured target would be reached.
 -- A non-null file hash distinguishes verified object uploads from metadata for
--- NARs served directly from the local Nix store.
+-- NARs served directly from the local Nix store. Dependency outputs of builds
+-- still queued or running are never candidates.
 --! list_gc_candidates (cutoff?, max_size_bytes?, target_size_bytes?) : CacheGcCandidateRow
 WITH uploaded AS (
   SELECT
@@ -290,8 +291,15 @@ WITH uploaded AS (
     url,
     GREATEST(COALESCE(file_size, nar_size), 0)::bigint AS bytes,
     COALESCE(last_fetched_at, created_at) AS last_used_at
-  FROM narinfo_cache
+  FROM narinfo_cache n
   WHERE file_hash IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1
+      FROM build_dependencies d
+      JOIN builds w ON w.id = d.build_id
+      JOIN build_outputs o ON o.build = d.dependency_build_id
+      WHERE w.status IN ('pending', 'running') AND o.path = n.store_path
+    )
 ),
 aged AS (
   SELECT *
