@@ -7,7 +7,6 @@ use std::{
   time::Instant,
 };
 
-use circus_binary_cache::StoreDir;
 use circus_common::{
   PgPool,
   models::{ApiKey, User},
@@ -16,6 +15,7 @@ use circus_common::{
 use circus_config::Config;
 use dashmap::DashMap;
 use data_encoding::HEXLOWER;
+use hallmark::store_path::StoreDir;
 use hmac::KeyInit;
 use regex::Regex;
 use tokio::sync::OnceCell;
@@ -132,10 +132,23 @@ impl NixStore {
   /// Returns an error if the configured path does not point to a valid
   /// Nix store root.
   pub fn new(store_dir: PathBuf) -> Result<Self, String> {
+    let (parsed_dir, trimmed_owned) = {
+      let store_dir_str = store_dir.to_str().ok_or_else(|| {
+        format!("store directory {} is not valid UTF-8", store_dir.display())
+      })?;
+      let trimmed = if store_dir_str == "/" {
+        store_dir_str
+      } else {
+        store_dir_str.trim_end_matches('/')
+      };
+      let parsed = StoreDir::new(trimmed).map_err(|e| e.to_string())?;
+      let trimmed_owned =
+        (trimmed.len() != store_dir_str.len()).then(|| PathBuf::from(trimmed));
+      (parsed, trimmed_owned)
+    };
     Ok(Self {
-      store_dir:      StoreDir::new(store_dir.clone())
-        .map_err(|e| e.to_string())?,
-      store_dir_path: store_dir,
+      store_dir:      parsed_dir,
+      store_dir_path: trimmed_owned.unwrap_or(store_dir),
       db:             Arc::new(OnceCell::new()),
     })
   }
@@ -201,7 +214,7 @@ pub struct AppState {
   /// by [`AppState::spawn_cache_traffic_flush`].
   pub cache_traffic:    CacheTrafficCounters,
   /// Our binary-cache public key.
-  pub cache_public_key: Option<Arc<circus_binary_cache::PublicKey>>,
+  pub cache_public_key: Option<Arc<hallmark::sign::PublicKey>>,
   pub oidc_providers:   OidcProviders,
 }
 

@@ -835,7 +835,6 @@ version = "0.14.0"
 dependencies = [
  "async-compression",
  "axum",
- "circus-binary-cache",
  "circus-common",
  "circus-config",
  "circus-http",
@@ -849,6 +848,7 @@ dependencies = [
  "data-encoding",
  "futures",
  "getrandom 0.4.4",
+ "hallmark",
  "hmac 0.13.0",
  "jiff 1.1.0",
  "misstep",
