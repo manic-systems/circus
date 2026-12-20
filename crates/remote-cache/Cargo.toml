@@ -14,15 +14,15 @@ path = "src/main.rs"
 async-stream.workspace     = true
 blake3.workspace           = true
 bytes.workspace            = true
-clap.workspace             = true
-color-eyre.workspace       = true
 data-encoding.workspace    = true
 futures.workspace          = true
 http.workspace             = true
 http-body-util.workspace   = true
 hyper.workspace            = true
 hyper-util.workspace       = true
+misstep.workspace          = true
 percent-encoding.workspace = true
+pound.workspace            = true
 prost.workspace            = true
 rustls.workspace           = true
 sha2.workspace             = true
@@ -34,6 +34,10 @@ zstd.workspace             = true
 
 circus-common.workspace = true
 circus-config.workspace = true
+
+[dev-dependencies]
+hyper              = { workspace = true, features = [ "client", "http2" ] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -18,9 +18,9 @@ use std::{
 };
 
 use circus_config::{Config, RemoteCacheConfig, RemoteCacheTls};
-use clap::Parser;
-use color_eyre::eyre::{Context as _, eyre};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use misstep::{ResultExt as _, report};
+use pound::Parse;
 use rustls::{
   RootCertStore,
   ServerConfig,
@@ -44,11 +44,12 @@ use crate::{
   store::Store,
 };
 
-#[derive(Parser)]
-#[command(name = "circus-remote-cache")]
-#[command(about = "REAPI remote cache: action cache and CAS")]
+/// REAPI remote cache: action cache and CAS
+#[derive(Parse)]
+#[pound(name = "circus-remote-cache")]
 struct Cli {
-  #[arg(short, long)]
+  /// Config file.
+  #[pound(short, long, env = "CIRCUS_CONFIG_FILE", value_name = "FILE")]
   config: Option<PathBuf>,
 }
 
@@ -58,7 +59,7 @@ struct Cli {
 ///
 /// Returns an error when configuration, a store, TLS material or a listener
 /// is unusable.
-pub fn run() -> color_eyre::Result<()> {
+pub fn run() -> misstep::Result<()> {
   run_from(std::env::args_os())
 }
 
@@ -68,15 +69,16 @@ pub fn run() -> color_eyre::Result<()> {
 ///
 /// Returns an error when configuration, a store, TLS material or a listener
 /// is unusable.
-pub fn run_from<I, T>(args: I) -> color_eyre::Result<()>
+pub fn run_from<I, T>(args: I) -> misstep::Result<()>
 where
   I: IntoIterator<Item = T>,
   T: Into<OsString> + Clone,
 {
-  color_eyre::install()?;
+  misstep::install_panic_hook();
   circus_common::install_crypto_provider()?;
 
-  let cli = Cli::parse_from(args);
+  let args = circus_config::cli_args(args)?;
+  let cli = Cli::parse_from(args.iter().map(String::as_str));
   let config = Config::load(cli.config.as_deref())?;
 
   tokio::runtime::Builder::new_multi_thread()
@@ -92,17 +94,25 @@ where
 }
 
 async fn shutdown_signal() -> std::io::Result<()> {
-  let mut terminate =
-    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-  tokio::select! {
-    interrupted = tokio::signal::ctrl_c() => interrupted,
-    _ = terminate.recv() => Ok(()),
+  #[cfg(unix)]
+  {
+    let mut terminate = tokio::signal::unix::signal(
+      tokio::signal::unix::SignalKind::terminate(),
+    )?;
+    tokio::select! {
+      interrupted = tokio::signal::ctrl_c() => interrupted,
+      _ = terminate.recv() => Ok(()),
+    }
+  }
+  #[cfg(not(unix))]
+  {
+    tokio::signal::ctrl_c().await
   }
 }
 
 /// Opens every instance's stores and starts every listener in the
 /// background.
-async fn start(config: RemoteCacheConfig) -> color_eyre::Result<()> {
+async fn start(config: RemoteCacheConfig) -> misstep::Result<()> {
   config.validate()?;
 
   let RemoteCacheConfig {
@@ -125,13 +135,13 @@ async fn start(config: RemoteCacheConfig) -> color_eyre::Result<()> {
         Ok((instance.name, opened))
       })
       .collect::<std::io::Result<HashMap<_, _>>>()
-      .wrap_err_with(|| format!("open remote cache under {}", root.display()))
+      .with_context(|| format!("open remote cache under {}", root.display()))
   })
   .await??;
 
   for listener in &listeners {
     let acceptor = listener.tls.as_ref().map(acceptor).transpose()?;
-    let tcp = TcpListener::bind(&listener.bind).await.wrap_err_with(|| {
+    let tcp = TcpListener::bind(&listener.bind).await.with_context(|| {
       format!("bind remote cache listener {}", listener.bind)
     })?;
 
@@ -161,7 +171,7 @@ async fn start(config: RemoteCacheConfig) -> color_eyre::Result<()> {
   if let Some(bind) = metrics_bind {
     let tcp = TcpListener::bind(&bind)
       .await
-      .wrap_err_with(|| format!("bind remote cache metrics {bind}"))?;
+      .with_context(|| format!("bind remote cache metrics {bind}"))?;
     tracing::info!(bind, "remote cache metrics listening");
     tokio::spawn(metrics::serve(
       tcp,
@@ -229,16 +239,16 @@ where
   }
 }
 
-fn acceptor(tls: &RemoteCacheTls) -> color_eyre::Result<TlsAcceptor> {
+fn acceptor(tls: &RemoteCacheTls) -> misstep::Result<TlsAcceptor> {
   let chain = CertificateDer::pem_file_iter(&tls.cert_file)
     .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-    .map_err(|error| eyre!("read {}: {error}", tls.cert_file.display()))?;
+    .map_err(|error| report!("read {}: {error}", tls.cert_file.display()))?;
   let key = PrivateKeyDer::from_pem_file(&tls.key_file)
-    .map_err(|error| eyre!("read {}: {error}", tls.key_file.display()))?;
+    .map_err(|error| report!("read {}: {error}", tls.key_file.display()))?;
 
   let mut roots = RootCertStore::empty();
   for certificate in CertificateDer::pem_file_iter(&tls.client_ca)
-    .map_err(|error| eyre!("read {}: {error}", tls.client_ca.display()))?
+    .map_err(|error| report!("read {}: {error}", tls.client_ca.display()))?
   {
     roots.add(certificate?)?;
   }
@@ -248,7 +258,7 @@ fn acceptor(tls: &RemoteCacheTls) -> color_eyre::Result<TlsAcceptor> {
   if let Some(crl_file) = &tls.crl_file {
     let crls = CertificateRevocationListDer::pem_file_iter(crl_file)
       .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-      .map_err(|error| eyre!("read {}: {error}", crl_file.display()))?;
+      .map_err(|error| report!("read {}: {error}", crl_file.display()))?;
     verifier = verifier.with_crls(crls);
   }
 
