@@ -1,10 +1,15 @@
 # Circus Usage Guide
 
-This guide covers day-to-day use of a running Circus instance. It is **not** an
-installation, setup, deployment or cf configuration reference (those have been
-placed in [INSTALL.md](./INSTALL.md) but instead a document to detail everyday
-usage of Circus. API endpoint details live in [API.md](./API.md), and
-distributed builder protocol details live in [DISTRIBUTED.md](./DISTRIBUTED.md).
+[INSTALL.md]: ./INSTALL.md
+[API.md]: ./API.md
+[DISTRIBUTED.md]: ./DISTRIBUTED.md
+
+> [!NOTE]
+> This guide covers day-to-day use of a running Circus instance. It is **not**
+> an installation, setup, deployment, or configuration reference (those live in
+> [INSTALL.md] instead) whereas this document covers _everyday usage_ of Circus.
+> API endpoint details live in [API.md], and distributed builder protocol
+> details live in [DISTRIBUTED.md].
 
 Circus has three main user interfaces:
 
