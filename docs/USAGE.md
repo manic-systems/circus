@@ -799,10 +799,73 @@ DELETE /api/v1/projects/{id}/webhooks/{webhook_id}
 ```
 
 Create a webhook config with a `forge_type` of `github`, `gitlab`, `gitea`, or
-`forgejo`, plus an optional `secret`. GitHub, Gitea, and Forgejo verify HMAC
+`forgejo`, plus a non-empty `secret`. GitHub, Gitea, and Forgejo verify HMAC
 signatures from that secret; GitLab compares the configured secret against its
-token header. Webhooks trigger only source-change jobsets whose branch matches
-the event branch or merge-request target.
+token header. Webhooks trigger only enabled source-change jobsets with matching
+branch or tag settings; pull/merge requests match against the target branch.
+
+#### Example: GitHub repository
+
+This example connects an existing Circus project to GitHub for pushes to
+`main` and pull requests targeting `main`. Prerequisites:
+
+- Make Circus reachable from GitHub over HTTPS.
+- Configure `server.webhook_secret_encryption_key` (or its `_file` variant) on
+  the server so Circus can encrypt the stored webhook secret. This is a separate
+  server-side key, not the secret you will enter in GitHub.
+- Have an API key with the `admin` or `create-projects` role in
+  `CIRCUS_API_KEY`, and the existing project's UUID. The project must not be
+  declaratively managed to register its webhook through the API.
+- Make sure that the project points to the GitHub repository and has an enabled
+  jobset with `trigger_mode: "source_change"` and `branch: "main"`. Leave
+  `branch_pattern` unset for an exact branch match.
+
+1. Register the GitHub webhook in Circus. Replace the URL and project UUID with
+   your own values; `openssl` generates a fresh shared secret:
+
+   ```bash
+   $ CIRCUS_URL='https://ci.example.org'
+   $ PROJECT_ID='00000000-0000-0000-0000-000000000001'
+   $ WEBHOOK_SECRET="$(openssl rand -hex 32)"
+   $ curl --fail-with-body -X POST \
+       -H "Authorization: Bearer $CIRCUS_API_KEY" \
+       -H 'Content-Type: application/json' \
+       --data "{\"forge_type\":\"github\",\"secret\":\"$WEBHOOK_SECRET\"}" \
+       "$CIRCUS_URL/api/v1/projects/$PROJECT_ID/webhooks"
+   ```
+
+2. In the GitHub repository, open **Settings -> Webhooks -> Add webhook**:
+
+   <!--markdownlint-disable MD013-->
+
+   | Setting          | Value                                                                 |
+   | ---------------- | --------------------------------------------------------------------- |
+   | Payload URL      | `https://ci.example.org/api/v1/webhooks/<project-uuid>/github`        |
+   | Content type     | `application/json`                                                    |
+   | Secret           | The value of `WEBHOOK_SECRET` from step 1                             |
+   | SSL verification | Enable SSL verification                                               |
+   | Events           | **Let me select individual events**: **Pushes** and **Pull requests** |
+   | Active           | Checked                                                               |
+
+   <!--markdownlint-enable MD013-->
+
+   Replace `<project-uuid>` with the UUID from step 1, and paste the output of
+   `printf '%s\n' "$WEBHOOK_SECRET"` into **Secret**. Do not reuse the Circus
+   API key or `server.webhook_secret_encryption_key` here.
+
+3. Check **Recent Deliveries** in GitHub. The initial `ping` should receive HTTP
+   200 with `Ignored GitHub event: ping`; it does not trigger an evaluation.
+   After a new push to `main`, check the `push` delivery for HTTP 200 and a
+   response such as `Triggered 1 evaluations for commit...`, then check the
+   jobset's evaluation list in Circus. Non-draft pull requests trigger on
+   `opened`, `synchronize`, and `reopened` actions.
+
+   A 404 means no GitHub webhook is configured for that project UUID. A 401
+   indicates an invalid signature; check the shared secret. A 200 reporting zero
+   evaluations means no enabled `source_change` jobset matched, the revision was
+   already queued, or it was older than the current revision on a jobset using
+   `only_build_latest`. Consequently, redelivering an old event will not
+   necessarily create a new evaluation.
 
 #### Brewery
 
