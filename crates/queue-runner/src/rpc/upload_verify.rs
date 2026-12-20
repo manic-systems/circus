@@ -11,15 +11,14 @@ use std::{
 };
 
 use async_compression::tokio::bufread::{GzipDecoder, XzDecoder, ZstdDecoder};
-use circus_binary_cache::{archive::NarEvent, parse_nar};
 use circus_http::RequestExt as _;
 use data_encoding::{BASE64, HEXLOWER, HEXLOWER_PERMISSIVE};
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::TryStreamExt as _;
 use misstep::{ResultExt as _, bail, report};
 use parking_lot::Mutex;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, BufReader, ReadBuf};
-use tokio_util::io::StreamReader;
+use tokio_util::io::{StreamReader, SyncIoBridge};
 
 #[derive(Debug, Clone)]
 pub struct UploadedNar {
@@ -99,31 +98,14 @@ pub async fn verify_reader(
     other => bail!("unsupported upload compression: {other}"),
   };
 
-  let mut tap = NarTap {
+  let tap = NarTap {
     inner:   reader,
     hasher:  Sha256::new(),
     size:    0,
     limit:   req.nar_size,
     scanner: RefScanner::new(&req.referable)?,
   };
-  {
-    let mut events = std::pin::pin!(parse_nar(&mut tap));
-    while let Some(event) = events.next().await {
-      if let NarEvent::File { mut reader, .. } =
-        event.context("parse uploaded NAR")?
-      {
-        tokio::io::copy(&mut reader, &mut tokio::io::sink())
-          .await
-          .context("read uploaded NAR")?;
-      }
-    }
-  }
-  let trailing = tokio::io::copy(&mut tap, &mut tokio::io::sink())
-    .await
-    .context("read uploaded NAR")?;
-  if trailing != 0 {
-    bail!("uploaded NAR has {trailing} bytes of trailing data");
-  }
+  let tap = validate_nar(tap).await?;
   let NarTap {
     inner,
     hasher,
@@ -201,6 +183,73 @@ struct NarTap {
   size:    u64,
   limit:   u64,
   scanner: RefScanner,
+}
+
+/// Read buffer between the synchronous NAR parser and the async tap, so the
+/// parser's many small token reads do not each cross the runtime bridge.
+const VALIDATE_BUF_SIZE: usize = 64 * 1024;
+
+/// Maximum directory nesting accepted from an untrusted upload. Kept well
+/// below `hallmark::nar`'s own `MAX_DEPTH` so the recursive walk cannot blow
+/// the blocking pool's stack before our check fires.
+const MAX_NAR_DEPTH: usize = 512;
+
+/// Visitor that bounds NAR nesting depth and rejects entry names Nix would
+/// refuse, which `hallmark::nar::validate` in 1.2.0 still accepts.
+struct UploadNarValidator {
+  depth: usize,
+}
+
+impl hallmark::nar::Visitor for UploadNarValidator {
+  fn enter_directory(&mut self) -> std::io::Result<()> {
+    self.depth += 1;
+    if self.depth > MAX_NAR_DEPTH {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "NAR nesting too deep",
+      ));
+    }
+    Ok(())
+  }
+
+  fn leave_directory(&mut self) -> std::io::Result<()> {
+    self.depth = self.depth.saturating_sub(1);
+    Ok(())
+  }
+
+  fn visit_entry(&mut self, name: &[u8]) -> std::io::Result<()> {
+    if name == b"." || name == b".." {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "invalid NAR entry name",
+      ));
+    }
+    Ok(())
+  }
+}
+
+/// Check that `tap` yields exactly one well-formed NAR and nothing after it,
+/// draining it fully so its hash, size and reference scan cover every byte.
+async fn validate_nar(tap: NarTap) -> misstep::Result<NarTap> {
+  // `hallmark::nar` is synchronous, so walk the archive on the blocking pool,
+  // pulling from the async reader through a bridge.
+  let bridge = SyncIoBridge::new(tap);
+  tokio::task::spawn_blocking(move || {
+    let mut reader =
+      std::io::BufReader::with_capacity(VALIDATE_BUF_SIZE, bridge);
+    hallmark::nar::read(&mut reader, &mut UploadNarValidator { depth: 0 })
+      .context("parse uploaded NAR")?;
+    // Bytes still in the buffer were read past the root node; count them
+    // along with whatever the source has left.
+    let trailing = std::io::copy(&mut reader, &mut std::io::sink())
+      .context("read uploaded NAR")?;
+    if trailing != 0 {
+      bail!("uploaded NAR has {trailing} bytes of trailing data");
+    }
+    Ok(reader.into_inner().into_inner())
+  })
+  .await
+  .context("join uploaded NAR validation")?
 }
 
 impl AsyncRead for NarTap {
@@ -380,9 +429,127 @@ fn parse_sha256_hash(text: &str) -> misstep::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-  use data_encoding::{BASE64, HEXLOWER};
+  use std::collections::BTreeSet;
 
-  use super::hash_matches;
+  use data_encoding::{BASE64, HEXLOWER};
+  use sha2::{Digest as _, Sha256};
+
+  use super::{MAX_NAR_DEPTH, NarTap, RefScanner, hash_matches, validate_nar};
+
+  const REFERENCE: &str = "/nix/store/7rjj0i6b2cvz01iw7hd1xk5f0r48rd8w-glibc";
+
+  fn file_nar(contents: &[u8]) -> Vec<u8> {
+    let mut nar = Vec::new();
+    hallmark::nar::write_file_nar(&mut nar, contents).expect("write NAR");
+    nar
+  }
+
+  fn tap(bytes: Vec<u8>, limit: u64) -> NarTap {
+    let referable = BTreeSet::from([REFERENCE.to_owned()]);
+    NarTap {
+      inner: Box::pin(std::io::Cursor::new(bytes)),
+      hasher: Sha256::new(),
+      size: 0,
+      limit,
+      scanner: RefScanner::new(&referable).expect("valid referable set"),
+    }
+  }
+
+  #[tokio::test]
+  async fn validate_nar_drains_and_scans_the_whole_archive() {
+    let nar = file_nar(format!("see {REFERENCE}/lib").as_bytes());
+    let len = nar.len() as u64;
+    let tap = validate_nar(tap(nar.clone(), len))
+      .await
+      .expect("well-formed NAR");
+    assert_eq!(tap.size, len);
+    assert_eq!(
+      tap.hasher.finalize().as_slice(),
+      Sha256::digest(&nar).as_slice()
+    );
+    assert_eq!(tap.scanner.found.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn validate_nar_rejects_trailing_bytes() {
+    let mut nar = file_nar(b"hello");
+    nar.extend_from_slice(b"junk");
+    let len = nar.len() as u64;
+    let error = validate_nar(tap(nar, len))
+      .await
+      .err()
+      .expect("trailing data must be rejected");
+    assert!(format!("{error:?}").contains("4 bytes of trailing data"));
+  }
+
+  #[tokio::test]
+  async fn validate_nar_enforces_the_declared_size() {
+    let nar = file_nar(b"hello");
+    let len = nar.len() as u64;
+    assert!(validate_nar(tap(nar, len - 1)).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn validate_nar_rejects_malformed_input() {
+    let garbage = b"definitely not a NAR".to_vec();
+    let len = garbage.len() as u64;
+    assert!(validate_nar(tap(garbage, len)).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn validate_nar_rejects_dot_dot_entry_names() {
+    use std::collections::BTreeMap;
+
+    use hallmark::nar::Entry;
+
+    for name in [b".".to_vec(), b"..".to_vec()] {
+      let mut entries = BTreeMap::new();
+      entries.insert(name, Entry::File {
+        executable: false,
+        contents:   Vec::new(),
+      });
+      let entry = Entry::Directory(entries);
+      let mut nar = Vec::new();
+      hallmark::nar::write_nar(&mut nar, &entry).expect("write NAR");
+      let len = nar.len() as u64;
+      let error = validate_nar(tap(nar, len))
+        .await
+        .err()
+        .expect("dot entry must be rejected");
+      assert!(
+        format!("{error:?}").contains("invalid NAR entry name"),
+        "unexpected error: {error:?}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn validate_nar_rejects_excessive_nesting() {
+    use std::collections::BTreeMap;
+
+    use hallmark::nar::Entry;
+
+    let mut entry = Entry::File {
+      executable: false,
+      contents:   Vec::new(),
+    };
+    for _ in 0..=MAX_NAR_DEPTH {
+      let mut entries = BTreeMap::new();
+      entries.insert(b"x".to_vec(), entry);
+      entry = Entry::Directory(entries);
+    }
+    let mut nar = Vec::new();
+    hallmark::nar::write_nar(&mut nar, &entry).expect("write NAR");
+    let len = nar.len() as u64;
+    let error = validate_nar(tap(nar, len))
+      .await
+      .err()
+      .expect("excessive nesting must be rejected");
+    assert!(
+      format!("{error:?}").contains("NAR nesting too deep"),
+      "unexpected error: {error:?}"
+    );
+  }
 
   #[test]
   fn hash_matches_sha256_hex() {
