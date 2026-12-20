@@ -54,6 +54,10 @@ jobs:
             binary: circus-queue-runner
             os: ubuntu-latest
             suffix: queue-runner-linux-amd64
+          - package: circus-remote-cache
+            binary: circus-remote-cache
+            os: ubuntu-latest
+            suffix: remote-cache-linux-amd64
           - package: circus-agent
             binary: circus-agent
             os: ubuntu-latest
@@ -97,6 +101,10 @@ jobs:
             binary: circus-queue-runner
             os: ubuntu-26.04-arm
             suffix: queue-runner-linux-arm64
+          - package: circus-remote-cache
+            binary: circus-remote-cache
+            os: ubuntu-26.04-arm
+            suffix: remote-cache-linux-arm64
           - package: circus-agent
             binary: circus-agent
             os: ubuntu-26.04-arm

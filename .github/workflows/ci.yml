@@ -112,8 +112,8 @@ jobs:
       build: true
       build-command: >-
         nix build .#circus-agent-static .#circus-server .#circus-cli
-        .#circus-queue-runner .#circus-evaluator .#circus-agent
-        .#ci-cargo-artifacts -L --no-link
+        .#circus-queue-runner .#circus-evaluator .#circus-remote-cache
+        .#circus-agent .#ci-cargo-artifacts -L --no-link
       cache: true
       cache-save: true
       cache-hash-files: |

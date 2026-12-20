@@ -1024,6 +1024,7 @@ The flake exposes one package per binary:
 nix build .#circus-server
 nix build .#circus-evaluator
 nix build .#circus-queue-runner
+nix build .#circus-remote-cache
 nix build .#circus-cli
 nix build .#circus-agent
 ```
@@ -1034,6 +1035,7 @@ For local source builds without Nix packaging, use Cargo package names:
 cargo build -p circus-server
 cargo build -p circus-evaluator
 cargo build -p circus-queue-runner
+cargo build -p circus-remote-cache
 cargo build -p circus-cli
 cargo build -p circus-agent
 ```
