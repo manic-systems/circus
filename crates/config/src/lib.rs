@@ -600,6 +600,64 @@ unsupported_timeout = "2h 30m"
       Some(Duration::from_mins(150))
     );
   }
+
+  #[test]
+  fn remote_cache_validation_rejects_invalid_and_accepts_valid() {
+    let valid_instance = || {
+      RemoteCacheInstance {
+        name:          "main".into(),
+        cas_max_bytes: 1024,
+        ac_max_bytes:  512,
+      }
+    };
+    let valid_listener = || {
+      RemoteCacheListener {
+        bind:      "127.0.0.1:50051".into(),
+        writable:  true,
+        tls:       None,
+        instances: vec!["main".into()],
+      }
+    };
+
+    // Default (empty) is invalid when validated directly, though
+    // Config::default remains valid for other services.
+    assert!(RemoteCacheConfig::default().validate().is_err());
+
+    let mut cfg = RemoteCacheConfig {
+      instances: vec![valid_instance()],
+      listeners: vec![valid_listener()],
+      ..RemoteCacheConfig::default()
+    };
+    assert!(cfg.validate().is_ok());
+
+    // Invalid instance names (path traversal / empty)
+    for bad in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+      cfg.instances = vec![RemoteCacheInstance {
+        name: bad.into(),
+        ..valid_instance()
+      }];
+      assert!(cfg.validate().is_err(), "expected {bad:?} to be rejected");
+    }
+
+    // Duplicate instance names
+    cfg.instances = vec![valid_instance(), valid_instance()];
+    assert!(cfg.validate().is_err());
+
+    // Zero budget
+    cfg.instances = vec![RemoteCacheInstance {
+      cas_max_bytes: 0,
+      ..valid_instance()
+    }];
+    assert!(cfg.validate().is_err());
+
+    // Unknown instance referenced by listener
+    cfg.instances = vec![valid_instance()];
+    cfg.listeners = vec![RemoteCacheListener {
+      instances: vec!["missing".into()],
+      ..valid_listener()
+    }];
+    assert!(cfg.validate().is_err());
+  }
 }
 
 #[cfg(test)]
