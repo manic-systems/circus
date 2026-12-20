@@ -869,8 +869,8 @@ branch or tag settings; pull/merge requests match against the target branch.
 
 #### Example: GitHub repository
 
-This example connects an existing Circus project to GitHub for pushes to
-`main` and pull requests targeting `main`. Prerequisites:
+This example connects an existing Circus project to GitHub for pushes to `main`
+and pull requests targeting `main`. Prerequisites:
 
 - Make Circus reachable from GitHub over HTTPS.
 - Configure `server.webhook_secret_encryption_key` (or its `_file` variant) on
@@ -887,6 +887,7 @@ This example connects an existing Circus project to GitHub for pushes to
    your own values; `openssl` generates a fresh shared secret:
 
    ```bash
+   # Register a GitHub webhook with a freshly generated shared secret
    $ CIRCUS_URL='https://ci.example.org'
    $ PROJECT_ID='00000000-0000-0000-0000-000000000001'
    $ WEBHOOK_SECRET="$(openssl rand -hex 32)"
