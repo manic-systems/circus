@@ -27,6 +27,7 @@ pub enum Code {
   PermissionDenied   = 7,
   ResourceExhausted  = 8,
   FailedPrecondition = 9,
+  OutOfRange         = 11,
   Unimplemented      = 12,
   Internal           = 13,
 }
@@ -65,6 +66,10 @@ impl Status {
     Self::new(Code::FailedPrecondition, message)
   }
 
+  pub fn out_of_range(message: impl Display) -> Self {
+    Self::new(Code::OutOfRange, message)
+  }
+
   pub fn unimplemented(message: impl Display) -> Self {
     Self::new(Code::Unimplemented, message)
   }
@@ -85,9 +90,12 @@ impl Status {
     let mut trailers = HeaderMap::new();
     trailers.insert("grpc-status", HeaderValue::from(self.code as i32));
 
-    let message = utf8_percent_encode(&self.message, GRPC_MESSAGE).to_string();
-    if let Ok(message) = HeaderValue::from_str(&message) {
-      trailers.insert("grpc-message", message);
+    if !self.message.is_empty() {
+      let message =
+        utf8_percent_encode(&self.message, GRPC_MESSAGE).to_string();
+      if let Ok(message) = HeaderValue::from_str(&message) {
+        trailers.insert("grpc-message", message);
+      }
     }
 
     trailers

@@ -425,6 +425,7 @@ pub struct UploadResource(pub BlobResource);
 /// The segments before `blobs` or `compressed-blobs/zstd`, and the rest.
 fn split_resource(
   name: &str,
+  allow_trailing: bool,
 ) -> Result<(Vec<&str>, Digest, Compressor), Status> {
   let malformed =
     || Status::invalid_argument(format!("bad resource name {name:?}"));
@@ -442,10 +443,20 @@ fn split_resource(
     _ => return Err(malformed()),
   };
 
-  let (function, hash, size) = match tail {
-    [function, hash, size] => (function.parse()?, hash, size),
-    [hash, size] => (DigestFunction::Sha256, hash, size),
-    _ => return Err(malformed()),
+  let (function, hash, size) = if allow_trailing {
+    match tail {
+      [function, hash, size, ..] if function.len() != 64 => {
+        (function.parse()?, *hash, *size)
+      },
+      [hash, size, ..] => (DigestFunction::Sha256, *hash, *size),
+      _ => return Err(malformed()),
+    }
+  } else {
+    match tail {
+      [function, hash, size] => (function.parse()?, *hash, *size),
+      [hash, size] => (DigestFunction::Sha256, *hash, *size),
+      _ => return Err(malformed()),
+    }
   };
 
   let digest = Digest {
@@ -461,7 +472,7 @@ impl FromStr for BlobResource {
   type Err = Status;
 
   fn from_str(name: &str) -> Result<Self, Status> {
-    let (prefix, digest, compressor) = split_resource(name)?;
+    let (prefix, digest, compressor) = split_resource(name, false)?;
 
     Ok(Self {
       instance: prefix.join("/"),
@@ -475,13 +486,18 @@ impl FromStr for UploadResource {
   type Err = Status;
 
   fn from_str(name: &str) -> Result<Self, Status> {
-    let (prefix, digest, compressor) = split_resource(name)?;
+    let (prefix, digest, compressor) = split_resource(name, true)?;
 
-    let [instance @ .., "uploads", _] = prefix.as_slice() else {
+    let [instance @ .., "uploads", uuid] = prefix.as_slice() else {
       return Err(Status::invalid_argument(format!(
         "bad upload resource name {name:?}"
       )));
     };
+    if uuid.is_empty() {
+      return Err(Status::invalid_argument(format!(
+        "bad upload resource name {name:?}"
+      )));
+    }
 
     Ok(Self(BlobResource {
       instance: instance.join("/"),
@@ -617,6 +633,15 @@ impl QueryWriteStatusResponse {
   pub fn complete(size: u64) -> Self {
     Self {
       committed_size: wire_size(size),
+      complete:       true,
+    }
+  }
+
+  /// What a compressed upload status query answers when the blob is already
+  /// present.
+  pub const fn already_present() -> Self {
+    Self {
+      committed_size: -1,
       complete:       true,
     }
   }
@@ -799,5 +824,63 @@ impl ServerCapabilities {
       low_api_version:    version(0),
       high_api_version:   version(3),
     }
+  }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parse_blob_and_upload_resources() {
+    let hash = DigestFunction::Sha256.hash(b"abc");
+    let b3 = DigestFunction::Blake3.hash(b"abc");
+
+    let r: BlobResource = format!("main/blobs/{hash}/3").parse().unwrap();
+    assert_eq!(r.instance, "main");
+    assert_eq!(r.compressor, Compressor::Identity);
+    assert_eq!(r.digest.function, DigestFunction::Sha256);
+    assert_eq!(r.digest.hash, hash);
+    assert_eq!(r.digest.size, 3);
+
+    let r: BlobResource = format!("main/compressed-blobs/zstd/blake3/{b3}/3")
+      .parse()
+      .unwrap();
+    assert_eq!(r.instance, "main");
+    assert_eq!(r.compressor, Compressor::Zstd);
+    assert_eq!(r.digest.function, DigestFunction::Blake3);
+    assert_eq!(r.digest.hash, b3);
+    assert_eq!(r.digest.size, 3);
+
+    // Upload with optional trailing metadata segments.
+    let u: UploadResource =
+      format!("main/uploads/uuid-1/blobs/{hash}/3/optional/meta")
+        .parse()
+        .unwrap();
+    assert_eq!(u.0.instance, "main");
+    assert_eq!(u.0.digest.function, DigestFunction::Sha256);
+    assert_eq!(u.0.digest.size, 3);
+
+    let u: UploadResource =
+      format!("main/uploads/uuid-1/compressed-blobs/zstd/blake3/{b3}/3/extra")
+        .parse()
+        .unwrap();
+    assert_eq!(u.0.instance, "main");
+    assert_eq!(u.0.compressor, Compressor::Zstd);
+    assert_eq!(u.0.digest.function, DigestFunction::Blake3);
+    assert_eq!(u.0.digest.size, 3);
+
+    // Reject empty UUID and malformed resources.
+    assert!(
+      format!("main/uploads//blobs/{hash}/3")
+        .parse::<UploadResource>()
+        .is_err()
+    );
+    assert!(
+      format!("main/blobs/{hash}/3/extra")
+        .parse::<BlobResource>()
+        .is_err()
+    );
   }
 }
