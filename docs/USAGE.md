@@ -371,6 +371,24 @@ On a fresh installation there are no users or API keys yet. You need an admin
 account and an admin API key before you can use `circusctl admin` commands or
 the admin dashboard.
 
+Several other secrets exist in a full deployment, depending on which features
+you enable. Most of them are independent and only needed if you turn on that
+feature:
+
+<!--markdownlint-disable MD013-->
+
+| Secret                                       | When needed                          | How to generate / note                                                                                |
+| -------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| Admin password (`password_file`)             | Local dashboard login                | Any strong password. Optional if you only use SSO or API keys.                                        |
+| Admin API key (`key_file`)                   | `circusctl admin` and `/api/v1`      | `printf 'circus_%s\n' "$(openssl rand -hex 32)"`. This is HTTP only.                                  |
+| `server.webhook_secret_encryption_key_file`  | Forge webhooks & notification queues | Random string (`openssl rand -hex 32`). Encrypts stored webhook secrets and queued retry payloads.    |
+| Queue-runner TLS cert & key                  | Distributed agents over RPC          | Required when `auth_tokens`, `join_tokens`, or `oidc` are configured on the runner                    |
+| Agent `joinTokenFile` **or** `authTokenFile` | Distributed `circus-agent` hosts     | Pick **one**, not both; `openssl rand -hex 32` (see [Build Agents](#build-agents) for the difference) |
+| S3 credentials                               | Agent NAR uploads to S3              | Credentials for your S3-compatible bucket under `cache_upload.s3`                                     |
+| Binary cache signing key                     | Signed Nix binary cache              | Generated with `nix-store --generate-binary-cache-key` (see [INSTALL.md](./INSTALL.md))               |
+
+<!--markdownlint-enable MD013-->
+
 ### With the NixOS module
 
 Set `declarative.users` and `declarative.api_keys` in the NixOS config. The
@@ -464,8 +482,10 @@ Once you have an admin API key, subsequent users and keys are managed with
 
 ### API Keys
 
-API keys authenticate API and `circusctl` requests. Keys are stored hashed; the
-cleartext key is only shown when created.
+API keys authenticate HTTP API and `circusctl` requests. They are separate from
+`circus-agent` RPC tokens (`auth_token` / `join_token`) and from
+`server.webhook_secret_encryption_key`. Keys are stored hashed; the cleartext
+key is only shown when created.
 
 ```bash
 # List app api-keys via administration CLI
@@ -729,6 +749,44 @@ $ curl -X POST -H "Authorization: Bearer $CIRCUS_API_KEY" \
 
 Circus dispatches distributed builds to persistent `circus-agent` processes that
 connect to the queue-runner over Cap'n Proto RPC.
+
+#### Authenticating an agent (`joinTokenFile` vs `authTokenFile`)
+
+`services.circus-agent` takes **either** `joinTokenFile` **or** `authTokenFile`.
+They are two different ways to authenticate an agent to the queue-runner. Note
+that they are both are separate from HTTP API keys:
+
+- **Join token (`joinTokenFile` / `agent.join_token`):** A shared enrollment
+  secret configured under `[[queue_runner.rpc.join_tokens]]`. On first start,
+  the agent exchanges it for a runner-issued machine ID and session token, saved
+  to `<work_dir>/session` (mode `0600`). Subsequent connections use that session
+  identity. Prefer this for most deployments: you only generate and distribute
+  one token across your build hosts, with no per-host UUID to pre-provision.
+- **Static auth token (`authTokenFile` / `agent.auth_token`):** A per-agent
+  bearer token pinned under `[[queue_runner.rpc.auth_tokens]]` to a specific
+  `machine_id` and `name`. You generate one token and one UUID per host and
+  provision both before first start. Use this when you want every agent identity
+  explicitly listed in the runner configuration (or when passing an OIDC JWT for
+  ephemeral CI builders).
+
+Both kinds of token are generated the same way. The agent gets the raw token;
+the runner gets its SHA-256 hex digest **without a trailing newline**:
+
+```bash
+# Generate an agent token and its SHA-256 hash
+$ TOKEN="$(openssl rand -hex 32)"
+$ TOKEN_HASH="$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)"
+$ printf 'raw token (agent):  %s\n' "$TOKEN"
+$ printf 'token_hash (runner): %s\n' "$TOKEN_HASH"
+```
+
+Pass the raw token to the agent via `joinTokenFile` (or `authTokenFile` if using
+static tokens) and put `token_hash` in the matching
+`[[queue_runner.rpc.join_tokens]]` or `[[queue_runner.rpc.auth_tokens]]` entry
+on the runner. Use `printf '%s'` when hashing. A trailing newline produces a
+different hash and authentication will fail.
+
+#### Inspecting agent sessions
 
 Persistent agent sessions are visible through the admin API:
 
