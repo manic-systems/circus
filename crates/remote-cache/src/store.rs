@@ -128,6 +128,9 @@ impl Store {
         };
 
         let metadata = object.metadata()?;
+        if !metadata.is_file() {
+          continue;
+        }
         found.push((metadata.modified()?, key, metadata.len()));
       }
     }
@@ -237,7 +240,7 @@ impl Store {
     tokio::io::AsyncWriteExt::flush(&mut upload.file).await?;
     upload.file.sync_data().await?;
 
-    let Some(path) = upload.path.take() else {
+    let Some(path) = upload.path.as_deref() else {
       return Ok(());
     };
 
@@ -246,14 +249,16 @@ impl Store {
       tokio::fs::create_dir_all(shard).await?;
     }
 
-    tokio::fs::rename(&path, &target).await?;
+    tokio::fs::rename(path, &target).await?;
+    // Rename succeeded, so Drop should no longer delete the temp path.
+    upload.path = None;
 
     let evicted = {
       let mut index = self.lock();
       index.insert(key, size);
       index.shrink(self.budget)
     };
-    self.delete(&evicted);
+    self.delete_async(&evicted).await;
     Ok(())
   }
 
@@ -267,6 +272,16 @@ impl Store {
   fn delete(&self, keys: &[Key]) {
     for &key in keys {
       if let Err(error) = fs::remove_file(self.path(key))
+        && error.kind() != io::ErrorKind::NotFound
+      {
+        tracing::warn!(%key, dir = %self.dir.display(), "failed to evict: {error}");
+      }
+    }
+  }
+
+  async fn delete_async(&self, keys: &[Key]) {
+    for &key in keys {
+      if let Err(error) = tokio::fs::remove_file(self.path(key)).await
         && error.kind() != io::ErrorKind::NotFound
       {
         tracing::warn!(%key, dir = %self.dir.display(), "failed to evict: {error}");
@@ -304,5 +319,90 @@ async fn refresh_mtime(file: &File) {
     drop(tokio::task::spawn_blocking(move || {
       std_file.set_modified(SystemTime::now())
     }));
+  }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod tests {
+  use super::*;
+  use crate::digest::DigestFunction;
+
+  fn key(data: &[u8]) -> Key {
+    Key {
+      function: DigestFunction::Sha256,
+      hash:     DigestFunction::Sha256.hash(data),
+    }
+  }
+
+  #[tokio::test]
+  async fn write_read_and_lru_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().to_path_buf(), 10).unwrap();
+
+    let k1 = key(b"aaaa");
+    let k2 = key(b"bbbb");
+    let k3 = key(b"cccc");
+
+    store.write(k1, b"aaaa").await.unwrap();
+    store.write(k2, b"bbbb").await.unwrap();
+    // Touch k1 so k2 becomes least recently used.
+    store.touch(k1);
+    store.write(k3, b"cccc").await.unwrap();
+
+    assert_eq!(store.read(k1).await.unwrap().as_deref(), Some(&b"aaaa"[..]));
+    assert_eq!(store.read(k2).await.unwrap(), None);
+    assert_eq!(store.read(k3).await.unwrap().as_deref(), Some(&b"cccc"[..]));
+
+    let stats = store.stats();
+    assert_eq!(stats.bytes, 8);
+    assert_eq!(stats.objects, 2);
+    assert_eq!(stats.evictions, 1);
+    assert_eq!(stats.evicted_bytes, 4);
+  }
+
+  #[tokio::test]
+  async fn open_clears_tmp_and_reindexes_persisted_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let k1 = key(b"hello");
+    let k2 = key(b"world");
+
+    {
+      let store = Store::open(dir.path().to_path_buf(), 64).unwrap();
+      store.write(k1, b"hello").await.unwrap();
+      store.write(k2, b"world").await.unwrap();
+      // Leave a stray file in tmp/.
+      fs::write(dir.path().join("tmp/stray"), b"partial").unwrap();
+    }
+
+    let reopened = Store::open(dir.path().to_path_buf(), 64).unwrap();
+    assert!(!dir.path().join("tmp/stray").exists());
+    assert_eq!(reopened.size(k1), Some(5));
+    assert_eq!(reopened.size(k2), Some(5));
+    assert_eq!(
+      reopened.read(k1).await.unwrap().as_deref(),
+      Some(&b"hello"[..])
+    );
+  }
+
+  #[tokio::test]
+  async fn uncommitted_upload_is_removed_on_drop_and_missing_file_is_pruned() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().to_path_buf(), 64).unwrap();
+
+    let upload = store.upload().await.unwrap();
+    let tmp_path = upload.path.clone().unwrap();
+    assert!(tmp_path.exists());
+    drop(upload);
+    assert!(!tmp_path.exists());
+
+    let k = key(b"vanish");
+    store.write(k, b"vanish").await.unwrap();
+    assert_eq!(store.size(k), Some(6));
+
+    // Delete underlying file behind the store's back.
+    fs::remove_file(store.path(k)).unwrap();
+    assert_eq!(store.read(k).await.unwrap(), None);
+    assert_eq!(store.size(k), None);
   }
 }
