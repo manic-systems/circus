@@ -140,9 +140,10 @@ zeroize = "1.9.2"
 argon2 = "0.6.0"
 
 # In-house crates and Nix utilities
-cognos = "2.0.0"
-evix   = { version = "3.0.2", features = [ "flake" ] }
-medium = "0.1.0"
+cognos   = "2.0.0"
+evix     = { version = "3.0.2", features = [ "flake" ] }
+hallmark = { version = "1.2.0", features = [ "nar" ] }
+medium   = "0.1.0"
 
 # Workspace Clippy lints. All workspace crates must inherit them in individual
 # manifests for subcrates. The below list is a rather pedantic list of lints
