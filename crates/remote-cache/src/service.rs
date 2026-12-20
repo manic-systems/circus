@@ -291,6 +291,9 @@ impl Service {
     };
 
     if digest.is_empty_blob() {
+      if request.offset > 0 {
+        return Err(Status::out_of_range("read_offset is past the blob"));
+      }
       let frames = match zstd.as_mut() {
         None => vec![Ok(end(None))],
         Some(zstd) => {
@@ -316,7 +319,7 @@ impl Service {
       return Err(Status::not_found("stored blob has another size"));
     }
     if request.offset > length {
-      return Err(Status::invalid_argument("read_offset is past the blob"));
+      return Err(Status::out_of_range("read_offset is past the blob"));
     }
 
     let available = length - request.offset;
@@ -366,12 +369,12 @@ impl Service {
     &self,
     messages: &mut Messages,
   ) -> Result<Response<Body>, Status> {
+    self.deny_writes(messages).await?;
+
     let message = messages
       .next()
       .await?
       .ok_or_else(|| Status::invalid_argument("missing request message"))?;
-
-    self.deny_writes(messages).await?;
 
     let mut request = WriteRequest::try_from(message)?;
 
@@ -424,7 +427,7 @@ impl Service {
         )));
       }
 
-      received += request.data.len() as u64;
+      received = received.saturating_add(request.data.len() as u64);
 
       match decoder.as_mut() {
         None => sink.put(&request.data).await?,
@@ -484,7 +487,12 @@ impl Service {
       return Err(Status::not_found("no such upload"));
     }
 
-    let response = QueryWriteStatusResponse::complete(resource.digest.size);
+    let response = match resource.compressor {
+      Compressor::Identity => {
+        QueryWriteStatusResponse::complete(resource.digest.size)
+      },
+      Compressor::Zstd => QueryWriteStatusResponse::already_present(),
+    };
     Ok(reply(&response.encode_to_vec()))
   }
 
@@ -577,8 +585,7 @@ impl Service {
     let total = request
       .digests
       .iter()
-      .map(|digest| digest.size)
-      .sum::<u64>();
+      .fold(0_u64, |acc, digest| acc.saturating_add(digest.size));
 
     if total > MAX_BATCH_TOTAL_SIZE {
       return Err(Status::invalid_argument(format!(
@@ -650,7 +657,7 @@ struct Sink {
 
 impl Sink {
   async fn put(&mut self, data: &[u8]) -> Result<(), Status> {
-    self.written += data.len() as u64;
+    self.written = self.written.saturating_add(data.len() as u64);
     if self.written > self.limit {
       return Err(Status::invalid_argument("upload is larger than its digest"));
     }
@@ -680,5 +687,468 @@ fn decompress(
           Status::invalid_argument(format!("corrupt zstd blob: {error}"))
         })
     },
+  }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests")]
+mod tests {
+  use std::collections::HashMap;
+
+  use bytes::BytesMut;
+  use http_body_util::{BodyExt as _, Full};
+  use hyper_util::rt::{TokioExecutor, TokioIo};
+  use prost::Message;
+
+  use super::*;
+  use crate::digest::DigestFunction;
+
+  #[derive(Message)]
+  struct TestDigest {
+    #[prost(string, tag = "1")]
+    hash:       String,
+    #[prost(int64, tag = "2")]
+    size_bytes: i64,
+  }
+
+  #[derive(Message)]
+  struct TestWriteRequest {
+    #[prost(string, tag = "1")]
+    resource_name: String,
+    #[prost(int64, tag = "2")]
+    write_offset:  i64,
+    #[prost(bool, tag = "3")]
+    finish_write:  bool,
+    #[prost(bytes = "bytes", tag = "10")]
+    data:          Bytes,
+  }
+
+  #[derive(Message)]
+  struct TestWriteResponse {
+    #[prost(int64, tag = "1")]
+    committed_size: i64,
+  }
+
+  #[derive(Message)]
+  struct TestReadRequest {
+    #[prost(string, tag = "1")]
+    resource_name: String,
+    #[prost(int64, tag = "2")]
+    read_offset:   i64,
+    #[prost(int64, tag = "3")]
+    read_limit:    i64,
+  }
+
+  #[derive(Message)]
+  struct TestQueryWriteStatusResponse {
+    #[prost(int64, tag = "1")]
+    committed_size: i64,
+    #[prost(bool, tag = "2")]
+    complete:       bool,
+  }
+
+  #[derive(Message)]
+  struct TestFindMissingBlobsRequest {
+    #[prost(string, tag = "1")]
+    instance_name:   String,
+    #[prost(message, repeated, tag = "2")]
+    blob_digests:    Vec<TestDigest>,
+    #[prost(int32, tag = "3")]
+    digest_function: i32,
+  }
+
+  #[derive(Message)]
+  struct TestFindMissingBlobsResponse {
+    #[prost(message, repeated, tag = "2")]
+    missing_blob_digests: Vec<TestDigest>,
+  }
+
+  #[derive(Message)]
+  struct TestBatchReadBlobsRequest {
+    #[prost(string, tag = "1")]
+    instance_name:          String,
+    #[prost(message, repeated, tag = "2")]
+    digests:                Vec<TestDigest>,
+    #[prost(int32, repeated, tag = "3")]
+    acceptable_compressors: Vec<i32>,
+    #[prost(int32, tag = "4")]
+    digest_function:        i32,
+  }
+
+  #[derive(Message)]
+  struct TestOutputFile {
+    #[prost(message, optional, tag = "2")]
+    digest: Option<TestDigest>,
+  }
+
+  #[derive(Message)]
+  struct TestActionResult {
+    #[prost(message, repeated, tag = "2")]
+    output_files: Vec<TestOutputFile>,
+  }
+
+  #[derive(Message)]
+  struct TestGetActionResultRequest {
+    #[prost(string, tag = "1")]
+    instance_name:   String,
+    #[prost(message, optional, tag = "2")]
+    action_digest:   Option<TestDigest>,
+    #[prost(int32, tag = "6")]
+    digest_function: i32,
+  }
+
+  #[derive(Message)]
+  struct TestUpdateActionResultRequest {
+    #[prost(string, tag = "1")]
+    instance_name:   String,
+    #[prost(message, optional, tag = "2")]
+    action_digest:   Option<TestDigest>,
+    #[prost(bytes = "bytes", tag = "3")]
+    action_result:   Bytes,
+    #[prost(int32, tag = "5")]
+    digest_function: i32,
+  }
+
+  struct Client {
+    sender: hyper::client::conn::http2::SendRequest<Full<Bytes>>,
+  }
+
+  impl Client {
+    async fn connect(service: Arc<Service>) -> Self {
+      let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+      tokio::spawn(crate::serve(server_io, service));
+
+      let (sender, conn) = hyper::client::conn::http2::handshake(
+        TokioExecutor::new(),
+        TokioIo::new(client_io),
+      )
+      .await
+      .unwrap();
+      tokio::spawn(async move {
+        let _ = conn.await;
+      });
+      Self { sender }
+    }
+
+    async fn call(
+      &mut self,
+      path: &str,
+      messages: &[Vec<u8>],
+    ) -> (i32, Vec<Bytes>) {
+      let mut body = BytesMut::new();
+      for msg in messages {
+        body.extend_from_slice(&frame(msg));
+      }
+      let req = Request::post(format!("http://localhost{path}"))
+        .header("content-type", "application/grpc")
+        .body(Full::new(body.freeze()))
+        .unwrap();
+
+      let resp = self.sender.send_request(req).await.unwrap();
+      let header_status = resp
+        .headers()
+        .get("grpc-status")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i32>().ok());
+
+      let collected = resp.into_body().collect().await.unwrap();
+      let trailer_status = collected
+        .trailers()
+        .and_then(|t| t.get("grpc-status"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i32>().ok());
+
+      let status = trailer_status.or(header_status).unwrap();
+      let mut raw = collected.to_bytes();
+      let mut out = Vec::new();
+      while raw.len() >= 5 {
+        let len = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
+        raw = raw.slice(5..);
+        out.push(raw.slice(..len));
+        raw = raw.slice(len..);
+      }
+      (status, out)
+    }
+  }
+
+  fn make_service(
+    dir: &std::path::Path,
+    cas_budget: u64,
+    ac_budget: u64,
+    writable: bool,
+  ) -> Arc<Service> {
+    let instance = Arc::new(Instance {
+      cas:     Store::open(dir.join("cas"), cas_budget).unwrap(),
+      ac:      Store::open(dir.join("ac"), ac_budget).unwrap(),
+      metrics: Counters::default(),
+    });
+    Arc::new(Service {
+      instances: HashMap::from([("main".to_owned(), instance)]),
+      writable,
+    })
+  }
+
+  #[tokio::test]
+  async fn bytestream_zstd_and_identity_roundtrip_and_query_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = make_service(dir.path(), 1 << 20, 1 << 20, true);
+    let mut client = Client::connect(service).await;
+
+    let payload = b"hello remote cache world! ".repeat(200);
+    let hash = DigestFunction::Blake3.hash(&payload).to_string();
+    let compressed =
+      zstd::bulk::compress(&payload, zstd::DEFAULT_COMPRESSION_LEVEL).unwrap();
+    let upload_name = format!(
+      "main/uploads/u1/compressed-blobs/zstd/blake3/{hash}/{}/meta",
+      payload.len()
+    );
+
+    // Upload in two chunks.
+    let mid = compressed.len() / 2;
+    let req1 = TestWriteRequest {
+      resource_name: upload_name.clone(),
+      write_offset:  0,
+      finish_write:  false,
+      data:          Bytes::copy_from_slice(&compressed[..mid]),
+    }
+    .encode_to_vec();
+    let req2 = TestWriteRequest {
+      resource_name: String::new(),
+      write_offset:  mid as i64,
+      finish_write:  true,
+      data:          Bytes::copy_from_slice(&compressed[mid..]),
+    }
+    .encode_to_vec();
+
+    let (status, replies) = client
+      .call("/google.bytestream.ByteStream/Write", &[req1, req2])
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+    let write_resp = TestWriteResponse::decode(replies[0].clone()).unwrap();
+    assert_eq!(write_resp.committed_size, compressed.len() as i64);
+
+    // QueryWriteStatus for compressed upload returns -1 and complete = true.
+    let qreq = TestReadRequest {
+      resource_name: upload_name,
+      read_offset:   0,
+      read_limit:    0,
+    }
+    .encode_to_vec();
+    let (status, replies) = client
+      .call("/google.bytestream.ByteStream/QueryWriteStatus", &[qreq])
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+    let qresp =
+      TestQueryWriteStatusResponse::decode(replies[0].clone()).unwrap();
+    assert_eq!(qresp.committed_size, -1);
+    assert!(qresp.complete);
+
+    // Read back uncompressed slice with offset and limit.
+    let rreq = TestReadRequest {
+      resource_name: format!("main/blobs/blake3/{hash}/{}", payload.len()),
+      read_offset:   6,
+      read_limit:    12,
+    }
+    .encode_to_vec();
+    let (status, replies) = client
+      .call("/google.bytestream.ByteStream/Read", &[rreq])
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+    let rresp = ReadResponse::decode(replies[0].clone()).unwrap();
+    assert_eq!(&rresp.data[..], &payload[6..18]);
+
+    // Reading past the end returns OUT_OF_RANGE.
+    let oob = TestReadRequest {
+      resource_name: format!("main/blobs/blake3/{hash}/{}", payload.len()),
+      read_offset:   payload.len() as i64 + 1,
+      read_limit:    0,
+    }
+    .encode_to_vec();
+    let (status, _) = client
+      .call("/google.bytestream.ByteStream/Read", &[oob])
+      .await;
+    assert_eq!(status, Code::OutOfRange as i32);
+  }
+
+  #[tokio::test]
+  async fn action_cache_requires_cas_blobs_and_invalidates_on_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    // Small CAS budget so a second blob evicts the first.
+    let service = make_service(dir.path(), 10, 1024, true);
+    let mut client = Client::connect(Arc::clone(&service)).await;
+
+    let blob1 = b"123456";
+    let d1 = TestDigest {
+      hash:       DigestFunction::Sha256.hash(blob1).to_string(),
+      size_bytes: blob1.len() as i64,
+    };
+    let action_digest = TestDigest {
+      hash:       DigestFunction::Sha256.hash(b"action").to_string(),
+      size_bytes: 6,
+    };
+    let ar_bytes = TestActionResult {
+      output_files: vec![TestOutputFile {
+        digest: Some(TestDigest {
+          hash:       d1.hash.clone(),
+          size_bytes: d1.size_bytes,
+        }),
+      }],
+    }
+    .encode_to_vec();
+
+    // UpdateActionResult fails before blob1 is in CAS.
+    let update = TestUpdateActionResultRequest {
+      instance_name:   "main".into(),
+      action_digest:   Some(TestDigest {
+        hash:       action_digest.hash.clone(),
+        size_bytes: action_digest.size_bytes,
+      }),
+      action_result:   Bytes::from(ar_bytes.clone()),
+      digest_function: 1,
+    }
+    .encode_to_vec();
+    let (status, _) = client
+      .call(
+        "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult",
+        std::slice::from_ref(&update),
+      )
+      .await;
+    assert_eq!(status, Code::FailedPrecondition as i32);
+
+    // Store blob1, then UpdateActionResult and GetActionResult succeed.
+    let wreq = TestWriteRequest {
+      resource_name: format!(
+        "main/uploads/u1/blobs/{}/{}",
+        d1.hash, d1.size_bytes
+      ),
+      write_offset:  0,
+      finish_write:  true,
+      data:          Bytes::from_static(blob1),
+    }
+    .encode_to_vec();
+    let (status, _) = client
+      .call("/google.bytestream.ByteStream/Write", &[wreq])
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+
+    let (status, _) = client
+      .call(
+        "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult",
+        &[update],
+      )
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+
+    let get = TestGetActionResultRequest {
+      instance_name:   "main".into(),
+      action_digest:   Some(action_digest),
+      digest_function: 1,
+    }
+    .encode_to_vec();
+    let (status, replies) = client
+      .call(
+        "/build.bazel.remote.execution.v2.ActionCache/GetActionResult",
+        std::slice::from_ref(&get),
+      )
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+    assert_eq!(replies[0].as_ref(), ar_bytes.as_slice());
+
+    // Upload a second 6-byte blob to evict blob1 (budget = 10).
+    let blob2 = b"abcdef";
+    let wreq2 = TestWriteRequest {
+      resource_name: format!(
+        "main/uploads/u2/blobs/{}/6",
+        DigestFunction::Sha256.hash(blob2)
+      ),
+      write_offset:  0,
+      finish_write:  true,
+      data:          Bytes::from_static(blob2),
+    }
+    .encode_to_vec();
+    let (status, _) = client
+      .call("/google.bytestream.ByteStream/Write", &[wreq2])
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+
+    // GetActionResult now returns NOT_FOUND because blob1 was evicted.
+    let (status, _) = client
+      .call(
+        "/build.bazel.remote.execution.v2.ActionCache/GetActionResult",
+        &[get],
+      )
+      .await;
+    assert_eq!(status, Code::NotFound as i32);
+  }
+
+  #[tokio::test]
+  async fn readonly_denies_writes_and_batch_read_guards_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = make_service(dir.path(), 1024, 1024, false);
+    let mut client = Client::connect(service).await;
+
+    let wreq = TestWriteRequest {
+      resource_name: format!(
+        "main/uploads/u1/blobs/{}/1",
+        DigestFunction::Sha256.hash(b"a")
+      ),
+      write_offset:  0,
+      finish_write:  true,
+      data:          Bytes::from_static(b"a"),
+    }
+    .encode_to_vec();
+    let (status, _) = client
+      .call("/google.bytestream.ByteStream/Write", &[wreq])
+      .await;
+    assert_eq!(status, Code::PermissionDenied as i32);
+
+    // FindMissingBlobs treats the empty blob as present.
+    let empty_hash = DigestFunction::Sha256.hash(&[]).to_string();
+    let fmb = TestFindMissingBlobsRequest {
+      instance_name:   "main".into(),
+      blob_digests:    vec![TestDigest {
+        hash:       empty_hash.clone(),
+        size_bytes: 0,
+      }],
+      digest_function: 1,
+    }
+    .encode_to_vec();
+    let (status, replies) = client
+      .call(
+        "/build.bazel.remote.execution.v2.ContentAddressableStorage/\
+         FindMissingBlobs",
+        &[fmb],
+      )
+      .await;
+    assert_eq!(status, Code::Ok as i32);
+    let fmb_resp =
+      TestFindMissingBlobsResponse::decode(replies[0].clone()).unwrap();
+    assert!(fmb_resp.missing_blob_digests.is_empty());
+
+    // BatchReadBlobs with huge sizes must not overflow or panic.
+    let overflow = TestBatchReadBlobsRequest {
+      instance_name:          "main".into(),
+      digests:                vec![
+        TestDigest {
+          hash:       empty_hash.clone(),
+          size_bytes: i64::MAX,
+        },
+        TestDigest {
+          hash:       empty_hash,
+          size_bytes: i64::MAX,
+        },
+      ],
+      acceptable_compressors: vec![],
+      digest_function:        1,
+    }
+    .encode_to_vec();
+    let (status, _) = client
+      .call(
+        "/build.bazel.remote.execution.v2.ContentAddressableStorage/\
+         BatchReadBlobs",
+        &[overflow],
+      )
+      .await;
+    assert_eq!(status, Code::InvalidArgument as i32);
   }
 }
