@@ -437,7 +437,7 @@
 
   serverFiles =
     serviceFiles "circus-server"
-    ((builtins.removeAttrs cfg.settings ["notifications" "queue_runner"])
+    ((builtins.removeAttrs cfg.settings ["notifications" "queue_runner" "remote_cache"])
       // {
         cache = builtins.removeAttrs cfg.settings.cache ["secret_key_file"];
         signing = builtins.removeAttrs cfg.settings.signing ["key_file"];
@@ -459,7 +459,7 @@
   };
   runnerFiles =
     serviceFiles "circus-queue-runner"
-    ((builtins.removeAttrs cfg.settings ["ui" "oauth" "declarative" "evaluator"])
+    ((builtins.removeAttrs cfg.settings ["ui" "oauth" "declarative" "evaluator" "remote_cache"])
       // {server = notificationSecrets;});
   remoteCacheFiles = serviceFiles "circus-remote-cache" {
     remote_cache = cfg.settings.remote_cache or {};
@@ -468,6 +468,7 @@
 
   logDirectory = cfg.settings.logs.log_dir;
   evaluatorDirectory = cfg.settings.evaluator.work_dir;
+  remoteCacheDirectory = cfg.settings.remote_cache.root or "/var/lib/circus/remote-cache";
 
   evaluatorSsh = cfg.evaluator.ssh;
   evaluatorSshEnabled = evaluatorSsh.privateKeyFile != null || evaluatorSsh.encryptedPrivateKeyFile != null;
@@ -785,6 +786,14 @@ in {
             mode = "0755";
           };
         })
+
+        (mkIf cfg.remoteCache.enable {
+          "${remoteCacheDirectory}".d = {
+            user = "circus";
+            group = "circus";
+            mode = "0750";
+          };
+        })
       ];
 
       services = {
@@ -933,7 +942,9 @@ in {
             User = "circus";
             Group = "circus";
             StateDirectory = "circus";
+            StateDirectoryMode = "0711";
             WorkingDirectory = "/var/lib/circus";
+            ReadWritePaths = [remoteCacheDirectory];
             LoadCredential = remoteCacheFiles.credentials;
             BindReadOnlyPaths = optional (remoteCacheFiles.credentials != []) "%d:/run/circus-credentials";
             # A busy CAS keeps many uploads and reads open at once.
