@@ -13,6 +13,7 @@ dashmap.workspace             = true
 data-encoding.workspace       = true
 futures.workspace             = true
 getrandom.workspace           = true
+hallmark.workspace            = true
 hmac.workspace                = true
 jiff.workspace                = true
 misstep.workspace             = true
@@ -41,7 +42,6 @@ url.workspace                 = true
 uuid.workspace                = true
 
 # Our crates
-circus-binary-cache.workspace = true
 circus-common.workspace       = true
 circus-config.workspace       = true
 circus-http.workspace         = true

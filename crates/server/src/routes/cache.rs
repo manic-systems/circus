@@ -1,6 +1,4 @@
 use std::{
-  collections::BTreeSet,
-  num::NonZero,
   path::{self, PathBuf},
   time::Duration,
 };
@@ -13,26 +11,16 @@ use axum::{
   response::{IntoResponse, Response},
   routing::get,
 };
-use circus_binary_cache::{
-  ContentAddress,
-  Hash,
-  HashFormat as _,
-  NarByteStream,
-  NarHash,
-  PublicKey,
-  Signature,
-  StoreDir,
-  StorePath,
-  StorePathHash,
-  UnkeyedValidPathInfo,
-  ValidPathInfo,
-  build_narinfo,
-  fmt::Any as AnyHashFmt,
-  format_narinfo_txt,
-};
 use circus_common::{
   PgPool,
   repo::{cache::PersistedNarinfoSig, narinfo_cache::NarStorage},
+};
+use hallmark::{
+  hash::Hash,
+  narinfo::{self, Compression, Signature},
+  nixbase32,
+  sign::PublicKey,
+  store_path::{ContentAddress, ENCODED_DIGEST_SIZE, StoreDir, StorePath},
 };
 use serde::Deserialize;
 use tokio_rusqlite::{
@@ -48,15 +36,65 @@ const S3_GET_PRESIGN_EXPIRY: Duration = Duration::from_hours(1);
 const MAX_NAR_OBJECT_NAME_LEN: usize = 512;
 
 struct ValidPathRow {
-  id:                i64,
-  path:              String,
-  nar_hash:          String,
-  registration_time: i64,
-  deriver:           Option<String>,
-  nar_size:          Option<i64>,
-  ultimate:          Option<i32>,
-  sigs:              Option<String>,
-  ca:                Option<String>,
+  id:       i64,
+  path:     String,
+  nar_hash: String,
+  deriver:  Option<String>,
+  nar_size: Option<i64>,
+  sigs:     Option<String>,
+  ca:       Option<String>,
+}
+
+/// A local store path's metadata, as recorded in the Nix store DB.
+struct LocalPathInfo {
+  path:       StorePath,
+  deriver:    Option<StorePath>,
+  /// Always SHA-256.
+  nar_hash:   Hash,
+  nar_size:   u64,
+  /// Sorted and deduplicated, as Nix emits them.
+  references: Vec<StorePath>,
+  /// Sorted by key name, then bytes, and deduplicated.
+  signatures: Vec<Signature>,
+  ca:         Option<LocalCa>,
+}
+
+/// A local store path's content address. `hallmark 1.2.0` has no MD5
+/// algorithm, so MD5 CAs from the Nix store DB are kept as raw strings.
+enum LocalCa {
+  Hallmark(ContentAddress),
+  Md5(String),
+}
+
+impl LocalCa {
+  fn parse(raw: &str) -> Option<Self> {
+    if let Ok(ca) = raw.parse::<ContentAddress>() {
+      return Some(Self::Hallmark(ca));
+    }
+    let (prefix, digest) = if let Some(digest) = raw.strip_prefix("fixed:md5:")
+    {
+      ("fixed:md5:", digest)
+    } else {
+      ("fixed:r:md5:", raw.strip_prefix("fixed:r:md5:")?)
+    };
+    if digest.chars().any(char::is_control) {
+      return None;
+    }
+    let bytes =
+      if digest.len() == 32 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        data_encoding::HEXLOWER_PERMISSIVE
+          .decode(digest.as_bytes())
+          .ok()?
+      } else if digest.len() == nixbase32::encode_len(16) {
+        nixbase32::decode(digest.as_bytes()).ok()?
+      } else {
+        return None;
+      };
+    if bytes.len() != 16 {
+      return None;
+    }
+    Some(Self::Md5(format!("{prefix}{}", nixbase32::encode(&bytes))))
+  }
 }
 
 #[derive(Deserialize)]
@@ -116,12 +154,6 @@ async fn project_cache_settings(
     enabled:    project.cache_enabled,
     cache_name: project_name.to_owned(),
   })
-}
-
-fn cache_data_error(error: impl std::fmt::Display) -> ApiError {
-  ApiError(circus_common::CiError::Internal(format!(
-    "invalid Nix store cache data: {error}"
-  )))
 }
 
 /// The local Nix store DB is sqlite, so its errors cannot flow through
@@ -232,10 +264,12 @@ async fn query_binary_cache_path_info(
   hash: &str,
   store_dir: &StoreDir,
   nix_store_db: &SqliteConnection,
-) -> Result<Option<ValidPathInfo>, ApiError> {
-  let Ok(hash) = StorePathHash::decode_digest(hash.as_bytes()) else {
+) -> Result<Option<LocalPathInfo>, ApiError> {
+  if hash.len() != ENCODED_DIGEST_SIZE
+    || nixbase32::decode(hash.as_bytes()).is_err()
+  {
     return Ok(None);
-  };
+  }
   let prefix = format!("{store_dir}/{hash}");
   let query_prefix = prefix.clone();
 
@@ -244,21 +278,18 @@ async fn query_binary_cache_path_info(
       move |conn| -> rusqlite::Result<Option<(ValidPathRow, Vec<String>)>> {
         let row = conn
           .query_row(
-            "SELECT id, path, hash, registrationTime, deriver, narSize, \
-             ultimate, sigs, ca FROM ValidPaths WHERE path >= ?1 ORDER BY \
-             path ASC LIMIT 1",
+            "SELECT id, path, hash, deriver, narSize, sigs, ca FROM \
+             ValidPaths WHERE path >= ?1 ORDER BY path ASC LIMIT 1",
             [&query_prefix],
             |row| {
               Ok(ValidPathRow {
-                id:                row.get(0)?,
-                path:              row.get(1)?,
-                nar_hash:          row.get(2)?,
-                registration_time: row.get(3)?,
-                deriver:           row.get(4)?,
-                nar_size:          row.get(5)?,
-                ultimate:          row.get(6)?,
-                sigs:              row.get(7)?,
-                ca:                row.get(8)?,
+                id:       row.get(0)?,
+                path:     row.get(1)?,
+                nar_hash: row.get(2)?,
+                deriver:  row.get(3)?,
+                nar_size: row.get(4)?,
+                sigs:     row.get(5)?,
+                ca:       row.get(6)?,
               })
             },
           )
@@ -287,47 +318,84 @@ async fn query_binary_cache_path_info(
     return Ok(None);
   }
 
-  let references = references
+  let mut references = references
     .into_iter()
     .filter_map(|path| store_dir.parse(&path).ok())
-    .collect::<BTreeSet<_>>();
+    .collect::<Vec<StorePath>>();
+  references.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+  references.dedup();
 
-  let Ok(path) = store_dir.parse::<StorePath>(&row.path) else {
+  let Ok(path) = store_dir.parse(&row.path) else {
     return Ok(None);
   };
-  let deriver = row
-    .deriver
-    .and_then(|path| store_dir.parse::<StorePath>(&path).ok());
-  let Ok(nar_hash) = row.nar_hash.parse::<AnyHashFmt<NarHash>>() else {
+  let deriver = row.deriver.and_then(|path| store_dir.parse(&path).ok());
+  let Ok(nar_hash @ Hash::Sha256(_)) = row.nar_hash.parse::<Hash>() else {
     return Ok(None);
   };
-  let nar_hash = nar_hash.into_hash();
-  let signatures = row
+  let mut signatures = row
     .sigs
     .as_deref()
     .map(|sigs| {
       sigs
         .split_whitespace()
-        .filter_map(|sig| sig.parse().ok())
-        .collect()
+        .filter_map(|sig| sig.parse::<Signature>().ok())
+        .collect::<Vec<_>>()
     })
     .unwrap_or_default();
-  let ca = row.ca.and_then(|ca| ca.parse::<ContentAddress>().ok());
+  signatures.sort_unstable_by(|a, b| {
+    (a.key_name(), a.bytes()).cmp(&(b.key_name(), b.bytes()))
+  });
+  signatures.dedup();
+  let ca = row.ca.as_deref().and_then(LocalCa::parse);
 
-  Ok(Some(ValidPathInfo {
+  Ok(Some(LocalPathInfo {
     path,
-    info: UnkeyedValidPathInfo {
-      deriver,
-      nar_hash,
-      references,
-      registration_time: NonZero::new(row.registration_time),
-      nar_size: row.nar_size.map_or(0, |n| n as u64),
-      ultimate: row.ultimate.unwrap_or(0) != 0,
-      signatures,
-      ca,
-      store_dir: store_dir.clone(),
-    },
+    deriver,
+    nar_hash,
+    nar_size: row.nar_size.map_or(0, |n| n as u64),
+    references,
+    signatures,
+    ca,
   }))
+}
+
+/// The bare nixbase32 digest a local NAR URL is keyed by.
+fn nar_hash_bare(nar_hash: &Hash) -> String {
+  nixbase32::encode(nar_hash.digest())
+}
+
+/// The narinfo for a local store path, served uncompressed from our own NAR
+/// route. `FileHash`/`FileSize` repeat the NAR's own hash and size since the
+/// served file is the NAR itself.
+fn local_narinfo(info: LocalPathInfo, output_hash: &str) -> String {
+  use std::fmt::Write as _;
+
+  let (ca, md5_ca) = match info.ca {
+    Some(LocalCa::Hallmark(ca)) => (Some(ca), None),
+    Some(LocalCa::Md5(raw)) => (None, Some(raw)),
+    None => (None, None),
+  };
+  let narinfo = narinfo::NarInfo {
+    url: format!(
+      "nar/{}.nar?hash={output_hash}",
+      nar_hash_bare(&info.nar_hash)
+    ),
+    compression: Compression::None,
+    file_hash: Some(info.nar_hash),
+    file_size: Some(info.nar_size),
+    store_path: info.path,
+    nar_hash: info.nar_hash,
+    nar_size: info.nar_size,
+    references: info.references,
+    deriver: info.deriver,
+    sig: info.signatures,
+    ca,
+  };
+  let mut text = narinfo.to_string();
+  if let Some(md5_ca) = md5_ca {
+    let _ = writeln!(text, "CA: {md5_ca}");
+  }
+  text
 }
 
 /// Whether `store_path` is a path Circus itself produced: a recorded build
@@ -389,7 +457,7 @@ fn narinfo_signature_verifies(
     row.nar_size,
     references.join(",")
   );
-  public_key.verify(fingerprint.as_bytes(), &signature)
+  public_key.verify(&fingerprint, std::slice::from_ref(&signature))
 }
 
 /// As [`has_circus_build_product`], but additionally requires that the build
@@ -455,16 +523,16 @@ async fn has_circus_derivation_direct_reference(
 async fn is_servable_binary_cache_path(
   pool: &PgPool,
   nix_store_db: &SqliteConnection,
-  info: &ValidPathInfo,
+  info: &LocalPathInfo,
   scope: CacheScope,
   public_key: Option<&PublicKey>,
 ) -> Result<bool, ApiError> {
   // The unauthenticated cache only rebroadcasts paths Circus built, never
   // arbitrary store paths.
-  let store_path = info.info.store_dir.display(&info.path).to_string();
+  let store_path = info.path.as_str();
   if has_signed_persisted_narinfo(
     pool,
-    &store_path,
+    store_path,
     scope.project_id(),
     public_key,
   )
@@ -476,32 +544,32 @@ async fn is_servable_binary_cache_path(
   // start the build. Derivations are content-addressed, so this must be
   // checked before the generic CA branch below, which only covers build
   // outputs and their direct inputs, never the derivation file itself.
-  if PathBuf::from(&store_path)
+  if path::Path::new(store_path)
     .extension()
     .is_some_and(|ext| ext.eq_ignore_ascii_case("drv"))
-    && has_circus_derivation_path(pool, &store_path, scope.project_id()).await?
+    && has_circus_derivation_path(pool, store_path, scope.project_id()).await?
   {
     return Ok(true);
   }
-  if info.info.ca.is_some() {
+  if info.ca.is_some() {
     // Serve when Circus built it or when it is a direct input of an evaluated
     // derivation Circus may dispatch to an agent.
     return Ok(
-      has_circus_build_product(pool, &store_path, scope.project_id()).await?
+      has_circus_build_product(pool, store_path, scope.project_id()).await?
         || has_circus_derivation_direct_reference(
           pool,
           nix_store_db,
-          &store_path,
+          store_path,
           scope.project_id(),
         )
         .await?,
     );
   }
   // Non-CA paths are useless to clients without our signature.
-  if info.info.signatures.is_empty() {
+  if info.signatures.is_empty() {
     return Ok(false);
   }
-  has_circus_signed_build_product(pool, &store_path, scope.project_id()).await
+  has_circus_signed_build_product(pool, store_path, scope.project_id()).await
 }
 
 /// Serve `NARInfo` for a store path hash.
@@ -614,11 +682,7 @@ async fn narinfo_for_settings(
     return Ok(StatusCode::NOT_FOUND.into_response());
   }
 
-  let store_dir = info.info.store_dir.clone();
-  let narinfo = build_narinfo(&store_dir, info, hash, &[]);
-  let narinfo_text =
-    String::from_utf8(format_narinfo_txt(&store_dir, &narinfo))
-      .map_err(cache_data_error)?;
+  let narinfo_text = local_narinfo(info, hash);
 
   state
     .narinfo_cache
@@ -875,7 +939,12 @@ fn serve_nar_from_store_path(
   nar_size: u64,
   cache_name: &str,
 ) -> Response {
-  let body = Body::from_stream(NarByteStream::new(PathBuf::from(&store_path)));
+  let Some(stream) =
+    crate::nar_stream::try_stream_nar(PathBuf::from(&store_path))
+  else {
+    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+  };
+  let body = Body::from_stream(stream);
   state.record_cache_serve(cache_name, nar_size);
   spawn_touch_last_fetched(state, store_path);
   (
@@ -886,7 +955,7 @@ fn serve_nar_from_store_path(
     .into_response()
 }
 
-/// Serve an uncompressed NAR file. Harmonia narinfos point here as
+/// Serve an uncompressed NAR file. Local narinfos point here as
 /// `nar/<nar-hash>.nar?hash=<output-hash>`; legacy Circus URLs using the
 /// output hash in the path continue to work for uncached clients.
 async fn serve_nar_combined(
@@ -969,19 +1038,15 @@ async fn serve_nar_for_settings(
     return Ok(StatusCode::NOT_FOUND.into_response());
   }
 
-  if query.hash.is_some() {
-    let nar_hash: Hash = info.info.nar_hash.into();
-    let expected_hash = nar_hash.as_base32().as_bare().to_string();
-    if stripped != expected_hash {
-      return Ok(StatusCode::NOT_FOUND.into_response());
-    }
+  if query.hash.is_some() && stripped != nar_hash_bare(&info.nar_hash) {
+    return Ok(StatusCode::NOT_FOUND.into_response());
   }
 
-  let store_path_str = info.info.store_dir.display(&info.path).to_string();
+  let nar_size = info.nar_size;
   Ok(serve_nar_from_store_path(
     &state,
-    store_path_str,
-    info.info.nar_size,
+    info.path.as_str().to_owned(),
+    nar_size,
     &settings.cache_name,
   ))
 }
@@ -1103,14 +1168,14 @@ mod tests {
 
   #[test]
   fn persisted_narinfo_signature_must_verify_against_our_key() {
-    use circus_binary_cache::SecretKey;
+    use hallmark::sign::SecretKey;
 
     let secret = "circus-test-1:\
                   OlzHrxDxaOpPjkL5uNXF77Xq4VRiz6Zy0LqlK6GCNqRX90gxFy2HSr/\
                   hxqdpc2VMU2UIlDOAEBv842MCsbPfgQ=="
       .parse::<SecretKey>()
       .expect("valid test secret key");
-    let public = secret.to_public_key();
+    let public = secret.public_key();
     let store_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-cache-test";
     let nar_hash =
       "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1122,7 +1187,7 @@ mod tests {
     sorted.sort();
     let fingerprint =
       format!("1;{store_path};{nar_hash};42;{}", sorted.join(","));
-    let sig = secret.sign(fingerprint.as_bytes()).to_string();
+    let sig = secret.sign(&fingerprint).to_string();
 
     let signed = PersistedNarinfoSig {
       nar_hash: nar_hash.to_owned(),
@@ -1141,14 +1206,14 @@ mod tests {
 
   #[test]
   fn persisted_row_trust_requires_verification_only_with_a_key() {
-    use circus_binary_cache::SecretKey;
+    use hallmark::sign::SecretKey;
 
     let secret = "circus-test-1:\
                   OlzHrxDxaOpPjkL5uNXF77Xq4VRiz6Zy0LqlK6GCNqRX90gxFy2HSr/\
                   hxqdpc2VMU2UIlDOAEBv842MCsbPfgQ=="
       .parse::<SecretKey>()
       .expect("valid test secret key");
-    let public = secret.to_public_key();
+    let public = secret.public_key();
     let row = NarInfo {
       sig: Some("circus-test-1:bm90IGEgcmVhbCBzaWduYXR1cmU=".to_owned()),
       ..test_narinfo_row()
@@ -1156,5 +1221,60 @@ mod tests {
 
     assert!(persisted_row_is_trusted(&row, None));
     assert!(!persisted_row_is_trusted(&row, Some(&public)));
+  }
+
+  fn local_path_info(references: Vec<StorePath>) -> LocalPathInfo {
+    let store_dir = StoreDir::default();
+    LocalPathInfo {
+      path: store_dir
+        .parse("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-test")
+        .expect("valid store path"),
+      deriver: None,
+      nar_hash: Hash::Sha256([0; 32]),
+      nar_size: 1234,
+      references,
+      signatures: Vec::new(),
+      ca: None,
+    }
+  }
+
+  #[test]
+  fn local_narinfo_matches_the_uncompressed_wire_format() {
+    let zero = nixbase32::encode(&[0; 32]);
+    let output_hash = "00bgd045z0d4icpbc2yyz4gx48ak44la";
+    let body = local_narinfo(local_path_info(Vec::new()), output_hash);
+    assert_eq!(
+      body,
+      format!(
+        "StorePath: /nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-test\nURL: \
+         nar/{zero}.nar?hash={output_hash}\nCompression: none\nFileHash: \
+         sha256:{zero}\nFileSize: 1234\nNarHash: sha256:{zero}\nNarSize: \
+         1234\n"
+      )
+    );
+  }
+
+  #[test]
+  fn local_narinfo_lists_reference_base_names() {
+    let store_dir = StoreDir::default();
+    let references = vec![
+      store_dir
+        .parse("/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-bar")
+        .expect("valid store path"),
+      store_dir
+        .parse("/nix/store/7rjj0i6b2cvz01iw7hd1xk5f0r48rd8w-foo")
+        .expect("valid store path"),
+    ];
+    let body = local_narinfo(
+      local_path_info(references),
+      "00bgd045z0d4icpbc2yyz4gx48ak44la",
+    );
+    assert!(
+      body.contains(
+        "\nReferences: 00bgd045z0d4icpbc2yyz4gx48ak44la-bar \
+         7rjj0i6b2cvz01iw7hd1xk5f0r48rd8w-foo\n"
+      ),
+      "{body}"
+    );
   }
 }

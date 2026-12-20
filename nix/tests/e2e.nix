@@ -362,7 +362,7 @@ in {
         )
         assert "StorePath:" in narinfo, f"NARinfo missing StorePath: {narinfo}"
         assert "NarHash:" in narinfo, f"NARinfo missing NarHash: {narinfo}"
-        assert "Compression: none" in narinfo, f"Harmonia NARinfo should serve uncompressed NARs: {narinfo}"
+        assert "Compression: none" in narinfo, f"Local binary cache NARinfo should serve uncompressed NARs: {narinfo}"
         assert "FileHash: sha256:" in narinfo, f"NARinfo missing FileHash: {narinfo}"
         assert "FileSize:" in narinfo, f"NARinfo missing FileSize: {narinfo}"
 
@@ -371,9 +371,9 @@ in {
             for line in narinfo.splitlines()
             if line.startswith("URL: ")
         )
-        assert nar_url.startswith("nar/"), f"Expected Harmonia NAR URL under nar/: {nar_url}"
+        assert nar_url.startswith("nar/"), f"Expected local binary cache NAR URL under nar/: {nar_url}"
         assert nar_url.endswith(f"?hash={store_hash}"), \
-            f"Expected Harmonia NAR URL to carry output hash query, got: {nar_url}"
+            f"Expected local binary cache NAR URL to carry output hash query, got: {nar_url}"
 
         machine.succeed(f"curl -sf 'http://127.0.0.1:3000/nix-cache/{nar_url}' > /tmp/circus-cache.nar")
         machine.succeed(f"nix-store --dump {output_path} > /tmp/local-store.nar")

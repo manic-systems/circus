@@ -191,7 +191,10 @@ pub async fn serve(config: Config, bind_addr: &str) -> misstep::Result<()> {
   let cache_public_key = match signing::signing_public_key(&config) {
     Some(key) => {
       Some(Arc::new(key.parse().map_err(|e| {
-        misstep::report!("signing yields an unusable public key: {e:?}")
+        misstep::report!(
+          "signing yields an unusable public key: {}",
+          circus_common::narinfo_signing::describe_key_error(&e)
+        )
       })?))
     },
     None if config.signing.enabled && config.signing.key_file.is_some() => {
