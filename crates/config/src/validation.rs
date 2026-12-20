@@ -31,7 +31,7 @@ impl RemoteCacheConfig {
   /// # Errors
   ///
   /// Returns an error when an instance or listener is unusable.
-  pub fn validate(&self) -> eyre::Result<()> {
+  pub fn validate(&self) -> misstep::Result<()> {
     if self.listeners.is_empty() {
       bail!("remote_cache.listeners is empty, nothing to serve");
     }
