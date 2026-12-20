@@ -8,7 +8,6 @@ description          = "Queue runner for Circus builders"
 
 [dependencies]
 # Our crates
-circus-binary-cache.workspace = true
 circus-common.workspace       = true
 circus-config.workspace       = true
 circus-http.workspace         = true
@@ -26,6 +25,7 @@ data-encoding.workspace     = true
 dix.workspace               = true
 futures.workspace           = true
 getrandom.workspace         = true
+hallmark.workspace          = true
 jiff.workspace              = true
 medium.workspace            = true
 misstep.workspace           = true
@@ -42,7 +42,7 @@ subtle.workspace            = true
 tempfile.workspace          = true
 tokio.workspace             = true
 tokio-rustls.workspace      = true
-tokio-util.workspace        = true
+tokio-util                  = { workspace = true, features = [ "io-util" ] }
 tracing.workspace           = true
 url.workspace               = true
 urlencoding.workspace       = true

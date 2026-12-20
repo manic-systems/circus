@@ -7,7 +7,6 @@ use std::{
   time::Duration,
 };
 
-use circus_binary_cache::{PublicKey, SecretKey, Signature};
 use circus_common::{
   PgPool,
   narinfo_signing::{read_signing_key, sign_narinfo},
@@ -20,6 +19,10 @@ use circus_nix::daemon::{
   NarStream,
   PathInfo,
   SshStore,
+};
+use hallmark::{
+  narinfo::Signature,
+  sign::{PublicKey, SecretKey},
 };
 use medium::{GcResult, Trust};
 use misstep::{ResultExt as _, bail, report};
@@ -73,7 +76,7 @@ impl NixStoreCache {
     };
     let signing_key = read_signing_key(signing_key_file).await?;
     let ingest_key = read_signing_key(ingest_key_file).await?;
-    let ingest_public = ingest_key.to_public_key();
+    let ingest_public = ingest_key.public_key();
     Ok(Self {
       admin: config
         .admin_store_uri
@@ -85,7 +88,7 @@ impl NixStoreCache {
       gc_roots_dir: config.gc_roots_dir.clone(),
       ingest_key,
       ingest_public,
-      public_key: signing_key.to_public_key(),
+      public_key: signing_key.public_key(),
       signing_key,
       verify: config.verify,
     })
@@ -572,9 +575,9 @@ fn signature_by(
     .signatures
     .iter()
     .find(|text| {
-      text
-        .parse::<Signature>()
-        .is_ok_and(|signature| key.verify(fingerprint.as_bytes(), &signature))
+      text.parse::<Signature>().is_ok_and(|signature| {
+        key.verify(&fingerprint, std::slice::from_ref(&signature))
+      })
     })
     .cloned()
 }
