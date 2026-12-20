@@ -211,7 +211,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -598,7 +598,6 @@ version = "0.14.0"
 dependencies = [
  "argon2",
  "async-compression",
- "circus-binary-cache",
  "circus-codegen",
  "circus-config",
  "circus-http",
@@ -610,6 +609,7 @@ dependencies = [
  "deadpool-postgres",
  "futures",
  "gix",
+ "hallmark",
  "jiff 0.2.46",
  "jiff 1.1.0",
  "misstep",
@@ -1404,6 +1404,12 @@ checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
  "signature",
 ]
+
+[[package]]
+name = "ed25519-compact"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
 
 [[package]]
 name = "ed25519-dalek"
@@ -2718,10 +2724,11 @@ dependencies = [
 
 [[package]]
 name = "hallmark"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecaa90a827ee8ac1bb4a62209c4945065d712e866ece484dec3f8dce8d3ffca5"
+checksum = "fc246db5d9b5b3606ac2aa575e1c950589678d977338e103af9a4491253a08d5"
 dependencies = [
+ "ed25519-compact",
  "flub",
  "hmac-sha256",
 ]
@@ -4882,7 +4889,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
