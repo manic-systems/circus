@@ -39,6 +39,16 @@ testers.runNixOSTest {
         assert "binary not found" not in result.lower(), f"Queue runner has 'binary not found' error: {result}"
         assert "No such file" not in result, f"Queue runner has 'No such file' error: {result}"
 
+    with subtest("Queue runner recreates a missing log directory before namespace setup"):
+        machine.succeed("rm -rf /var/lib/circus/logs")
+        machine.succeed("systemctl restart circus-queue-runner.service")
+        machine.wait_for_unit("circus-queue-runner.service", timeout=30)
+        # Sandbox blocks setgid in nspawn containers.
+        mode = machine.succeed("stat -c '%U:%G:%a' /var/lib/circus/logs").strip()
+        assert mode in ("circus:circus-logs:2750", "circus:circus-logs:750"), f"Unexpected log dir metadata: {mode}"
+        journal = machine.succeed("journalctl -u circus-queue-runner.service --no-pager -n 30")
+        assert "226/NAMESPACE" not in journal
+
     with subtest("All three circus services are active"):
         for svc in ["circus-server", "circus-evaluator", "circus-queue-runner"]:
             result = machine.succeed(f"systemctl is-active {svc}")

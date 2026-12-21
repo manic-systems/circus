@@ -797,11 +797,25 @@ in {
       ];
 
       services = {
+        circus-logs-setup = mkIf (cfg.server.enable || cfg.queueRunner.enable) {
+          description = "Ensure circus log directory exists";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = pkgs.writeShellScript "circus-logs-setup" ''
+              set -eu
+              ${pkgs.coreutils}/bin/install -d -o circus -g circus-logs -m 0750 -- ${lib.escapeShellArg logDirectory}
+              if ! ${pkgs.coreutils}/bin/chmod 2750 -- ${lib.escapeShellArg logDirectory}; then
+                printf 'warning: could not set setgid bit on %s; keeping mode 0750\n' ${lib.escapeShellArg logDirectory} >&2
+              fi
+            '';
+          };
+        };
+
         circus-server = mkIf cfg.server.enable {
           description = "circus Server";
           wantedBy = ["multi-user.target"];
-          after = ["network.target"] ++ optional cfg.database.createLocally "postgresql.target";
-          requires = optional cfg.database.createLocally "postgresql.target";
+          after = ["network.target" "circus-logs-setup.service"] ++ optional cfg.database.createLocally "postgresql.target";
+          requires = ["circus-logs-setup.service"] ++ optional cfg.database.createLocally "postgresql.target";
 
           path = [config.nix.package pkgs.git pkgs.zstd];
 
@@ -885,8 +899,8 @@ in {
         circus-queue-runner = mkIf cfg.queueRunner.enable {
           description = "circus Queue Runner";
           wantedBy = ["multi-user.target"];
-          after = ["network.target"] ++ optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
-          requires = optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
+          after = ["network.target" "circus-logs-setup.service"] ++ optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
+          requires = ["circus-logs-setup.service"] ++ optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
 
           path = [
             config.nix.package
