@@ -829,35 +829,110 @@ $ circusctl migrate create <name>
 
 The evaluator fetches repositories with gitoxide and then hands the resolved
 commit to Nix, which fetches the source again with its own fetcher. Both read
-the same Git configuration and run as the evaluator's service user (`circus`,
-home `/var/lib/circus` under the NixOS module), so credentials go in that user's
-home rather than in the repository URL.
+the same Git configuration and run as the evaluator's service user
+(`circus-evaluator`, home `/var/lib/circus-evaluator` under the NixOS module).
+
+> [!IMPORTANT]
+> While Nix allows you to make credentials a part of your flake inputs (e.g.,
+> `git+https://USER:TOKEN@host/owner/repo` or
+> `https://USER:TOKEN@host/archive.tar.gz` ) you are advised to keep credentials
+> out of repository URLs.
+
+### HTTPS Credentials
 
 For HTTPS remotes, configure a Git credential helper. Nix's `git+https` fetcher
 uses the same helper. Helpers such as `store` run as `git credential-store`, so
 `git` must be on the evaluator's `PATH`, which the NixOS module provides.
 
 ```ini
-# /var/lib/circus/.gitconfig
+# /var/lib/circus-evaluator/.gitconfig
 [credential]
  helper = store
 ```
 
-```
-# /var/lib/circus/.git-credentials (mode 0600)
+```ini
+# /var/lib/circus-evaluator/.git-credentials (mode 0600)
 https://x-access-token:<token>@github.com
 ```
 
-For SSH remotes, put a deploy key and a `known_hosts` entry in
-`/var/lib/circus/.ssh/`. Fetches never prompt, so an unknown host key or a
-passphrase-protected key fails the evaluation.
+### SSH Deploy Keys on NixOS
+
+For private SSH remotes, configure `services.circus.evaluator.ssh` rather than
+copying a key into the evaluator's home directory. Give the deploy key read
+access to the repository and provision the files before the evaluator starts. On
+non-NixOS deployments, configure the evaluator user's `~/.ssh/config`, private
+key, and `known_hosts` manually; the `services.circus.evaluator.ssh` options are
+NixOS-module-specific:
+
+```nix
+services.circus = {
+  enable = true;
+  evaluator.enable = true;
+  evaluator.ssh = {
+    privateKeyFile = "/run/secrets/circus-ssh-key";
+    knownHostsFile = "/run/secrets/circus-ssh-known-hosts";
+  };
+};
+```
+
+`privateKeyFile` must name an unencrypted, passphrase-free SSH private key. Use
+a quoted runtime path, not a Nix path literal or inline key material, to keep
+the private key out of the Nix store. Keep the source file readable by root
+alone; systemd makes a service-local copy available to the evaluator.
+
+`knownHostsFile` must contain verified OpenSSH `known_hosts` entries for the
+repository hosts. Verify fingerprints through a trusted channel; do not trust
+unverified `ssh-keyscan` output. For a non-default SSH port, use the
+`[hostname]:port` form in `known_hosts`. Set the project's repository URL to an
+SSH URL such as `ssh://git@git.example.org/team/private.git`.
+
+Alternatively, use a systemd-encrypted credential. On the target machine, as
+root, encrypt the passphrase-free private key with the credential name
+`ssh-private-key`:
+
+```bash
+install -d -m 0700 /etc/credstore.encrypted
+systemd-creds encrypt --name=ssh-private-key \
+  /run/secrets/circus-ssh-key /etc/credstore.encrypted/circus-ssh-key
+```
+
+Then replace `privateKeyFile` with `encryptedPrivateKeyFile`, retaining
+`knownHostsFile`:
+
+```nix
+services.circus.evaluator.ssh = {
+  encryptedPrivateKeyFile = "/etc/credstore.encrypted/circus-ssh-key";
+  knownHostsFile = "/run/secrets/circus-ssh-known-hosts";
+};
+```
+
+The encryption must be compatible with the target machine's host key or TPM.
+Systemd decrypts the credential when the evaluator starts; this is encryption of
+the credential file, not support for passphrase-protected SSH keys. Set exactly
+one private key option together with `knownHostsFile`; all three options default
+to `null`.
+
+The module loads the files through `LoadCredential` or `LoadCredentialEncrypted`
+and installs an SSH configuration only inside the evaluator service's mount
+namespace. Both repository polling and Nix's SSH source fetches use those
+credentials. The server and queue runner are not given the evaluator's SSH
+credentials or configuration, and running Git from an ordinary shell as
+`circus-evaluator` does not reproduce that service environment.
+
+The generated configuration disables SSH-agent authentication and interactive
+prompts, selects the supplied identity, and requires strict host-key checking
+against the supplied `known_hosts` file instead of the system-wide file. Unknown
+or mismatched host keys fail the fetch. After rotating either source file,
+restart `circus-evaluator.service` to load the updated credentials.
+
+### Forge API Tokens
 
 Repositories on github.com, gitlab.com and git.sr.ht are evaluated through Nix's
 `github:`, `gitlab:` and `sourcehut:` fetchers, which download through the forge
 API and ignore Git credentials. Give Nix an access token for those.
 
-```
-# /var/lib/circus/.config/nix/nix.conf
+```ini
+# /var/lib/circus-evaluator/.config/nix/nix.conf
 access-tokens = github.com=<token>
 ```
 
