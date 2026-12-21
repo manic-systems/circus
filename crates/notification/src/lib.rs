@@ -212,6 +212,7 @@ fn global_fallback_channels(
   {
     out.push(NotificationChannel::GithubStatus(GithubStatusChannel {
       token: token.clone(),
+      ..Default::default()
     }));
   }
   if let (Some(base_url), Some(token)) =
@@ -219,7 +220,8 @@ fn global_fallback_channels(
   {
     out.push(NotificationChannel::GiteaStatus(GiteaStatusChannel {
       base_url: base_url.clone(),
-      token:    token.clone(),
+      token: token.clone(),
+      ..Default::default()
     }));
   }
   if let (Some(base_url), Some(token)) =
@@ -227,17 +229,21 @@ fn global_fallback_channels(
   {
     out.push(NotificationChannel::GitlabStatus(GitlabStatusChannel {
       base_url: base_url.clone(),
-      token:    token.clone(),
+      token: token.clone(),
+      ..Default::default()
     }));
   }
   if let Some(slack) = &config.slack {
     out.push(NotificationChannel::Slack(SlackChannel {
-      webhook_url:     slack.webhook_url.clone(),
+      webhook_url: slack.webhook_url.clone(),
       on_failure_only: slack.on_failure_only,
+      ..Default::default()
     }));
   }
   if let Some(email) = &config.email {
-    out.push(NotificationChannel::Email(email.clone()));
+    let mut email = email.clone();
+    email.smtp_password_file = None;
+    out.push(NotificationChannel::Email(email));
   }
   out
 }
@@ -555,30 +561,33 @@ async fn stale_commit_status_event(
   Ok(event.status.is_finished() && !build.status.is_finished())
 }
 
-/// Validate and encrypt the secret fields of every declarative notification
-/// config in place, ahead of [`circus_common::bootstrap::run`].
+/// Resolve `*_file` secrets, validate, and encrypt the secret fields of every
+/// declarative notification config in place, ahead of
+/// [`circus_common::bootstrap::run`].
 ///
-/// The notification repo layer stores config blobs verbatim, so encryption and
-/// validation happen here, where the channel types live. This keeps
-/// `circus-common` free of any dependency on this crate.
+/// The notification repo layer stores config blobs verbatim, so secret-file
+/// resolution, encryption, and validation happen here, where the channel types
+/// live. This keeps `circus-common` free of any dependency on this crate.
 ///
 /// # Errors
 ///
-/// Returns an error if any declarative notification config is invalid (bad URL,
-/// unknown type, ...) or if encryption fails (e.g. a secret is configured but
-/// no encryption key is available).
+/// Returns an error if a `*_file` secret cannot be read, is empty, or collides
+/// with an inline field, if any declarative notification config is invalid (bad
+/// URL, unknown type, ...), or if encryption fails (e.g. a secret is configured
+/// but no encryption key is available).
 pub fn encrypt_declarative_notifications(
   config: &mut circus_config::DeclarativeConfig,
   encryption_key: Option<&str>,
 ) -> circus_common::error::Result<()> {
   for project in &mut config.projects {
     for notification in &mut project.notifications {
-      notification.config = NotificationChannel::encrypt_into_stored(
-        notification.notification_type,
-        &notification.config,
-        encryption_key,
-        Origin::Project,
-      )?;
+      notification.config =
+        NotificationChannel::encrypt_declarative_into_stored(
+          notification.notification_type,
+          &notification.config,
+          encryption_key,
+          Origin::Project,
+        )?;
     }
   }
   Ok(())
@@ -656,6 +665,7 @@ pub(crate) fn parse_gitlab_project(
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, clippy::panic, reason = "fine in tests")]
 mod tests {
   use super::*;
 
@@ -726,5 +736,53 @@ mod tests {
       "https://gitlab.com",
     );
     assert_eq!(result, Some("group/subgroup/repo".to_string()));
+  }
+
+  #[test]
+  fn global_email_fallback_strips_resolved_password_file_for_queue() {
+    let config = NotificationsConfig {
+      email: Some(circus_config::EmailConfig {
+        smtp_host:          "smtp.example.com".into(),
+        smtp_port:          587,
+        smtp_user:          Some("ci".into()),
+        smtp_password:      Some("smtp-secret".into()),
+        smtp_password_file: Some("/nonexistent/smtp-password".into()),
+        from_address:       "ci@example.com".into(),
+        to_addresses:       vec!["dev@example.com".into()],
+        tls:                true,
+        on_failure_only:    false,
+      }),
+      ..Default::default()
+    };
+    let event = BuildEvent {
+      build_id:     uuid::Uuid::nil(),
+      build_url:    None,
+      status:       BuildStatus::Failed,
+      job_name:     "job".into(),
+      drv_path:     "/nix/store/x.drv".into(),
+      build_output: None,
+      project_name: "proj".into(),
+      project_url:  "https://github.com/o/r".into(),
+      commit_hash:  "abc".into(),
+      attempt:      0,
+    };
+
+    let channels = global_fallback_channels(&config, &event);
+    assert_eq!(channels.len(), 1);
+    let NotificationChannel::Email(email) = &channels[0] else {
+      panic!("expected email channel");
+    };
+    assert!(email.smtp_password_file.is_none());
+
+    let key = Some("test-encryption-key");
+    let (kind, stored) = channels[0].to_stored(key).unwrap();
+    let loaded =
+      NotificationChannel::from_stored(kind, &stored, key, Origin::Instance)
+        .unwrap();
+    let NotificationChannel::Email(loaded) = loaded else {
+      panic!("expected email channel");
+    };
+    assert_eq!(loaded.smtp_password.as_deref(), Some("smtp-secret"));
+    assert!(loaded.smtp_password_file.is_none());
   }
 }

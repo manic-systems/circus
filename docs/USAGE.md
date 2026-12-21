@@ -844,6 +844,23 @@ GET /api/v1/admin/notification-tasks
 POST /api/v1/admin/notification-tasks/{id}/retry
 ```
 
+Declarative projects can load notification secrets from files at startup using
+the channel's `*_file` field (`secret_file`, `token_file`, `webhook_url_file`,
+or `smtp_password_file`), so credentials stay out of the Nix store:
+
+```nix
+notifications = [{
+  notification_type = "webhook";
+  config = {
+    url = "https://hooks.example.org/circus";
+    secret_file = "/run/secrets/circus-webhook-secret";
+  };
+}];
+```
+
+The NixOS module wires any `*_file` entry through `LoadCredential`
+automatically. A missing, empty, or duplicate field stops the server.
+
 ### Webhooks
 
 Webhooks let forges trigger evaluations without waiting for polling. Supported

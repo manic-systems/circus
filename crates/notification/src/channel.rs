@@ -13,6 +13,7 @@
 use std::{
   collections::BTreeMap,
   fmt::{Debug, Formatter, Result as FmtResult},
+  path::{Path, PathBuf},
 };
 
 use circus_common::{
@@ -47,6 +48,9 @@ pub struct WebhookChannel {
   /// HMAC-SHA256 signing key. Plaintext in memory, encrypted at rest.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub secret:          Option<String>,
+  /// Path to a file containing `secret` (declarative configs only).
+  #[serde(default, skip_serializing)]
+  pub secret_file:     Option<PathBuf>,
   /// Extra static headers (e.g. `Authorization`). Values are encrypted at
   /// rest.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -60,6 +64,7 @@ impl Debug for WebhookChannel {
     f.debug_struct("WebhookChannel")
       .field("url", &self.url)
       .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+      .field("secret_file", &self.secret_file)
       .field("headers", &format!("{} header(s)", self.headers.len()))
       .field("on_failure_only", &self.on_failure_only)
       .finish()
@@ -69,35 +74,50 @@ impl Debug for WebhookChannel {
 /// GitHub commit-status channel. The repo is derived from the project URL.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GithubStatusChannel {
-  pub token: String,
+  #[serde(default)]
+  pub token:      String,
+  #[serde(default, skip_serializing)]
+  pub token_file: Option<PathBuf>,
 }
 
 /// Gitea/Forgejo commit-status channel.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GiteaStatusChannel {
-  pub base_url: String,
-  pub token:    String,
+  pub base_url:   String,
+  #[serde(default)]
+  pub token:      String,
+  #[serde(default, skip_serializing)]
+  pub token_file: Option<PathBuf>,
 }
 
 /// GitLab commit-status channel.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GitlabStatusChannel {
-  pub base_url: String,
-  pub token:    String,
+  pub base_url:   String,
+  #[serde(default)]
+  pub token:      String,
+  #[serde(default, skip_serializing)]
+  pub token_file: Option<PathBuf>,
 }
 
 /// Slack incoming-webhook channel.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SlackChannel {
-  pub webhook_url:     String,
   #[serde(default)]
-  pub on_failure_only: bool,
+  pub webhook_url:      String,
+  #[serde(default, skip_serializing)]
+  pub webhook_url_file: Option<PathBuf>,
+  #[serde(default)]
+  pub on_failure_only:  bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BreweryCheckChannel {
   pub callback_url: String,
+  #[serde(default)]
   pub secret:       String,
+  #[serde(default, skip_serializing)]
+  pub secret_file:  Option<PathBuf>,
 }
 
 impl BreweryCheckChannel {
@@ -117,6 +137,7 @@ impl Debug for BreweryCheckChannel {
     f.debug_struct("BreweryCheckChannel")
       .field("callback_url", &self.callback_url)
       .field("secret", &"[REDACTED]")
+      .field("secret_file", &self.secret_file)
       .finish()
   }
 }
@@ -137,6 +158,7 @@ impl Debug for GithubStatusChannel {
   fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
     f.debug_struct("GithubStatusChannel")
       .field("token", &"[REDACTED]")
+      .field("token_file", &self.token_file)
       .finish()
   }
 }
@@ -146,6 +168,7 @@ impl Debug for GiteaStatusChannel {
     f.debug_struct("GiteaStatusChannel")
       .field("base_url", &self.base_url)
       .field("token", &"[REDACTED]")
+      .field("token_file", &self.token_file)
       .finish()
   }
 }
@@ -155,6 +178,7 @@ impl Debug for GitlabStatusChannel {
     f.debug_struct("GitlabStatusChannel")
       .field("base_url", &self.base_url)
       .field("token", &"[REDACTED]")
+      .field("token_file", &self.token_file)
       .finish()
   }
 }
@@ -163,6 +187,7 @@ impl Debug for SlackChannel {
   fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
     f.debug_struct("SlackChannel")
       .field("webhook_url", &"[REDACTED]")
+      .field("webhook_url_file", &self.webhook_url_file)
       .field("on_failure_only", &self.on_failure_only)
       .finish()
   }
@@ -197,27 +222,117 @@ trait Notifier {
   ) -> Result<(), String>;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecretFiles {
+  Resolve,
+  Reject,
+  Ignore,
+}
+
 trait StoredChannel: Clone + Serialize + DeserializeOwned {
   fn validate_stored(&self, _origin: Origin) -> CiResult<()> {
     Ok(())
   }
+
+  fn resolve_secret_files(&mut self, secret_files: SecretFiles)
+  -> CiResult<()>;
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()>;
 
   fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()>;
 }
 
-fn from_stored_channel<T: StoredChannel>(
+fn read_secret_file(path: &Path) -> CiResult<String> {
+  let content = std::fs::read_to_string(path).map_err(|e| {
+    CiError::Config(format!("notification secret file {}: {e}", path.display()))
+  })?;
+  let trimmed = content.trim();
+  if trimmed.is_empty() {
+    return Err(CiError::Config(format!(
+      "notification secret file {} is empty",
+      path.display()
+    )));
+  }
+  Ok(trimmed.to_owned())
+}
+
+fn resolve_required_secret(
+  field: &str,
+  value: &mut String,
+  file: &mut Option<PathBuf>,
+  secret_files: SecretFiles,
+) -> CiResult<()> {
+  let Some(path) = file.take() else {
+    if value.trim().is_empty() {
+      return Err(CiError::Validation(format!("missing {field}")));
+    }
+    return Ok(());
+  };
+  match secret_files {
+    SecretFiles::Resolve => {
+      if !value.is_empty() {
+        return Err(CiError::Config(format!(
+          "cannot set both {field} and {field}_file"
+        )));
+      }
+      *value = read_secret_file(&path)?;
+      Ok(())
+    },
+    SecretFiles::Reject => {
+      Err(CiError::Validation(format!(
+        "{field}_file is only allowed in declarative config"
+      )))
+    },
+    SecretFiles::Ignore => {
+      if value.trim().is_empty() {
+        return Err(CiError::Validation(format!("missing {field}")));
+      }
+      Ok(())
+    },
+  }
+}
+
+fn resolve_optional_secret(
+  field: &str,
+  value: &mut Option<String>,
+  file: &mut Option<PathBuf>,
+  secret_files: SecretFiles,
+) -> CiResult<()> {
+  let Some(path) = file.take() else {
+    return Ok(());
+  };
+  match secret_files {
+    SecretFiles::Resolve => {
+      if value.is_some() {
+        return Err(CiError::Config(format!(
+          "cannot set both {field} and {field}_file"
+        )));
+      }
+      *value = Some(read_secret_file(&path)?);
+      Ok(())
+    },
+    SecretFiles::Reject => {
+      Err(CiError::Validation(format!(
+        "{field}_file is only allowed in declarative config"
+      )))
+    },
+    SecretFiles::Ignore => Ok(()),
+  }
+}
+
+fn parse_channel<T: StoredChannel>(
   notification_type: NotificationType,
   config: &serde_json::Value,
   key: Option<&str>,
   origin: Origin,
+  secret_files: SecretFiles,
 ) -> CiResult<T> {
   let mut channel: T = serde_json::from_value(config.clone()).map_err(|e| {
     CiError::Validation(format!(
       "invalid {notification_type} notification config: {e}"
     ))
   })?;
+  channel.resolve_secret_files(secret_files)?;
   channel.decrypt_secrets(key)?;
   channel.validate_stored(origin)?;
   Ok(channel)
@@ -298,6 +413,80 @@ impl NotificationChannel {
     }
   }
 
+  fn parse(
+    notification_type: NotificationType,
+    config: &serde_json::Value,
+    key: Option<&str>,
+    origin: Origin,
+    secret_files: SecretFiles,
+  ) -> CiResult<Self> {
+    match notification_type {
+      NotificationType::Webhook => {
+        Ok(Self::Webhook(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+      NotificationType::GithubStatus => {
+        Ok(Self::GithubStatus(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+      NotificationType::GiteaStatus | NotificationType::ForgejoStatus => {
+        Ok(Self::GiteaStatus(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+      NotificationType::GitlabStatus => {
+        Ok(Self::GitlabStatus(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+      NotificationType::Slack => {
+        Ok(Self::Slack(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+      NotificationType::Email => {
+        Ok(Self::Email(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+      NotificationType::BreweryCheck => {
+        Ok(Self::BreweryCheck(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
+    }
+  }
+
   /// Parse a channel from a stored config blob, decrypting any secret fields
   /// and validating URLs.
   ///
@@ -311,64 +500,7 @@ impl NotificationChannel {
     key: Option<&str>,
     origin: Origin,
   ) -> CiResult<Self> {
-    match notification_type {
-      NotificationType::Webhook => {
-        Ok(Self::Webhook(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-      NotificationType::GithubStatus => {
-        Ok(Self::GithubStatus(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-      NotificationType::GiteaStatus | NotificationType::ForgejoStatus => {
-        Ok(Self::GiteaStatus(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-      NotificationType::GitlabStatus => {
-        Ok(Self::GitlabStatus(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-      NotificationType::Slack => {
-        Ok(Self::Slack(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-      NotificationType::Email => {
-        Ok(Self::Email(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-      NotificationType::BreweryCheck => {
-        Ok(Self::BreweryCheck(from_stored_channel(
-          notification_type,
-          config,
-          key,
-          origin,
-        )?))
-      },
-    }
+    Self::parse(notification_type, config, key, origin, SecretFiles::Ignore)
   }
 
   /// Serialize this channel into its stored form, encrypting secret fields.
@@ -394,22 +526,42 @@ impl NotificationChannel {
   }
 
   /// Encrypt the secret fields of a stored config blob in place, validating it
-  /// in the process. Used by write paths (declarative sync, dashboard) before
-  /// persisting an admin-provided plaintext config.
+  /// in the process. Used by dashboard/API write paths before persisting an
+  /// admin-provided plaintext config.
   ///
   /// # Errors
   ///
-  /// Returns an error if the config is invalid or encryption fails.
+  /// Returns an error if the config is invalid, sets a `*_file` field, or
+  /// encryption fails.
   pub fn encrypt_into_stored(
     notification_type: NotificationType,
     config: &serde_json::Value,
     key: Option<&str>,
     origin: Origin,
   ) -> CiResult<serde_json::Value> {
-    // Round-trip through the typed channel: from_stored validates and treats
+    // Round-trip through the typed channel: parse validates and treats
     // already-encrypted values as plaintext (decrypt is a no-op without the
     // v1: prefix), then to_stored encrypts. Idempotent on re-sync.
-    let channel = Self::from_stored(notification_type, config, key, origin)?;
+    let channel =
+      Self::parse(notification_type, config, key, origin, SecretFiles::Reject)?;
+    Ok(channel.to_stored(key)?.1)
+  }
+
+  /// Like [`Self::encrypt_into_stored`], but also resolves `*_file` secret
+  /// paths for declarative server configs.
+  pub(crate) fn encrypt_declarative_into_stored(
+    notification_type: NotificationType,
+    config: &serde_json::Value,
+    key: Option<&str>,
+    origin: Origin,
+  ) -> CiResult<serde_json::Value> {
+    let channel = Self::parse(
+      notification_type,
+      config,
+      key,
+      origin,
+      SecretFiles::Resolve,
+    )?;
     Ok(channel.to_stored(key)?.1)
   }
 }
@@ -417,6 +569,18 @@ impl NotificationChannel {
 impl StoredChannel for WebhookChannel {
   fn validate_stored(&self, origin: Origin) -> CiResult<()> {
     validate_url(&self.url, origin, validate_https_webhook_url)
+  }
+
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_optional_secret(
+      "secret",
+      &mut self.secret,
+      &mut self.secret_file,
+      secret_files,
+    )
   }
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
@@ -447,6 +611,18 @@ impl StoredChannel for WebhookChannel {
 }
 
 impl StoredChannel for GithubStatusChannel {
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "token",
+      &mut self.token,
+      &mut self.token_file,
+      secret_files,
+    )
+  }
+
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.token = encrypt_secret(&self.token, key)?;
     Ok(())
@@ -461,6 +637,18 @@ impl StoredChannel for GithubStatusChannel {
 impl StoredChannel for GiteaStatusChannel {
   fn validate_stored(&self, origin: Origin) -> CiResult<()> {
     validate_url(&self.base_url, origin, validate_webhook_url)
+  }
+
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "token",
+      &mut self.token,
+      &mut self.token_file,
+      secret_files,
+    )
   }
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
@@ -479,6 +667,18 @@ impl StoredChannel for GitlabStatusChannel {
     validate_url(&self.base_url, origin, validate_webhook_url)
   }
 
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "token",
+      &mut self.token,
+      &mut self.token_file,
+      secret_files,
+    )
+  }
+
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.token = encrypt_secret(&self.token, key)?;
     Ok(())
@@ -493,6 +693,18 @@ impl StoredChannel for GitlabStatusChannel {
 impl StoredChannel for SlackChannel {
   fn validate_stored(&self, origin: Origin) -> CiResult<()> {
     validate_url(&self.webhook_url, origin, validate_https_webhook_url)
+  }
+
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "webhook_url",
+      &mut self.webhook_url,
+      &mut self.webhook_url_file,
+      secret_files,
+    )
   }
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
@@ -519,12 +731,25 @@ impl StoredChannel for EmailConfig {
     Ok(())
   }
 
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_optional_secret(
+      "smtp_password",
+      &mut self.smtp_password,
+      &mut self.smtp_password_file,
+      secret_files,
+    )
+  }
+
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
     self.smtp_password = self
       .smtp_password
       .take()
       .map(|s| encrypt_secret(&s, key))
       .transpose()?;
+    self.smtp_password_file = None;
     Ok(())
   }
 
@@ -549,6 +774,18 @@ impl StoredChannel for BreweryCheckChannel {
     self.key()?;
     let url = self.callback_url.replace(BREWERY_EXTERNAL_ID, "run");
     validate_url(&url, origin, validate_https_webhook_url)
+  }
+
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "secret",
+      &mut self.secret,
+      &mut self.secret_file,
+      secret_files,
+    )
   }
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
@@ -792,15 +1029,89 @@ mod tests {
       attempt:      0,
     };
     let only_failures = NotificationChannel::Slack(SlackChannel {
-      webhook_url:     "https://hooks.slack.com/x".into(),
+      webhook_url: "https://hooks.slack.com/x".into(),
       on_failure_only: true,
+      ..Default::default()
     });
     assert!(!only_failures.applies_to(&event));
 
     let always = NotificationChannel::Slack(SlackChannel {
-      webhook_url:     "https://hooks.slack.com/x".into(),
+      webhook_url: "https://hooks.slack.com/x".into(),
       on_failure_only: false,
+      ..Default::default()
     });
     assert!(always.applies_to(&event));
+  }
+
+  #[test]
+  fn email_to_stored_strips_smtp_password_file_and_round_trips() {
+    let channel = NotificationChannel::Email(EmailConfig {
+      smtp_host:          "smtp.example.com".into(),
+      smtp_port:          587,
+      smtp_user:          Some("ci".into()),
+      smtp_password:      Some("smtp-secret".into()),
+      smtp_password_file: Some(PathBuf::from("/nonexistent/smtp-password")),
+      from_address:       "ci@example.com".into(),
+      to_addresses:       vec!["dev@example.com".into()],
+      tls:                true,
+      on_failure_only:    false,
+    });
+
+    let (kind, stored) = channel.to_stored(KEY).unwrap();
+    assert_eq!(kind, NotificationType::Email);
+    assert!(stored["smtp_password_file"].is_null());
+    assert!(stored["smtp_password"].as_str().unwrap().starts_with("v1:"));
+
+    let loaded = NotificationChannel::from_stored(
+      NotificationType::Email,
+      &stored,
+      KEY,
+      Origin::Instance,
+    )
+    .unwrap();
+    let NotificationChannel::Email(email) = loaded else {
+      panic!("expected email channel");
+    };
+    assert_eq!(email.smtp_password.as_deref(), Some("smtp-secret"));
+    assert!(email.smtp_password_file.is_none());
+  }
+
+  #[test]
+  fn email_from_stored_ignores_existing_queued_smtp_password_file() {
+    let encrypted = encrypt_secret("smtp-secret", KEY).unwrap();
+    let legacy_queued = serde_json::json!({
+      "smtp_host": "smtp.example.com",
+      "smtp_port": 587,
+      "smtp_user": "ci",
+      "smtp_password": encrypted,
+      "smtp_password_file": "/nonexistent/smtp-password",
+      "from_address": "ci@example.com",
+      "to_addresses": ["dev@example.com"],
+      "tls": true,
+      "on_failure_only": false,
+    });
+
+    let loaded = NotificationChannel::from_stored(
+      NotificationType::Email,
+      &legacy_queued,
+      KEY,
+      Origin::Instance,
+    )
+    .unwrap();
+    let NotificationChannel::Email(email) = loaded else {
+      panic!("expected email channel");
+    };
+    assert_eq!(email.smtp_password.as_deref(), Some("smtp-secret"));
+    assert!(email.smtp_password_file.is_none());
+
+    assert!(
+      NotificationChannel::encrypt_into_stored(
+        NotificationType::Email,
+        &legacy_queued,
+        KEY,
+        Origin::Project,
+      )
+      .is_err()
+    );
   }
 }
