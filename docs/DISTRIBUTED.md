@@ -453,7 +453,10 @@ The shared token file (or `agent.join_token`) must contain the verbatim raw
 token, not the SHA-256 hash. The NixOS and Darwin modules strip trailing
 whitespace and newlines (including CRLF) when rendering the runtime config, so
 files written with `printf '%s\n'` work; avoid leading whitespace, quotes, or
-`NAME=value` wrappers.
+`NAME=value` wrappers. If the runner logs `join token hash mismatch`, the token
+it received does not hash to any configured `join_tokens` entry: compare the
+SHA-256 of the token the agent actually loaded with the live `token_hash` on the
+runner.
 
 You can revoke a joined agent with
 `circusctl admin builders revoke <machine_id>`, the Revoke button in the admin

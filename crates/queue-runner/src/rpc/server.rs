@@ -1148,7 +1148,12 @@ impl runner::Server for RunnerImpl {
       let Some(join_token) =
         matching_token(&cfg.join_tokens, token, |join| &join.token_hash)
       else {
-        tracing::warn!(%name, "bad join token from agent");
+        tracing::warn!(
+          %name,
+          token_len = token.len(),
+          configured_join_tokens = cfg.join_tokens.len(),
+          "join token hash mismatch; no configured join_tokens entry matches"
+        );
         return Err(capnp::Error::failed("auth failed".into()));
       };
 

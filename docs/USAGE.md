@@ -789,7 +789,10 @@ strip trailing whitespace and newlines (including CRLF) when rendering their
 runtime config, so a file ending in `\n` (for example from `printf '%s\n'`)
 works; leading whitespace or quotes change the token. Use `printf '%s'` when
 hashing. A trailing newline in the hashed value produces a different hash and
-authentication will fail.
+authentication will fail. If the runner logs `join token hash mismatch`
+(formerly `bad join token`), the token the agent sent does not match any
+configured digest: compare its SHA-256 with the runner's live `token_hash`
+entries.
 
 #### Inspecting agent sessions
 
