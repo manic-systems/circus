@@ -354,7 +354,7 @@ pub struct TlsState {
   pub acceptor: TlsAcceptor,
   /// If true, the registering agent's `name` must equal the CN extracted
   /// from the verified client certificate. Only meaningful when
-  /// `RpcTlsConfig.client_ca` was set (mTLS).
+  /// `RpcTlsConfig.client_ca_file` was set (mTLS).
   pub pin_cn:   bool,
 }
 

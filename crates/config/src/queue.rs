@@ -337,12 +337,12 @@ fn default_oidc_issuer() -> String {
 pub struct RpcTlsConfig {
   pub cert_file:           PathBuf,
   pub key_file:            PathBuf,
-  #[serde(default)]
-  pub client_ca:           Option<PathBuf>,
+  #[serde(default, alias = "client_ca")]
+  pub client_ca_file:      Option<PathBuf>,
   /// Pin a presented client cert name to the registering agent name.
   #[serde(default = "default_true")]
   pub pin_cn:              bool,
-  /// Require client certs when `client_ca` is set.
+  /// Require client certs when `client_ca_file` is set.
   #[serde(default)]
   pub require_client_cert: bool,
 }
@@ -382,4 +382,34 @@ pub enum BuilderSchedulingStrategy {
   CpuCoreCountWithSpeedFactor,
   /// Weighted by available slots: `(max_jobs - active) * speed_factor DESC`.
   Dynamic,
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+
+  use super::RpcTlsConfig;
+
+  #[test]
+  fn rpc_tls_accepts_client_ca_alias_and_new_name() {
+    let legacy: RpcTlsConfig = toml::from_str(
+      r#"
+cert_file = "runner.crt"
+key_file = "runner.key"
+client_ca = "ca.crt"
+"#,
+    )
+    .expect("legacy client_ca key");
+    assert_eq!(legacy.client_ca_file.as_deref(), Some(Path::new("ca.crt")));
+
+    let current: RpcTlsConfig = toml::from_str(
+      r#"
+cert_file = "runner.crt"
+key_file = "runner.key"
+client_ca_file = "ca.crt"
+"#,
+    )
+    .expect("client_ca_file key");
+    assert_eq!(current.client_ca_file.as_deref(), Some(Path::new("ca.crt")));
+  }
 }
