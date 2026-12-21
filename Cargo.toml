@@ -132,7 +132,7 @@ argon2 = "0.6.0"
 
 # In-house crates and Nix utilities
 cognos   = "2.0.0"
-evix     = { version = "3.0.2", features = [ "flake" ] }
+evix     = { version = "3.1.1", features = [ "flake" ] }
 hallmark = { version = "1.2.0", features = [ "nar" ] }
 medium   = "0.1.0"
 
