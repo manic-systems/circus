@@ -52,7 +52,7 @@
         pname = "circus-agent";
         inherit src;
         strictDeps = true;
-        nativeBuildInputs = with pkgs.buildPackages; [pkg-config capnproto];
+        nativeBuildInputs = with pkgs.buildPackages; [pkg-config capnproto cmake];
         buildInputs = with pkgs; [xz zstd];
         env.ZSTD_SYS_USE_PKG_CONFIG = "1";
       };
@@ -79,7 +79,7 @@
         pname = "circus";
         inherit src;
         strictDeps = true;
-        nativeBuildInputs = with pkgs.buildPackages; [pkg-config capnproto];
+        nativeBuildInputs = with pkgs.buildPackages; [pkg-config capnproto cmake];
         buildInputs = with pkgs; [sqlite nixVersions.nix_2_34.dev xz zstd] ++ lib.optionals stdenv.hostPlatform.isLinux [glibc.dev];
         env = {
           ZSTD_SYS_USE_PKG_CONFIG = "1";
@@ -185,7 +185,7 @@
         pname = "circus-agent-static";
         inherit src;
         strictDeps = true;
-        nativeBuildInputs = with crossPkgs.buildPackages; [pkg-config capnproto];
+        nativeBuildInputs = with crossPkgs.buildPackages; [pkg-config capnproto cmake];
         cargoExtraArgs = "--package circus-agent";
         doCheck = false;
         hardeningDisable = ["fortify" "fortify3"];

@@ -65,7 +65,7 @@ hyper-util = { version = "0.1.22", features = [ "tokio" ] }
 jiff = { version = "1.1.1", features = [ "serde" ] }
 lettre = { version = "0.11.26", default-features = false, features = [
   "tokio1-rustls",
-  "ring",
+  "aws-lc-rs",
   "rustls-native-certs",
   "smtp-transport",
   "builder",
@@ -88,7 +88,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "stream",
 ] }
 ring = "0.17.14"
-rustls = { version = "0.23.49", default-features = false, features = [ "ring", "std", "tls12" ] }
+rustls = { version = "0.23.49", default-features = false, features = [ "aws_lc_rs", "std", "tls12" ] }
 rustls-native-certs = "0.8.5"
 serde = { version = "1.0.230", features = [ "derive" ] }
 serde_json = "1.0.157"
@@ -102,7 +102,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = [ "full" ] }
 tokio-postgres = { version = "0.7.19", features = [ "with-jiff-0_2", "with-uuid-1", "with-serde_json-1" ] }
 tokio-rusqlite = "0.11.0"
-tokio-rustls = { version = "0.26.6", default-features = false, features = [ "ring", "tls12" ] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = [ "aws_lc_rs", "tls12" ] }
 tokio-util = { version = "0.7.20", features = [ "io", "compat" ] }
 toml = "1.2.3"
 topcoat = { version = "0.12.1", default-features = false, features = [

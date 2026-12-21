@@ -60,7 +60,10 @@ pub fn build_client_connector(
     roots.add_parsable_certificates(native.certs);
   }
 
-  let builder = ClientConfig::builder().with_root_certificates(roots);
+  let provider = rustls::crypto::aws_lc_rs::default_provider();
+  let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots);
   let client_cfg = if let Some((cert_file, key_file)) = client_identity {
     let cert_bytes = std::fs::read(cert_file)?;
     let cert_chain = CertificateDer::pem_slice_iter(&cert_bytes)

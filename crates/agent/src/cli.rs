@@ -108,8 +108,8 @@ where
     std::process::exit(code);
   }
 
-  // Use ring for tls.
-  rustls::crypto::ring::default_provider()
+  // Use aws-lc-rs for TLS.
+  rustls::crypto::aws_lc_rs::default_provider()
     .install_default()
     .map_err(|_| report!("a rustls CryptoProvider is already installed"))?;
 

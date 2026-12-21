@@ -253,7 +253,11 @@ fn acceptor(tls: &RemoteCacheTls) -> misstep::Result<TlsAcceptor> {
     roots.add(certificate?)?;
   }
 
-  let mut verifier = WebPkiClientVerifier::builder(Arc::new(roots));
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+  let mut verifier = WebPkiClientVerifier::builder_with_provider(
+    Arc::new(roots),
+    Arc::clone(&provider),
+  );
 
   if let Some(crl_file) = &tls.crl_file {
     let crls = CertificateRevocationListDer::pem_file_iter(crl_file)
@@ -262,7 +266,8 @@ fn acceptor(tls: &RemoteCacheTls) -> misstep::Result<TlsAcceptor> {
     verifier = verifier.with_crls(crls);
   }
 
-  let mut config = ServerConfig::builder()
+  let mut config = ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()?
     .with_client_cert_verifier(verifier.build()?)
     .with_single_cert(chain, key)?;
 

@@ -7,7 +7,7 @@ use std::{
   net::IpAddr,
   path::PathBuf,
   pin::Pin,
-  sync::{Arc, Once},
+  sync::Arc,
   task::{Context, Poll},
 };
 
@@ -117,7 +117,7 @@ pub fn resolve(database_url: &str) -> misstep::Result<DatabaseTarget> {
 
   let tls = match mode {
     TlsMode::Disable => None,
-    mode => Some(tls_connector(mode, root_store(root_cert.as_ref())?)),
+    mode => Some(tls_connector(mode, root_store(root_cert.as_ref())?)?),
   };
   Ok(DatabaseTarget {
     url: url.into(),
@@ -135,16 +135,15 @@ fn is_local_host(host: &str) -> bool {
       .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn tls_connector(mode: TlsMode, roots: rustls::RootCertStore) -> DatabaseTls {
-  static TLS_PROVIDER: Once = Once::new();
-
-  let provider = rustls::crypto::ring::default_provider();
+fn tls_connector(
+  mode: TlsMode,
+  roots: rustls::RootCertStore,
+) -> misstep::Result<DatabaseTls> {
+  let provider = rustls::crypto::aws_lc_rs::default_provider();
   let signature_algorithms = provider.signature_verification_algorithms;
-  TLS_PROVIDER.call_once(move || {
-    let _ = provider.install_default();
-  });
 
-  let builder = rustls::ClientConfig::builder();
+  let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+    .with_safe_default_protocol_versions()?;
   let config = match mode {
     TlsMode::VerifyFull => {
       builder.with_root_certificates(roots).with_no_client_auth()
@@ -167,7 +166,7 @@ fn tls_connector(mode: TlsMode, roots: rustls::RootCertStore) -> DatabaseTls {
         .with_no_client_auth()
     },
   };
-  DatabaseTls(Arc::new(config))
+  Ok(DatabaseTls(Arc::new(config)))
 }
 
 fn root_store(

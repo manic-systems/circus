@@ -17,7 +17,7 @@ async fn get_pool() -> Option<circus_common::PgPool> {
   static CRYPTO: std::sync::Once = std::sync::Once::new();
   CRYPTO.call_once(|| {
     circus_common::install_crypto_provider()
-      .expect("install ring crypto provider");
+      .expect("install aws-lc-rs crypto provider");
   });
 
   let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
