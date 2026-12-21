@@ -9,14 +9,14 @@ use crate::error::{CiError, Result};
 const WEBHOOK_SECRET_PREFIX: &str = "v1";
 const NONCE_LEN: usize = 12;
 
-/// Pin ring as the process-level rustls crypto provider.
+/// Pin aws-lc-rs as the process-level rustls crypto provider.
 ///
 /// # Errors
 ///
 /// Returns an error if a provider was already installed, which should never
 /// happen.
 pub fn install_crypto_provider() -> misstep::Result<()> {
-  rustls::crypto::ring::default_provider()
+  rustls::crypto::aws_lc_rs::default_provider()
     .install_default()
     .map_err(|_| {
       misstep::report!("a rustls CryptoProvider is already installed")

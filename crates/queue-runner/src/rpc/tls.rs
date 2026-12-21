@@ -35,6 +35,7 @@ pub fn build_acceptor(cfg: &RpcTlsConfig) -> misstep::Result<TlsAcceptor> {
     report!("no usable private key in {}: {e}", cfg.key_file.display())
   })?;
 
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let server_cfg = if let Some(ca_path) = &cfg.client_ca {
     let ca_bytes = std::fs::read(ca_path)
       .with_context(|| format!("read client CA {}", ca_path.display()))?;
@@ -42,17 +43,22 @@ pub fn build_acceptor(cfg: &RpcTlsConfig) -> misstep::Result<TlsAcceptor> {
     for cert in CertificateDer::pem_slice_iter(&ca_bytes) {
       roots.add(cert?)?;
     }
-    let builder = WebPkiClientVerifier::builder(Arc::new(roots));
+    let builder = WebPkiClientVerifier::builder_with_provider(
+      Arc::new(roots),
+      Arc::clone(&provider),
+    );
     let verifier = if cfg.require_client_cert {
       builder.build()?
     } else {
       builder.allow_unauthenticated().build()?
     };
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(Arc::clone(&provider))
+      .with_safe_default_protocol_versions()?
       .with_client_cert_verifier(verifier)
       .with_single_cert(cert_chain, key)?
   } else {
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(provider)
+      .with_safe_default_protocol_versions()?
       .with_no_client_auth()
       .with_single_cert(cert_chain, key)?
   };
