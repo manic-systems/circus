@@ -21,9 +21,11 @@ in {
       type = nullOr path;
       default = null;
       description = ''
-        Path to a file containing the bearer token. The token is rendered
-        into a runtime config private to the service and never lands in
-        the Nix store. Set this or `joinTokenFile`.
+        Path to a file containing the **raw** bearer token (not its hash),
+        with no `NAME=value` wrapper or quotes. Trailing whitespace and
+        newlines are stripped when rendering the runtime config. The token
+        is rendered into a runtime config private to the service and never
+        lands in the Nix store. Set this or `joinTokenFile`.
       '';
     };
 
@@ -31,9 +33,12 @@ in {
       type = nullOr path;
       default = null;
       description = ''
-        Path to a file containing a join token. On first start the agent
-        trades it for a runner-issued machine ID and session token, kept in
-        `<work_dir>/session`. Set this or `authTokenFile`.
+        Path to a file containing the **raw** join token (not its SHA-256
+        hash), with no `NAME=value` wrapper or quotes. Trailing whitespace
+        and newlines are stripped when rendering the runtime config. On
+        first start the agent trades it for a runner-issued machine ID and
+        session token, kept in `<work_dir>/session`. Set this or
+        `authTokenFile`.
       '';
     };
 
