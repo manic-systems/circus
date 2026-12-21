@@ -449,6 +449,12 @@ tokens works the same way. Replace their `auth_tokens` entries with a
 `join_tokens` entry and switch the agents to `join_token`, and each host will
 take back its name once the old session disconnects.
 
+The shared token file (or `agent.join_token`) must contain the verbatim raw
+token, not the SHA-256 hash. The NixOS and Darwin modules strip trailing
+whitespace and newlines (including CRLF) when rendering the runtime config, so
+files written with `printf '%s\n'` work; avoid leading whitespace, quotes, or
+`NAME=value` wrappers.
+
 You can revoke a joined agent with
 `circusctl admin builders revoke <machine_id>`, the Revoke button in the admin
 dashboard, or `POST /api/v1/admin/builders/sessions/{machine_id}/revoke`. If the

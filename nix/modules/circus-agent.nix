@@ -58,7 +58,9 @@ in {
         WorkingDirectory = cfg.settings.agent.work_dir;
 
         # Render the auth token into a runtime config that is private to
-        # this unit. The token never lands in the Nix store.
+        # this unit. The token never lands in the Nix store. Trailing
+        # whitespace (including CRLF) is stripped so token files written by
+        # editors or agenix work the same as the Darwin module.
         LoadCredential =
           ["auth_token:${tokenFile}"]
           ++ optionals sshEnabled [
@@ -68,10 +70,9 @@ in {
         BindReadOnlyPaths = optional sshEnabled "${sshConfig}:/etc/ssh/ssh_config";
         ExecStartPre = pkgs.writeShellScript "circus-agent-render-config" ''
           set -eu
-          token="$(cat "$CREDENTIALS_DIRECTORY/auth_token")"
           install -m 0600 /dev/null "$RUNTIME_DIRECTORY/circus-agent.toml"
-          ${pkgs.jq}/bin/jq -Rrs --arg tok "$token" \
-            '($tok | @json) as $j | gsub("\"@CIRCUS_AGENT_AUTH_TOKEN@\""; $j)' \
+          ${pkgs.jq}/bin/jq -Rrs --rawfile tok "$CREDENTIALS_DIRECTORY/auth_token" \
+            '($tok | sub("\\s+$"; "") | @json) as $j | gsub("\"@CIRCUS_AGENT_AUTH_TOKEN@\""; $j)' \
             ${configFile} > "$RUNTIME_DIRECTORY/circus-agent.toml"
         '';
         RuntimeDirectory = "circus-agent";

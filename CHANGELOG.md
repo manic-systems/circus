@@ -38,6 +38,9 @@ correct existing behaviour, "Changed" for updates to existing behaviour, and
 
 ### Fixed
 
+- The NixOS `circus-agent` module now strips trailing whitespace from token
+  files, matching the Darwin module, so CRLF or trailing spaces no longer cause
+  authentication failures.
 - The sign-in button on private dashboard pages now opens the login page, so
   OIDC providers are offered there too.
 - `logs.compress` previously had no effect. When it is set, completed build logs

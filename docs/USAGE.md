@@ -783,8 +783,13 @@ $ printf 'token_hash (runner): %s\n' "$TOKEN_HASH"
 Pass the raw token to the agent via `joinTokenFile` (or `authTokenFile` if using
 static tokens) and put `token_hash` in the matching
 `[[queue_runner.rpc.join_tokens]]` or `[[queue_runner.rpc.auth_tokens]]` entry
-on the runner. Use `printf '%s'` when hashing. A trailing newline produces a
-different hash and authentication will fail.
+on the runner. The token file must contain only the verbatim raw token, not the
+hash, a `NAME=value` assignment, or quotes. The NixOS and Darwin agent modules
+strip trailing whitespace and newlines (including CRLF) when rendering their
+runtime config, so a file ending in `\n` (for example from `printf '%s\n'`)
+works; leading whitespace or quotes change the token. Use `printf '%s'` when
+hashing. A trailing newline in the hashed value produces a different hash and
+authentication will fail.
 
 #### Inspecting agent sessions
 
