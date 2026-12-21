@@ -103,16 +103,17 @@ pub struct RemoteCacheListener {
   pub instances: Vec<String>,
 }
 
-/// TLS that requires a client certificate signed by `client_ca`.
+/// TLS that requires a client certificate signed by `client_ca_file`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteCacheTls {
-  pub cert_file: PathBuf,
-  pub key_file:  PathBuf,
-  pub client_ca: PathBuf,
+  pub cert_file:      PathBuf,
+  pub key_file:       PathBuf,
+  #[serde(alias = "client_ca")]
+  pub client_ca_file: PathBuf,
   /// PEM certificate revocation lists checked against client certificates,
   /// read at startup.
   #[serde(default)]
-  pub crl_file:  Option<PathBuf>,
+  pub crl_file:       Option<PathBuf>,
 }
 
 /// Outbound HTTP to URLs that projects configure.

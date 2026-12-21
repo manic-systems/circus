@@ -23,6 +23,10 @@ correct existing behaviour, "Changed" for updates to existing behaviour, and
 
 ### Changed
 
+- `client_ca` under `[queue_runner.rpc.tls]` and `[remote_cache.listeners.tls]`
+  is renamed to `client_ca_file` so all TLS path keys share the `_file` suffix
+  and the NixOS module can pass them through systemd credentials. The old name
+  is still accepted as a deserialization alias.
 - Builds are queued while their evaluation is still running, in batches as jobs
   are discovered. An evaluation that fails or times out keeps the builds it
   already queued, but its aggregate jobs are not created.

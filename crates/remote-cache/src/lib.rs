@@ -247,8 +247,10 @@ fn acceptor(tls: &RemoteCacheTls) -> misstep::Result<TlsAcceptor> {
     .map_err(|error| report!("read {}: {error}", tls.key_file.display()))?;
 
   let mut roots = RootCertStore::empty();
-  for certificate in CertificateDer::pem_file_iter(&tls.client_ca)
-    .map_err(|error| report!("read {}: {error}", tls.client_ca.display()))?
+  for certificate in CertificateDer::pem_file_iter(&tls.client_ca_file)
+    .map_err(|error| {
+      report!("read {}: {error}", tls.client_ca_file.display())
+    })?
   {
     roots.add(certificate?)?;
   }

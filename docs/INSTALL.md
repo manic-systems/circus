@@ -544,7 +544,7 @@ pinned builds.
 `circus-remote-cache` serves a Bazel remote-execution API cache, the action
 cache and CAS without execution. Each instance evicts least recently used
 entries past its byte budgets. A listener without `tls` speaks plain HTTP/2, and
-one with `tls` requires a client certificate signed by `client_ca`. Only
+one with `tls` requires a client certificate signed by `client_ca_file`. Only
 `writable` listeners accept uploads. A listener's `instances` limits it to those
 instances, every instance when unset. On NixOS, enable it with
 `services.circus.remoteCache.enable`.
@@ -570,7 +570,7 @@ instances = ["main"]
 [remote_cache.listeners.tls]
 cert_file = "/run/secrets/remote-cache.pem"
 key_file = "/run/secrets/remote-cache.key"
-client_ca = "/etc/remote-cache/clients-ca.pem"
+client_ca_file = "/etc/remote-cache/clients-ca.pem"
 crl_file = "/etc/remote-cache/clients.crl"
 ```
 

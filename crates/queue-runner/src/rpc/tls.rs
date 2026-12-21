@@ -1,5 +1,5 @@
 //! Runner-side TLS. Builds a `tokio_rustls::TlsAcceptor` from the
-//! configured server identity. When `client_ca` is set the acceptor
+//! configured server identity. When `client_ca_file` is set the acceptor
 //! verifies any client cert an agent presents, and can require one when
 //! `require_client_cert` is enabled. CN pinning runs after the handshake,
 //! where it can compare the verified cert identity with the agent's registered
@@ -36,7 +36,7 @@ pub fn build_acceptor(cfg: &RpcTlsConfig) -> misstep::Result<TlsAcceptor> {
   })?;
 
   let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-  let server_cfg = if let Some(ca_path) = &cfg.client_ca {
+  let server_cfg = if let Some(ca_path) = &cfg.client_ca_file {
     let ca_bytes = std::fs::read(ca_path)
       .with_context(|| format!("read client CA {}", ca_path.display()))?;
     let mut roots = RootCertStore::empty();

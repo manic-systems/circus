@@ -326,7 +326,7 @@ secret_access_key = "..."
 [queue_runner.rpc.tls]
 cert_file           = "/var/lib/circus/tls/runner.crt"
 key_file            = "/var/lib/circus/tls/runner.key"
-client_ca           = "/var/lib/circus/tls/clients.ca.crt" # enables client-cert verification
+client_ca_file      = "/var/lib/circus/tls/clients.ca.crt" # enables client-cert verification
 pin_cn              = true                                 # CN must equal agent.name
 require_client_cert = false                                # true opts into strict mTLS
 ```
@@ -580,7 +580,7 @@ Then configure those files. A strict mTLS deployment uses:
 [queue_runner.rpc.tls]
 cert_file           = "/var/lib/circus/tls/runner.crt"
 key_file            = "/var/lib/circus/tls/runner.key"
-client_ca           = "/var/lib/circus/tls/ca.crt"    # enables client-cert verification
+client_ca_file      = "/var/lib/circus/tls/ca.crt"    # enables client-cert verification
 require_client_cert = true                            # strict mTLS
 pin_cn              = true
 
@@ -590,6 +590,14 @@ ca_file   = "/etc/circus/tls/ca.crt"       # trusts the runner certificate
 cert_file = "/etc/circus/tls/build-01.crt" # optional mTLS identity
 key_file  = "/etc/circus/tls/build-01.key"
 ```
+
+`agent.tls.ca_file` and `queue_runner.rpc.tls.client_ca_file` are different
+roles even when they point at the same CA file: the agent trusts the runner's
+server certificate, while the runner trusts the client certificates agents
+present. Because both are paths, they use the `*_file` suffix consistently; the
+old `client_ca` key is still accepted as an alias on both the RPC and remote
+cache listeners. With a single internal CA, share one secret or path between
+both settings.
 
 Distribute public certificates (`ca.crt`, `runner.crt`, and client certificates)
 with normal configuration or deployment tools. Move private keys through a
@@ -772,7 +780,7 @@ Operational notes:
   use OIDC, since a bearer token is bound to one machine ID. The verified
   repository is stored with the live session for scheduling decisions.
 - Optional mTLS via `tokio-rustls`. Cert + key live under
-  `[queue_runner.rpc].tls`, and setting `client_ca` attaches a
+  `[queue_runner.rpc].tls`, and setting `client_ca_file` attaches a
   `WebPkiClientVerifier` for any client cert an agent presents. Agents may still
   connect token-only unless `require_client_cert = true` is set. With
   `pin_cn = true`, the verified cert name must match the registered agent
