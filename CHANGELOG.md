@@ -41,6 +41,9 @@ correct existing behaviour, "Changed" for updates to existing behaviour, and
 - The NixOS `circus-agent` module now strips trailing whitespace from token
   files, matching the Darwin module, so CRLF or trailing spaces no longer cause
   authentication failures.
+- The queue runner's join-token rejection warning now reports a hash mismatch
+  and the number of configured join tokens instead of the ambiguous "bad join
+  token".
 - The sign-in button on private dashboard pages now opens the login page, so
   OIDC providers are offered there too.
 - `logs.compress` previously had no effect. When it is set, completed build logs
