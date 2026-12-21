@@ -350,7 +350,12 @@ impl WorkerPool {
       let result = async {
         // Computed here so slow dry-runs on a cold queue don't serialize the
         // scheduler loop.
-        let build = features::ensure_effective_features(&pool, build).await;
+        let build = features::ensure_effective_features(
+          &pool,
+          nix_store.as_deref(),
+          build,
+        )
+        .await;
 
         let (
           global_timeout,
