@@ -934,7 +934,9 @@ in {
             ProtectHome = true;
             NoNewPrivileges = true;
             PrivateTmp = true;
-            ProtectKernelTunables = true;
+            # ProtectKernelTunables masks paths under /proc, so Linux denies
+            # bubblewrap's private procfs mount for isolated output imports.
+            ReadOnlyPaths = ["/sys"];
             ProtectKernelModules = true;
             ProtectControlGroups = true;
             RestrictSUIDSGID = true;

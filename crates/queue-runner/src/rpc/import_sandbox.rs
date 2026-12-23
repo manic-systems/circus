@@ -119,10 +119,9 @@ impl ImportSandbox {
   ) -> misstep::Result<Command> {
     let mut command = Command::new(&self.bwrap);
     command.args(BWRAP_ISOLATION);
-    // Nix resolves its own binary via /proc/self/exe; fake the link instead of
-    // mounting /proc.
-    command.args(["--dir", "/proc/self", "--symlink"]);
-    command.arg(program).arg("/proc/self/exe");
+    // Nix uses /proc/self/fd to query symlink xattrs during NAR restore.
+    // Mount procfs for the private PID namespace created by --unshare-all.
+    command.args(["--proc", "/proc"]);
     for path in &self.runtime {
       command.args(["--ro-bind", path, path]);
     }
