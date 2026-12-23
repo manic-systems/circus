@@ -2,7 +2,7 @@ use circus_codegen::queries::api_keys as q;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, from_pg_timestamp, is_unique_violation},
+  db::{GenericClient, PgPool, from_pg_timestamp, is_unique_violation},
   error::{CiError, Result},
   models::ApiKey,
   roles::GlobalRole,
@@ -36,8 +36,22 @@ pub async fn create(
   role: GlobalRole,
 ) -> Result<ApiKey> {
   let client = pool.get().await?;
+  create_with(&client, name, key_hash, role).await
+}
+
+/// Create an API key with an existing client or transaction.
+///
+/// # Errors
+///
+/// Returns error if database insert fails or key already exists.
+pub async fn create_with(
+  client: &impl GenericClient,
+  name: &str,
+  key_hash: &str,
+  role: GlobalRole,
+) -> Result<ApiKey> {
   let row = q::create()
-    .bind(&client, &name, &key_hash, &role.as_str())
+    .bind(client, &name, &key_hash, &role.as_str())
     .one()
     .await
     .map_err(|e| {
