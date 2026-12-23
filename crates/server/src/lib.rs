@@ -1,6 +1,7 @@
 #![recursion_limit = "512"]
 
 pub mod audit;
+mod auth_bootstrap;
 pub mod auth_middleware;
 pub mod cache_overview;
 pub mod cli;

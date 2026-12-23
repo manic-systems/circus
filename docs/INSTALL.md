@@ -1283,33 +1283,11 @@ and admin workflows are covered in [USAGE.md](./USAGE.md).
 > [USAGE.md § First-Time Bootstrapping](./USAGE.md#first-time-bootstrapping) for
 > examples.
 
-If you need to bootstrap manually, create the first admin API key via SQL.
-SHA-256 hashed API keys are stored in the `api_keys` table:
-
-<!--markdownlint-disable MD013-->
-
-```bash
-# Generate a key and its hash
-$ export CIRCUS_KEY="circus_$(openssl rand -hex 32)"
-$ export CIRCUS_HASH=$(echo -n "$CIRCUS_KEY" | sha256sum | cut -d' ' -f1)
-
-# Insert into the database
-$ sudo -u circus psql -U circus -d circus -c \
-  "INSERT INTO api_keys (name, key_hash, role) VALUES ('admin', '$CIRCUS_HASH', 'admin')"
-
-# XXX: Save the key. It cannot be recovered from the hash.
-# echo "Admin API key: $CIRCUS_KEY"
-```
-
-<!--markdownlint-enable MD013-->
-
-Once you have an admin API key, create additional users with
-`circusctl admin users create` or from the admin dashboard. Creating users
-directly via SQL is impractical because passwords use argon2id hashing.
-
-> [!TIP]
-> Subsequent keys can be created with `circusctl admin api-keys create` or the
-> admin dashboard using this initial admin key.
+For a manual install, use `circus server bootstrap api-key` or
+`circus server bootstrap user` after applying the database migrations. See
+[Manual bootstrap](./USAGE.md#manual-bootstrap-any-setup) for the commands and
+credential file handling. Use `circusctl admin` or the dashboard to manage
+additional credentials.
 
 ## Monitoring
 

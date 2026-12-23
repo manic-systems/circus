@@ -22,6 +22,7 @@ percent-encoding.workspace    = true
 pound.workspace               = true
 reqwest.workspace             = true
 ring.workspace                = true
+rpassword.workspace           = true
 rustls.workspace              = true
 rustls-native-certs.workspace = true
 serde.workspace               = true
@@ -29,6 +30,7 @@ serde_json.workspace          = true
 sha2.workspace                = true
 subtle.workspace              = true
 tar.workspace                 = true
+tempfile.workspace            = true
 thiserror.workspace           = true
 tokio.workspace               = true
 tokio-rusqlite.workspace      = true
@@ -56,7 +58,6 @@ regex.workspace  = true
 [dev-dependencies]
 circus-migrations.workspace = true
 serde_urlencoded            = "0.7"
-tempfile.workspace          = true
 tower.workspace             = true
 
 [lints]

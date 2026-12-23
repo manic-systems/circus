@@ -5,9 +5,11 @@ use circus_common::Database;
 use circus_config::Config;
 use misstep::ResultExt as _;
 use pound::Parse;
+use regex::Regex;
 use tokio::net::TcpListener;
 
 use crate::{
+  auth_bootstrap,
   routes,
   routes::oidc::OidcProviders,
   signing,
@@ -19,7 +21,13 @@ use crate::{
 #[pound(name = "circus-server")]
 struct Cli {
   /// Config file.
-  #[pound(short, long, env = "CIRCUS_CONFIG_FILE", value_name = "FILE")]
+  #[pound(
+    short,
+    long,
+    global,
+    env = "CIRCUS_CONFIG_FILE",
+    value_name = "FILE"
+  )]
   config: Option<PathBuf>,
 
   /// Address to bind. Overrides `[server].host`.
@@ -43,6 +51,18 @@ struct Cli {
   /// asset sources only exist where the binary was built.
   #[pound(long, value_name = "DIR", hidden, exclusive)]
   bundle_assets: Option<PathBuf>,
+
+  #[pound(subcommand)]
+  command: Option<Command>,
+}
+
+#[derive(Parse)]
+enum Command {
+  /// Create the first admin credentials directly in PostgreSQL.
+  Bootstrap {
+    #[pound(subcommand)]
+    command: auth_bootstrap::Command,
+  },
 }
 
 #[expect(
@@ -119,6 +139,11 @@ where
 
   let mut config = Config::load(cli.config.as_deref())?;
   circus_common::init_tracing(&config.tracing);
+
+  if let Some(Command::Bootstrap { command }) = cli.command {
+    return auth_bootstrap::run(&config, command).await;
+  }
+
   circus_http::guard::allow_internal(&config.outbound.allow_internal)?;
 
   let host = cli.host.unwrap_or_else(|| config.server.host.clone());
@@ -130,6 +155,18 @@ where
   }
 
   serve(config, &format!("{host}:{port}")).await
+}
+
+pub(crate) fn email_regex(config: &Config) -> misstep::Result<Option<Regex>> {
+  config
+    .server
+    .email_validation_regex
+    .as_deref()
+    .map(|pattern| {
+      Regex::new(pattern)
+        .map_err(|e| misstep::report!("Invalid email_validation_regex: {e}"))
+    })
+    .transpose()
 }
 
 /// Serve `config` on `bind_addr` until a shutdown signal arrives.
@@ -173,16 +210,7 @@ pub async fn serve(config: Config, bind_addr: &str) -> misstep::Result<()> {
   csrf_secret[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
   csrf_secret[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
 
-  let email_regex = config
-    .server
-    .email_validation_regex
-    .as_deref()
-    .map(|pat| {
-      regex::Regex::new(pat)
-        .map(Arc::new)
-        .map_err(|e| misstep::report!("Invalid email_validation_regex: {e}"))
-    })
-    .transpose()?;
+  let email_regex = email_regex(&config)?.map(Arc::new);
 
   let nix_store = NixStore::new(config.nix.store_dir.clone())
     .map_err(misstep::Report::msg)?;

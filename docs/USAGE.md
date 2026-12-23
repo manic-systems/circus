@@ -368,8 +368,7 @@ the policy and its storage boundaries.
 ## First-Time Bootstrapping
 
 On a fresh installation there are no users or API keys yet. You need an admin
-account and an admin API key before you can use `circusctl admin` commands or
-the admin dashboard.
+API key for `circusctl admin` and an admin account for the dashboard.
 
 Several other secrets exist in a full deployment, depending on which features
 you enable. Most of them are independent and only needed if you turn on that
@@ -453,32 +452,29 @@ dashboard and API changes and preserve omitted projects and jobsets. Set
 `allow_runtime_mutation` on an individual `[[declarative.projects]]` entry to
 override the global policy for that project.
 
-### Manual database insertion (any setup)
+### Manual bootstrap (any setup)
 
-If you cannot restart the server or prefer direct SQL, insert records into
-PostgreSQL:
+After applying the database migrations, run the following with access to the
+server's config file and write access to its PostgreSQL database. The server
+does not need to be running.
 
 ```bash
-# Create the first admin API key
-export CIRCUS_KEY="circus_$(openssl rand -hex 32)"
-export CIRCUS_HASH=$(echo -n "$CIRCUS_KEY" | sha256sum | cut -d' ' -f1)
-sudo -u circus psql -U circus -d circus -c \
-  "INSERT INTO api_keys (name, key_hash, role) VALUES ('admin', '$CIRCUS_HASH', 'admin')"
+# API access for circusctl
+circus server --config /etc/circus/circus.toml bootstrap api-key \
+  --name admin --key-out ./circus-admin.key
 
-# Create the first admin user
-# The password is hashed with argon2id, generating that hash from the shell
-# is impractical. If you must insert users directly, use a known argon2 hash
-# or prefer the declarative config approach.
+# Local dashboard login
+circus server --config /etc/circus/circus.toml bootstrap user \
+  --username admin --email admin@example.org
 ```
 
-> [!WARNING]
-> The password must be an argon2id hash. Generating one from the shell is
-> impractical; prefer the declarative config approach for user creation. Once
-> you have an admin API key, use `circusctl admin users create` for additional
-> users.
+The API key is saved to a new private file; an existing file is never replaced.
+The user command prompts for the password without echoing it. For automation,
+pass `--password-file FILE` instead.
 
-Once you have an admin API key, subsequent users and keys are managed with
-`circusctl admin` (see below).
+Run either command or both. Each refuses if an admin credential of its own type
+already exists; these are not recovery commands. Once you have an admin API key,
+manage additional users and keys with `circusctl admin` (see below).
 
 ### API Keys
 

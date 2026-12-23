@@ -8,7 +8,13 @@ use regex::Regex;
 use uuid::Uuid;
 
 use crate::{
-  db::{PgPool, from_pg_timestamp, is_unique_violation, to_pg_timestamp},
+  db::{
+    GenericClient,
+    PgPool,
+    from_pg_timestamp,
+    is_unique_violation,
+    to_pg_timestamp,
+  },
   error::{CiError, Result},
   models::{CreateUser, LoginCredentials, UpdateUser, User, UserType},
   roles::GlobalRole,
@@ -99,6 +105,20 @@ pub async fn create(
   data: &CreateUser,
   email_regex: Option<&Regex>,
 ) -> Result<User> {
+  let client = pool.get().await?;
+  create_with(&client, data, email_regex).await
+}
+
+/// Create a validated user with an existing client or transaction.
+///
+/// # Errors
+///
+/// Returns error if validation or database insertion fails.
+pub async fn create_with(
+  client: &impl GenericClient,
+  data: &CreateUser,
+  email_regex: Option<&Regex>,
+) -> Result<User> {
   // Validate username
   validate_username(&data.username)?;
 
@@ -117,10 +137,9 @@ pub async fn create(
 
   let password_hash = hash_password(&data.password)?;
 
-  let client = pool.get().await?;
   let row = q::create()
     .bind(
-      &client,
+      client,
       &data.username,
       &data.email,
       &data.full_name,
