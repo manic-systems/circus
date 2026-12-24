@@ -54,6 +54,15 @@ poll_interval = 5
 work_dir      = "/tmp/circus-queue-runner"
 workers       = 4
 
+# Keep the latest usable successes per jobset, job, branch and system.
+# Zero (the default) uses max_age_days instead.
+# [gc]
+# keep_successful_builds = 1
+#
+# [gc.project_keep_successful_builds]
+# releases = 3
+# scratch  = 0
+
 [cache]
 enabled = true
 # cache_url = "https://ci.example.org/nix-cache/"
