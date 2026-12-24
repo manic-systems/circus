@@ -718,6 +718,31 @@ the queue forever. Restarting the failed build also returns its
 `dependency_failed` dependents to pending, so a single restart revives the whole
 affected subtree.
 
+#### Build output retention
+
+With garbage collection enabled, set a default count in the Circus configuration
+and override it by project name:
+
+```toml
+[gc]
+keep_successful_builds = 1
+
+[gc.project_keep_successful_builds]
+releases = 3
+scratch = 0
+```
+
+This keeps the latest usable success per jobset, job, branch, and system, with
+three for `releases` and age-based cleanup for `scratch`. A count of `0` (the
+default) uses `gc.max_age_days` instead. Pull request, tag, and implicit
+dependency builds also use age-based cleanup.
+
+Only successful builds with all outputs still rooted in the local Nix store
+count. A failure or a success with missing outputs cannot displace the last
+usable build. Superseded outputs can be collected before `gc.max_age_days`;
+manually pinned outputs are still protected. The policy neither restores
+collected outputs nor schedules rebuilds.
+
 Use `keep=true` for build outputs that must survive garbage collection. A kept
 build pins every recorded product for that build: GC cleanup preserves the
 primary build root, any recorded product GC root path, and any root symlink
@@ -726,8 +751,8 @@ whose target is a kept product path.
 Admins can inspect retained outputs from the dashboard's **Administration** page
 under **Pinned Build Outputs**. The table shows the build, output name, store
 path, and recorded GC root. Use **Unpin Build** there, or run
-`circusctl builds keep <build-id> --clear`, to make all outputs for that build
-eligible for normal GC cleanup again after their roots age out.
+`circusctl builds keep <build-id> --clear`, to return those outputs to the
+configured retention policy.
 
 The same data is available through the admin API:
 

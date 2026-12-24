@@ -288,6 +288,8 @@ configuration or the Nix store.
 | `gc`                 | `gc_roots_dir`                                         | `/nix/var/nix/gcroots/per-user/circus/circus-roots` | GC roots directory                                                        |
 | `gc`                 | `max_age_days`                                         | `30`                                                | Remove GC roots older than N days                                         |
 | `gc`                 | `cleanup_interval`                                     | `3600`                                              | GC cleanup interval (seconds)                                             |
+| `gc`                 | `keep_successful_builds`                               | `0`                                                 | Usable successes per jobset, job, branch and system; `0` uses age limits  |
+| `gc`                 | `project_keep_successful_builds`                       | `{}`                                                | Override `keep_successful_builds` by project name; `0` uses age limits    |
 | `logs`               | `log_dir`                                              | `/var/lib/circus/logs`                              | Build log storage directory                                               |
 | `logs`               | `compress`                                             | `false`                                             | Store completed logs as zstd `.log.zst`                                   |
 | `cache`              | `enabled`                                              | `true`                                              | Serve a Nix binary cache at `/nix-cache/`                                 |
