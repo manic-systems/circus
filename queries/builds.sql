@@ -376,6 +376,56 @@ ORDER BY drv_path, completed_at DESC;
 --! list_pinned_ids
 SELECT id FROM builds WHERE keep = true;
 
+--! successful_build_roots : (root_target?)
+-- Count only complete, locally rooted output sets: a cached success with missing
+-- outputs must not displace the last usable build. PRs, tags and implicit
+-- dependency jobs do not keep permanent history of their own.
+WITH project_limits AS (
+  SELECT id, COALESCE((:project_limits::jsonb ->> name)::bigint, :default_limit::bigint) AS build_limit
+  FROM projects
+),
+candidates AS (
+  SELECT b.id, e.jobset_id, b.job_name, b.system,
+    CASE WHEN j.branch_pattern IS NOT NULL OR j.tag_pattern IS NOT NULL
+      THEN COALESCE(e.source_scope, 'branch:' || COALESCE(j.branch, 'HEAD'))
+    END AS branch_scope,
+    e.evaluation_time, b.completed_at, pl.build_limit,
+    COALESCE(
+      (SELECT array_agg(bp.path) FROM build_products bp WHERE bp.build_id = b.id),
+      (SELECT array_agg(o.path) FROM build_outputs o WHERE o.build = b.id AND o.path IS NOT NULL),
+      (SELECT array_agg(v #>> '{}') FROM jsonb_each(
+        CASE WHEN jsonb_typeof(b.outputs) = 'object' THEN b.outputs ELSE '{}'::jsonb END
+      ) AS output(k, v) WHERE jsonb_typeof(v) = 'string'),
+      ARRAY[b.build_output_path]
+    ) AS output_paths
+  FROM builds b
+  JOIN evaluations e ON e.id = b.evaluation_id
+  JOIN jobsets j ON j.id = e.jobset_id
+  JOIN project_limits pl ON pl.id = j.project_id
+  WHERE pl.build_limit > 0
+    AND b.status = 'succeeded'
+    AND NOT b.is_aggregate
+    AND NOT starts_with(b.job_name, :dependency_prefix::text)
+    AND e.pr_number IS NULL
+    AND (e.source_scope IS NULL OR e.source_scope LIKE 'branch:%')
+),
+ranked AS (
+  SELECT id, output_paths,
+    row_number() OVER (
+      PARTITION BY jobset_id, job_name, system, branch_scope
+      ORDER BY evaluation_time DESC, completed_at DESC NULLS LAST, id DESC
+    ) <= build_limit AS keep
+  FROM candidates
+  WHERE output_paths <@ :rooted_paths::text[]
+)
+SELECT unnest(output_paths) AS path, NULL::text AS root_target
+FROM ranked WHERE keep
+UNION
+SELECT bp.gc_root_path AS path, bp.path AS root_target
+FROM ranked r
+JOIN build_products bp ON bp.build_id = r.id
+WHERE NOT r.keep AND bp.gc_root_path IS NOT NULL;
+
 --! list_rooted_drv_paths
 SELECT DISTINCT drv_path FROM builds
 WHERE status IN ('pending', 'running')

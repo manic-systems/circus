@@ -1,5 +1,6 @@
 use std::{
-  collections::{HashMap, HashSet},
+  collections::{BTreeMap, HashMap, HashSet},
+  path::PathBuf,
   time::Duration,
 };
 
@@ -1157,6 +1158,45 @@ pub async fn list_pinned_ids(pool: &PgPool) -> Result<HashSet<Uuid>> {
   let client = pool.get().await?;
   let rows = q::list_pinned_ids().bind(&client).all().await?;
   Ok(rows.into_iter().collect())
+}
+
+#[derive(Default)]
+pub struct SuccessfulBuildRoots {
+  pub keep_outputs: HashSet<PathBuf>,
+  pub expire_roots: HashMap<PathBuf, PathBuf>,
+}
+
+/// Resolve automatic retention against the outputs still rooted in this store.
+///
+/// # Errors
+///
+/// Returns an error if the database query fails.
+pub async fn successful_build_roots(
+  pool: &PgPool,
+  default_limit: u32,
+  project_limits: &BTreeMap<String, u32>,
+  rooted_paths: &[String],
+) -> Result<SuccessfulBuildRoots> {
+  let client = pool.get().await?;
+  let rows = q::successful_build_roots()
+    .bind(
+      &client,
+      &Json(project_limits),
+      &i64::from(default_limit),
+      &DEPENDENCY_JOB_PREFIX.to_owned(),
+      &rooted_paths,
+    )
+    .all()
+    .await?;
+  let mut roots = SuccessfulBuildRoots::default();
+  for row in rows {
+    if let Some(target) = row.root_target {
+      roots.expire_roots.insert(row.path.into(), target.into());
+    } else {
+      roots.keep_outputs.insert(row.path.into());
+    }
+  }
+  Ok(roots)
 }
 
 /// Derivations of builds that are still pending or running, or that finished
