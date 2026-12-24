@@ -368,10 +368,25 @@ pub enum EvaluatorSystems {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GcConfig {
-  pub gc_roots_dir:     PathBuf,
-  pub enabled:          bool,
-  pub max_age_days:     u64,
-  pub cleanup_interval: u64,
+  pub gc_roots_dir:                   PathBuf,
+  pub enabled:                        bool,
+  pub max_age_days:                   u64,
+  pub cleanup_interval:               u64,
+  /// Successful builds to retain per branch job and system; zero is age-only.
+  pub keep_successful_builds:         u32,
+  /// Overrides keyed by project name, including zero to opt out.
+  pub project_keep_successful_builds: BTreeMap<String, u32>,
+}
+
+impl GcConfig {
+  #[must_use]
+  pub fn retains_successful_builds(&self) -> bool {
+    self.keep_successful_builds != 0
+      || self
+        .project_keep_successful_builds
+        .values()
+        .any(|&n| n != 0)
+  }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1061,12 +1076,14 @@ impl Default for EvaluatorConfig {
 impl Default for GcConfig {
   fn default() -> Self {
     Self {
-      gc_roots_dir:     PathBuf::from(
+      gc_roots_dir:                   PathBuf::from(
         "/nix/var/nix/gcroots/per-user/circus/circus-roots",
       ),
-      enabled:          true,
-      max_age_days:     30,
-      cleanup_interval: 3600,
+      enabled:                        true,
+      max_age_days:                   30,
+      cleanup_interval:               3600,
+      keep_successful_builds:         0,
+      project_keep_successful_builds: BTreeMap::new(),
     }
   }
 }

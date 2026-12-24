@@ -58,6 +58,27 @@ mod tests {
   }
 
   #[test]
+  fn successful_build_retention_loads_global_and_project_counts() {
+    assert!(!GcConfig::default().retains_successful_builds());
+    let config = Config::from_toml_with_defaults(
+      r"
+        [gc]
+        keep_successful_builds = 1
+
+        [gc.project_keep_successful_builds]
+        releases = 3
+        scratch = 0
+      ",
+    )
+    .unwrap();
+
+    assert!(config.gc.retains_successful_builds());
+    assert_eq!(config.gc.keep_successful_builds, 1);
+    assert_eq!(config.gc.project_keep_successful_builds["releases"], 3);
+    assert_eq!(config.gc.project_keep_successful_builds["scratch"], 0);
+  }
+
+  #[test]
   fn notifications_public_url_rejects_malformed_toml_url() {
     let result = Config::from_toml_with_defaults(
       r#"

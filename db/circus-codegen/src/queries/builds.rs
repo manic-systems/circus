@@ -137,6 +137,18 @@ pub struct SetEffectiveFeaturesParams<T1: crate::StringSql, T2: crate::ArraySql<
     pub features: T2,
     pub id: uuid::Uuid,
 }
+#[derive(Debug)]
+pub struct SuccessfulBuildRootsParams<
+    T1: crate::JsonSql,
+    T2: crate::StringSql,
+    T3: crate::StringSql,
+    T4: crate::ArraySql<Item = T3>,
+> {
+    pub project_limits: T1,
+    pub default_limit: i64,
+    pub dependency_prefix: T2,
+    pub rooted_paths: T4,
+}
 #[derive(Clone, Copy, Debug)]
 pub struct SetKeepParams {
     pub keep: bool,
@@ -369,6 +381,25 @@ pub struct GetStats {
     pub running_builds: Option<i64>,
     pub pending_builds: Option<i64>,
     pub avg_duration_seconds: Option<f64>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuccessfulBuildRoots {
+    pub path: String,
+    pub root_target: Option<String>,
+}
+pub struct SuccessfulBuildRootsBorrowed<'a> {
+    pub path: &'a str,
+    pub root_target: Option<&'a str>,
+}
+impl<'a> From<SuccessfulBuildRootsBorrowed<'a>> for SuccessfulBuildRoots {
+    fn from(
+        SuccessfulBuildRootsBorrowed { path, root_target }: SuccessfulBuildRootsBorrowed<'a>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            root_target: root_target.map(|v| v.into()),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrokeIn {
@@ -987,6 +1018,74 @@ where
 {
     pub fn map<R>(self, mapper: fn(i64) -> R) -> I64Query<'c, 'a, 's, C, R, N> {
         I64Query {
+            client: self.client,
+            params: self.params,
+            query: self.query,
+            cached: self.cached,
+            extractor: self.extractor,
+            mapper,
+        }
+    }
+    pub async fn one(self) -> Result<T, tokio_postgres::Error> {
+        let row =
+            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        Ok((self.mapper)((self.extractor)(&row)?))
+    }
+    pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
+        self.iter().await?.try_collect().await
+    }
+    pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
+        let opt_row =
+            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        Ok(opt_row
+            .map(|row| {
+                let extracted = (self.extractor)(&row)?;
+                Ok((self.mapper)(extracted))
+            })
+            .transpose()?)
+    }
+    pub async fn iter(
+        self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<T, tokio_postgres::Error>> + 'c,
+        tokio_postgres::Error,
+    > {
+        let stream = crate::client::async_::raw(
+            self.client,
+            self.query,
+            crate::slice_iter(&self.params),
+            self.cached,
+        )
+        .await?;
+        let mapped = stream
+            .map(move |res| {
+                res.and_then(|row| {
+                    let extracted = (self.extractor)(&row)?;
+                    Ok((self.mapper)(extracted))
+                })
+            })
+            .into_stream();
+        Ok(mapped)
+    }
+}
+pub struct SuccessfulBuildRootsQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
+    client: &'c C,
+    params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    query: &'static str,
+    cached: Option<&'s tokio_postgres::Statement>,
+    extractor:
+        fn(&tokio_postgres::Row) -> Result<SuccessfulBuildRootsBorrowed, tokio_postgres::Error>,
+    mapper: fn(SuccessfulBuildRootsBorrowed) -> T,
+}
+impl<'c, 'a, 's, C, T: 'c, const N: usize> SuccessfulBuildRootsQuery<'c, 'a, 's, C, T, N>
+where
+    C: GenericClient,
+{
+    pub fn map<R>(
+        self,
+        mapper: fn(SuccessfulBuildRootsBorrowed) -> R,
+    ) -> SuccessfulBuildRootsQuery<'c, 'a, 's, C, R, N> {
+        SuccessfulBuildRootsQuery {
             client: self.client,
             params: self.params,
             query: self.query,
@@ -3952,6 +4051,88 @@ impl ListPinnedIdsStmt {
             extractor: |row| Ok(row.try_get(0)?),
             mapper: |it| it,
         }
+    }
+}
+pub struct SuccessfulBuildRootsStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn successful_build_roots() -> SuccessfulBuildRootsStmt {
+    SuccessfulBuildRootsStmt(
+        "WITH project_limits AS ( SELECT id, COALESCE(($1::jsonb ->> name)::bigint, $2::bigint) AS build_limit FROM projects ), candidates AS ( SELECT b.id, e.jobset_id, b.job_name, b.system, CASE WHEN j.branch_pattern IS NOT NULL OR j.tag_pattern IS NOT NULL THEN COALESCE(e.source_scope, 'branch:' || COALESCE(j.branch, 'HEAD')) END AS branch_scope, e.evaluation_time, b.completed_at, pl.build_limit, COALESCE( (SELECT array_agg(bp.path) FROM build_products bp WHERE bp.build_id = b.id), (SELECT array_agg(o.path) FROM build_outputs o WHERE o.build = b.id AND o.path IS NOT NULL), (SELECT array_agg(v #>> '{}') FROM jsonb_each( CASE WHEN jsonb_typeof(b.outputs) = 'object' THEN b.outputs ELSE '{}'::jsonb END ) AS output(k, v) WHERE jsonb_typeof(v) = 'string'), ARRAY[b.build_output_path] ) AS output_paths FROM builds b JOIN evaluations e ON e.id = b.evaluation_id JOIN jobsets j ON j.id = e.jobset_id JOIN project_limits pl ON pl.id = j.project_id WHERE pl.build_limit > 0 AND b.status = 'succeeded' AND NOT b.is_aggregate AND NOT starts_with(b.job_name, $3::text) AND e.pr_number IS NULL AND (e.source_scope IS NULL OR e.source_scope LIKE 'branch:%') ), ranked AS ( SELECT id, output_paths, row_number() OVER ( PARTITION BY jobset_id, job_name, system, branch_scope ORDER BY evaluation_time DESC, completed_at DESC NULLS LAST, id DESC ) <= build_limit AS keep FROM candidates WHERE output_paths <@ $4::text[] ) SELECT unnest(output_paths) AS path, NULL::text AS root_target FROM ranked WHERE keep UNION SELECT bp.gc_root_path AS path, bp.path AS root_target FROM ranked r JOIN build_products bp ON bp.build_id = r.id WHERE NOT r.keep AND bp.gc_root_path IS NOT NULL",
+        None,
+    )
+}
+impl SuccessfulBuildRootsStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<
+        'c,
+        'a,
+        's,
+        C: GenericClient,
+        T1: crate::JsonSql,
+        T2: crate::StringSql,
+        T3: crate::StringSql,
+        T4: crate::ArraySql<Item = T3>,
+    >(
+        &'s self,
+        client: &'c C,
+        project_limits: &'a T1,
+        default_limit: &'a i64,
+        dependency_prefix: &'a T2,
+        rooted_paths: &'a T4,
+    ) -> SuccessfulBuildRootsQuery<'c, 'a, 's, C, SuccessfulBuildRoots, 4> {
+        SuccessfulBuildRootsQuery {
+            client,
+            params: [project_limits, default_limit, dependency_prefix, rooted_paths],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor: |
+                row: &tokio_postgres::Row,
+            | -> Result<SuccessfulBuildRootsBorrowed, tokio_postgres::Error> {
+                Ok(SuccessfulBuildRootsBorrowed {
+                    path: row.try_get(0)?,
+                    root_target: row.try_get(1)?,
+                })
+            },
+            mapper: |it| SuccessfulBuildRoots::from(it),
+        }
+    }
+}
+impl<
+    'c,
+    'a,
+    's,
+    C: GenericClient,
+    T1: crate::JsonSql,
+    T2: crate::StringSql,
+    T3: crate::StringSql,
+    T4: crate::ArraySql<Item = T3>,
+>
+    crate::client::async_::Params<
+        'c,
+        'a,
+        's,
+        SuccessfulBuildRootsParams<T1, T2, T3, T4>,
+        SuccessfulBuildRootsQuery<'c, 'a, 's, C, SuccessfulBuildRoots, 4>,
+        C,
+    > for SuccessfulBuildRootsStmt
+{
+    fn params(
+        &'s self,
+        client: &'c C,
+        params: &'a SuccessfulBuildRootsParams<T1, T2, T3, T4>,
+    ) -> SuccessfulBuildRootsQuery<'c, 'a, 's, C, SuccessfulBuildRoots, 4> {
+        self.bind(
+            client,
+            &params.project_limits,
+            &params.default_limit,
+            &params.dependency_prefix,
+            &params.rooted_paths,
+        )
     }
 }
 pub struct ListRootedDrvPathsStmt(&'static str, Option<tokio_postgres::Statement>);

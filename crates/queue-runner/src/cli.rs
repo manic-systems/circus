@@ -5,7 +5,7 @@ use std::{
   path::{Path, PathBuf},
   sync::Arc,
   thread::Builder,
-  time::Duration,
+  time::{Duration, SystemTime},
 };
 
 use circus_common::{
@@ -631,7 +631,7 @@ async fn gc_loop(
       },
     };
 
-    let (pinned_root_paths, pinned_output_paths) =
+    let (pinned_root_paths, mut protected_outputs) =
       match repo::build_products::list_pinned_for_gc(&pool).await {
         Ok(products) => {
           let root_paths = products
@@ -653,12 +653,50 @@ async fn gc_loop(
         },
       };
 
+    let scan_started_at = SystemTime::now();
+    let successful_roots = if gc_config.retains_successful_builds() {
+      let rooted_paths = match gc_roots::rooted_output_paths(
+        &gc_config.gc_roots_dir,
+        &store_dir,
+      ) {
+        Ok(paths) => paths,
+        Err(e) => {
+          tracing::warn!(
+            "Skipping GC cycle, failed to read rooted outputs: {e}"
+          );
+          continue;
+        },
+      };
+      match repo::builds::successful_build_roots(
+        &pool,
+        gc_config.keep_successful_builds,
+        &gc_config.project_keep_successful_builds,
+        &rooted_paths,
+      )
+      .await
+      {
+        Ok(roots) => roots,
+        Err(e) => {
+          tracing::warn!(
+            "Skipping GC cycle, failed to resolve successful build retention: \
+             {e}"
+          );
+          continue;
+        },
+      }
+    } else {
+      repo::builds::SuccessfulBuildRoots::default()
+    };
+
+    protected_outputs.extend(successful_roots.keep_outputs);
     let removed_roots = match gc_roots::cleanup_old_roots(
       &gc_config.gc_roots_dir,
       max_age,
       &pinned_build_ids,
       &pinned_root_paths,
-      &pinned_output_paths,
+      &protected_outputs,
+      &successful_roots.expire_roots,
+      scan_started_at,
     ) {
       Ok(count) => {
         if count > 0 {
@@ -672,8 +710,8 @@ async fn gc_loop(
       },
     };
 
-    // A scheduled cycle only pays for nix-collect-garbage when roots aged
-    // out; a manual request always runs it.
+    // A scheduled cycle only runs Nix GC when roots were removed.
+    // A manual request always runs it.
     if removed_roots > 0 || forced {
       reconcile_drv_roots(&pool, &drv_roots, &store_dir, max_age).await;
       match tokio::process::Command::new("nix-collect-garbage")

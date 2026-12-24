@@ -7,7 +7,11 @@
   reason = "Fine in tests"
 )]
 
-use std::time::Duration;
+use std::{
+  collections::{BTreeMap, HashSet},
+  path::PathBuf,
+  time::Duration,
+};
 
 use circus_common::{
   ForgeType,
@@ -1049,6 +1053,138 @@ async fn test_evaluation_and_build_lifecycle() {
 
   // Cleanup
   let _ = repo::projects::delete(&pool, project.id).await;
+}
+
+#[tokio::test]
+async fn test_successful_build_retention_keeps_usable_outputs_per_job() {
+  let Some(pool) = get_pool().await else {
+    assert!(
+      std::env::var_os("TEST_DATABASE_URL").is_none(),
+      "test database setup failed"
+    );
+    return;
+  };
+
+  let project = create_test_project(&pool, "gc-success").await;
+  let jobset = create_test_jobset(&pool, project.id).await;
+  repo::jobsets::update(&pool, jobset.id, UpdateJobset {
+    branch_pattern: Some("*".into()),
+    ..Default::default()
+  })
+  .await
+  .unwrap();
+
+  let main = "branch:main";
+  let x86 = "x86_64-linux";
+  let mut rooted_paths = Vec::new();
+  for (name, job, ref_scope, system) in [
+    ("old", "compile", main, x86),
+    ("latest", "compile", main, x86),
+    ("partial", "compile", main, x86),
+    ("failed", "compile", main, x86),
+    ("arm", "compile", main, "aarch64-linux"),
+    ("topic", "compile", "branch:topic", x86),
+    ("test", "test", main, x86),
+    ("tag", "compile", "tag:v1", x86),
+    ("dep", "drv:dep", main, x86),
+    ("pr", "compile", "pr:1", x86),
+  ] {
+    let eval = if name == "pr" {
+      repo::evaluations::create(&pool, CreateEvaluation {
+        pr_number: Some(1),
+        ..source_evaluation(jobset.id)
+      })
+      .await
+      .unwrap()
+    } else {
+      enqueue_test_source(&pool, jobset.id, ref_scope).await
+    };
+    let build = create_test_build(
+      &pool,
+      eval.id,
+      job,
+      "/nix/store/test.drv",
+      Some(system),
+    )
+    .await;
+    let status = if name == "failed" {
+      BuildStatus::Failed
+    } else {
+      BuildStatus::Succeeded
+    };
+    let path = format!("/nix/store/{name}");
+    let outputs = [Some(name), (name == "partial").then_some("missing")];
+    for output in outputs.into_iter().flatten() {
+      let output_path = format!("/nix/store/{output}");
+      let product = repo::build_products::create(&pool, CreateBuildProduct {
+        build_id:     build.id,
+        name:         output.into(),
+        path:         output_path.clone(),
+        sha256_hash:  None,
+        file_size:    None,
+        content_type: None,
+        is_directory: true,
+      })
+      .await
+      .unwrap();
+      repo::build_products::set_gc_root_path(
+        &pool,
+        product.id,
+        Some(&format!("/roots/{output}")),
+      )
+      .await
+      .unwrap();
+      if output != "missing" {
+        rooted_paths.push(output_path);
+      }
+    }
+    repo::builds::complete(&pool, build.id, status, None, Some(&path), None)
+      .await
+      .unwrap()
+      .unwrap();
+  }
+
+  let roots = repo::builds::successful_build_roots(
+    &pool,
+    1,
+    &BTreeMap::new(),
+    &rooted_paths,
+  )
+  .await
+  .unwrap();
+  let mut expected = ["latest", "arm", "topic", "test"]
+    .into_iter()
+    .map(|name| PathBuf::from(format!("/nix/store/{name}")))
+    .collect::<HashSet<_>>();
+  assert_eq!(roots.keep_outputs, expected);
+  assert_eq!(roots.expire_roots.len(), 1);
+  assert_eq!(
+    roots.expire_roots[&PathBuf::from("/roots/old")],
+    PathBuf::from("/nix/store/old")
+  );
+
+  let override_limits = BTreeMap::from([(project.name.clone(), 2)]);
+  let roots = repo::builds::successful_build_roots(
+    &pool,
+    0,
+    &override_limits,
+    &rooted_paths,
+  )
+  .await
+  .unwrap();
+  expected.insert(PathBuf::from("/nix/store/old"));
+  assert_eq!(roots.keep_outputs, expected);
+  assert!(roots.expire_roots.is_empty());
+
+  let opt_out = BTreeMap::from([(project.name, 0)]);
+  let roots =
+    repo::builds::successful_build_roots(&pool, 1, &opt_out, &rooted_paths)
+      .await
+      .unwrap();
+  assert!(roots.keep_outputs.is_empty());
+  assert!(roots.expire_roots.is_empty());
+
+  repo::projects::delete(&pool, project.id).await.unwrap();
 }
 
 #[tokio::test]
