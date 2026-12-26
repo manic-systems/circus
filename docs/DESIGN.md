@@ -273,12 +273,15 @@ Circus sends notifications through six channels on build events:
 - **Slack** - post a formatted message via a Slack incoming webhook
 - **Email** - send an email via SMTP with optional TLS (using lettre)
 
-Notifications fire on build creation (pending), build start (running), and build
-completion (success or failure). All types support a retry queue with
-exponential backoff, configurable max attempts, and a retention period for
-completed tasks. Webhook ingestion handles inbound push events from GitHub,
-Gitea, Forgejo, and GitLab. These trigger evaluations on the matching jobset
-when the pushed branch matches.
+Forge commit-status channels receive updates when Circus creates a build
+(pending) _or_ starts it (running). On completion, Circus notifies all
+applicable channels. Project channels take precedence over global defaults of
+the same type. Channels support a retry queue with exponential backoff,
+configurable max attempts, and retention period for completed tasks.
+
+Webhook ingestion handles _inbound_ push events. Namely, from GitHub, Gitea,
+Forgejo and GitLab. These events trigger evaluations on the matching jobset when
+the pushed branch matches.
 
 ## Authentication and Security
 
