@@ -54,6 +54,13 @@ poll_interval = 5
 work_dir      = "/tmp/circus-queue-runner"
 workers       = 4
 
+# Default commit statuses for Forgejo.
+# Projects can override this channel with their own token. The file should contain
+# only the access token.
+# [notifications]
+# gitea_url        = "https://codeberg.org"
+# gitea_token_file = "/run/secrets/codeberg-token"
+
 # Keep the latest usable successes per jobset, job, branch and system.
 # Zero (the default) uses max_age_days instead.
 # [gc]
