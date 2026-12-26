@@ -127,18 +127,10 @@ pub(crate) async fn apply_github_rate_limit(
 /// project has not configured.
 async fn resolve_channels(
   pool: Option<&PgPool>,
-  build: &Build,
   project: &Project,
-  commit_hash: &str,
   config: &NotificationsConfig,
   encryption_key: Option<&str>,
 ) -> Vec<(NotificationChannel, Origin)> {
-  let event = BuildEvent::from_build(
-    build,
-    project,
-    commit_hash,
-    config.public_url.as_ref(),
-  );
   let mut channels = Vec::new();
   let mut configured_types: Vec<NotificationType> = Vec::new();
 
@@ -177,8 +169,12 @@ async fn resolve_channels(
   }
 
   // Global fallback for any channel kind the project did not configure.
-  for channel in global_fallback_channels(config, &event) {
-    if !configured_types.contains(&channel.notification_type()) {
+  for channel in global_fallback_channels(config) {
+    if inherits_channel(
+      channel.notification_type(),
+      &project.repository_url,
+      &configured_types,
+    ) {
       channels.push((channel, Origin::Instance));
     }
   }
@@ -186,11 +182,26 @@ async fn resolve_channels(
   channels
 }
 
-/// Build channels from the global `[notifications]` config. These apply only
-/// when a project has not configured the corresponding channel kind.
+/// Global channel names before project-specific filtering and overrides.
+#[must_use]
+pub fn global_channel_names(config: &NotificationsConfig) -> Vec<&'static str> {
+  global_fallback_channels(config)
+    .iter()
+    .map(|channel| channel.notification_type().as_str())
+    .collect()
+}
+
+fn inherits_channel(
+  kind: NotificationType,
+  project_url: &str,
+  overrides: &[NotificationType],
+) -> bool {
+  (kind != NotificationType::GithubStatus || project_url.contains("github.com"))
+    && !overrides.contains(&kind)
+}
+
 fn global_fallback_channels(
   config: &NotificationsConfig,
-  event: &BuildEvent,
 ) -> Vec<NotificationChannel> {
   use channel::{
     GiteaStatusChannel,
@@ -207,9 +218,7 @@ fn global_fallback_channels(
       ..Default::default()
     }));
   }
-  if let Some(token) = &config.github_token
-    && event.project_url.contains("github.com")
-  {
+  if let Some(token) = &config.github_token {
     out.push(NotificationChannel::GithubStatus(GithubStatusChannel {
       token: token.clone(),
       ..Default::default()
@@ -274,9 +283,7 @@ async fn dispatch(
     return;
   }
 
-  let channels =
-    resolve_channels(pool, build, project, commit_hash, config, encryption_key)
-      .await;
+  let channels = resolve_channels(pool, project, config, encryption_key).await;
 
   // The retry queue persists secrets in the task payload, so it requires an
   // encryption key. Without one, fall back to immediate delivery rather than
@@ -739,6 +746,21 @@ mod tests {
   }
 
   #[test]
+  fn global_channel_names_skip_incomplete_configs() {
+    let config = NotificationsConfig {
+      github_token: Some("github-secret".into()),
+      gitea_url: Some("https://codeberg.org".into()),
+      gitea_token: Some("codeberg-secret".into()),
+      gitlab_token: Some("missing-base-url".into()),
+      ..Default::default()
+    };
+    assert_eq!(global_channel_names(&config), [
+      "github_status",
+      "gitea_status"
+    ]);
+  }
+
+  #[test]
   fn global_email_fallback_strips_resolved_password_file_for_queue() {
     let config = NotificationsConfig {
       email: Some(circus_config::EmailConfig {
@@ -754,20 +776,7 @@ mod tests {
       }),
       ..Default::default()
     };
-    let event = BuildEvent {
-      build_id:     uuid::Uuid::nil(),
-      build_url:    None,
-      status:       BuildStatus::Failed,
-      job_name:     "job".into(),
-      drv_path:     "/nix/store/x.drv".into(),
-      build_output: None,
-      project_name: "proj".into(),
-      project_url:  "https://github.com/o/r".into(),
-      commit_hash:  "abc".into(),
-      attempt:      0,
-    };
-
-    let channels = global_fallback_channels(&config, &event);
+    let channels = global_fallback_channels(&config);
     assert_eq!(channels.len(), 1);
     let NotificationChannel::Email(email) = &channels[0] else {
       panic!("expected email channel");
