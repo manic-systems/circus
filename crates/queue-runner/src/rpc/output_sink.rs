@@ -24,11 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
   dispatch::{invalid_store_paths, try_read_drv_outputs},
-  rpc::{
-    import_sandbox::ImportSandbox,
-    import_store::ImportStore,
-    server::read_bounded_text_list,
-  },
+  rpc::{import_sandbox::ImportSandbox, import_store::ImportStore},
 };
 
 #[derive(Clone)]
@@ -315,12 +311,8 @@ impl output_sink::Server for OutputSinkImpl {
       if inner.cancel.is_cancelled() {
         return Err(capnp::Error::failed("output sink is closed".into()));
       }
-      let paths = read_bounded_text_list(
-        params.get()?.get_paths()?,
-        "paths",
-        limits::MAX_CLOSURE_PATHS,
-        limits::MAX_STORE_PATH_LEN,
-      )?;
+      let paths =
+        circus_transfer::read_store_paths(params.get()?.get_paths()?)?;
       let queried = paths.len();
       // Over-sending is harmless since import skips valid paths.
       let missing = match invalid_store_paths(&paths).await {
