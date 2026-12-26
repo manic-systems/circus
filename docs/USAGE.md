@@ -846,6 +846,70 @@ build. See [DISTRIBUTED.md](./DISTRIBUTED.md) for protocol and security details.
 Circus can send build and evaluation notifications through configured providers
 and keeps a retry queue for failed deliveries.
 
+#### Global and per-project channels
+
+Global settings provide defaults by channel type. For example, to post commit
+statuses to Codeberg (which runs Forgejo) from NixOS, use the Gitea settings
+directly under `notifications`:
+
+```nix
+{
+  services.circus.settings.notifications = {
+    gitea_url = "https://codeberg.org";
+    gitea_token_file = "/run/secrets/codeberg-token";
+  };
+}
+```
+
+To use a different token for one project, add a channel to that project's
+`notifications` list. The project channel replaces the global Gitea/Forgejo
+channel for this project only. Other global channels still apply.
+
+```nix
+{
+  services.circus.settings.declarative.projects = [
+    {
+      name = "example";
+      repository_url = "https://codeberg.org/example/example";
+      notifications = [
+        {
+          notification_type = "forgejo_status";
+          config = {
+            base_url = "https://codeberg.org";
+            token_file = "/run/secrets/example-codeberg-token";
+          };
+        }
+      ];
+    }
+  ];
+}
+```
+
+Both `forgejo_status` and `gitea_status` use `config.base_url` and
+`config.token_file`. Put only the access token in the file. With agenix, you can
+use `config.age.secrets.codeberg-token.path` (or similar) in the place of a
+global path string. The NixOS module passes `*_file` settings through systemd's
+`LoadCredential`.
+
+Other declarative project channels support `secret_file` (webhook),
+`webhook_url_file` (Slack) and `smtp_password_file` (email). For example, to
+sign outgoing webhooks, add this entry to the project's notification list:
+
+```nix
+{
+  notification_type = "webhook";
+  config = {
+    url = "https://hooks.example.org/circus";
+    secret_file = "/run/secrets/circus-webhook-secret";
+  };
+}
+```
+
+Use either an inline secret or its file setting, but _not_ both. A missing or
+empty secret file prevents the server from loading the declarative project.
+
+#### Managing notifications
+
 Notification task commands:
 
 ```bash
@@ -868,23 +932,6 @@ Relevant API endpoints include:
 GET /api/v1/admin/notification-tasks
 POST /api/v1/admin/notification-tasks/{id}/retry
 ```
-
-Declarative projects can load notification secrets from files at startup using
-the channel's `*_file` field (`secret_file`, `token_file`, `webhook_url_file`,
-or `smtp_password_file`), so credentials stay out of the Nix store:
-
-```nix
-notifications = [{
-  notification_type = "webhook";
-  config = {
-    url = "https://hooks.example.org/circus";
-    secret_file = "/run/secrets/circus-webhook-secret";
-  };
-}];
-```
-
-The NixOS module wires any `*_file` entry through `LoadCredential`
-automatically. A missing, empty, or duplicate field stops the server.
 
 ### Webhooks
 
@@ -994,8 +1041,8 @@ secret and the integration's `callback_url` joined to the Brewery base URL:
 
 ```json
 {
-  "callback_url": "https://git.example.org/api/v1/repos/alice/demo/ci-integrations/7/checks/{external_id}",
-  "secret": "<integration secret>"
+    "callback_url": "https://git.example.org/api/v1/repos/alice/demo/ci-integrations/7/checks/{external_id}",
+    "secret": "<integration secret>"
 }
 ```
 
