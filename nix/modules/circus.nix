@@ -435,10 +435,23 @@
     (name: _: builtins.elem name ["webhook_secret_encryption_key" "webhook_secret_encryption_key_file"])
     (cfg.settings.server or {});
 
+  # The dashboard needs the channel types, not the workers' credentials.
+  globalChannels = let
+    n = stripNulls cfg.settings.notifications;
+    has = key: builtins.hasAttr key n || builtins.hasAttr "${key}_file" n;
+  in
+    optional (has "webhook_url") "webhook"
+    ++ optional (has "github_token") "github_status"
+    ++ optional (n ? gitea_url && has "gitea_token") "gitea_status"
+    ++ optional (n ? gitlab_url && has "gitlab_token") "gitlab_status"
+    ++ optional (n ? slack) "slack"
+    ++ optional (n ? email) "email";
+
   serverFiles =
     serviceFiles "circus-server"
     ((builtins.removeAttrs cfg.settings ["notifications" "queue_runner" "remote_cache"])
       // {
+        ui = cfg.settings.ui // {global_channels = globalChannels;};
         cache = builtins.removeAttrs cfg.settings.cache ["secret_key_file"];
         signing = builtins.removeAttrs cfg.settings.signing ["key_file"];
         cache_upload = let

@@ -391,7 +391,12 @@ async fn notifications_page(cx: &Cx) -> Result<impl View> {
     project_id,
   )
   .await
-  .unwrap_or_default();
+  .map_err(|_| see_other("/projects"))?;
+  let inherited = circus_notification::inherited_channels(
+    &state.config,
+    &project.repository_url,
+    &configs,
+  );
   let mutable = crate::routes::declarative::project_is_mutable(state, &project);
   let base = format!("/project/{project_id}/notifications");
   let title = format!("Notifications - {}", project.name);
@@ -410,10 +415,20 @@ async fn notifications_page(cx: &Cx) -> Result<impl View> {
       if !mutable {
         <p class="flash-message">"Managed by declarative configuration. Runtime changes are disabled."</p>
       }
-      <h2>"Existing"</h2>
-      if configs.is_empty() {
+      if !inherited.is_empty() {
+        <h2>"Inherited channels"</h2>
+        <p>"These channels come from the global configuration and are read-only here."</p>
+        <ul>
+          for kind in inherited.iter() {
+            <li><code>(kind.as_str())</code></li>
+          }
+        </ul>
+      }
+      if configs.is_empty() && inherited.is_empty() {
         <div class="empty">"No notification configs yet."</div>
-      } else {
+      }
+      if !configs.is_empty() {
+        <h2>"Project channels"</h2>
         <div class="table-wrap">
           <table>
             <thead>
