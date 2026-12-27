@@ -18,7 +18,7 @@ use std::{
 pub use channel::{NotificationChannel, Origin};
 use circus_common::{
   PgPool,
-  models::{Build, BuildStatus, NotificationType, Project},
+  models::{Build, BuildStatus, NotificationConfig, NotificationType, Project},
   repo,
 };
 use circus_config::NotificationsConfig;
@@ -122,6 +122,28 @@ pub(crate) async fn apply_github_rate_limit(
   }
 }
 
+fn project_channels<'a>(
+  rows: &'a [NotificationConfig],
+  encryption_key: Option<&'a str>,
+) -> impl Iterator<Item = NotificationChannel> + 'a {
+  rows.iter().filter_map(move |row| {
+    NotificationChannel::from_stored(
+      row.notification_type,
+      &row.config,
+      encryption_key,
+      Origin::Project,
+    )
+    .inspect_err(|e| {
+      warn!(
+        project_id = %row.project_id,
+        notification_type = %row.notification_type,
+        "Skipping invalid per-project notification config: {e}"
+      );
+    })
+    .ok()
+  })
+}
+
 /// Resolve the effective notification channels for a project: per-project
 /// configs take precedence, and the global config fills in any channel kind the
 /// project has not configured.
@@ -138,25 +160,9 @@ async fn resolve_channels(
   if let Some(pool) = pool {
     match repo::notification_configs::list_for_project(pool, project.id).await {
       Ok(rows) => {
-        for row in rows {
-          match NotificationChannel::from_stored(
-            row.notification_type,
-            &row.config,
-            encryption_key,
-            Origin::Project,
-          ) {
-            Ok(channel) => {
-              configured_types.push(channel.notification_type());
-              channels.push((channel, Origin::Project));
-            },
-            Err(e) => {
-              warn!(
-                project = %project.name,
-                notification_type = %row.notification_type,
-                "Skipping invalid per-project notification config: {e}"
-              );
-            },
-          }
+        for channel in project_channels(&rows, encryption_key) {
+          configured_types.push(channel.notification_type());
+          channels.push((channel, Origin::Project));
         }
       },
       Err(e) => {
@@ -198,6 +204,30 @@ fn inherits_channel(
 ) -> bool {
   (kind != NotificationType::GithubStatus || project_url.contains("github.com"))
     && !overrides.contains(&kind)
+}
+
+/// Channel types inherited by a project, without delivery credentials.
+#[must_use]
+pub fn inherited_channels(
+  config: &circus_config::Config,
+  project_url: &str,
+  rows: &[NotificationConfig],
+) -> Vec<NotificationType> {
+  let overrides: Vec<_> = project_channels(
+    rows,
+    config.server.webhook_secret_encryption_key.as_deref(),
+  )
+  .map(|channel| channel.notification_type())
+  .collect();
+  let mut kinds = config.ui.global_channels.clone();
+  for channel in global_fallback_channels(&config.notifications) {
+    let kind = channel.notification_type();
+    if !kinds.contains(&kind) {
+      kinds.push(kind);
+    }
+  }
+  kinds.retain(|kind| inherits_channel(*kind, project_url, &overrides));
+  kinds
 }
 
 fn global_fallback_channels(
@@ -758,6 +788,14 @@ mod tests {
       "github_status",
       "gitea_status"
     ]);
+    let server = circus_config::Config {
+      notifications: config,
+      ..Default::default()
+    };
+    assert_eq!(
+      inherited_channels(&server, "https://codeberg.org/example/project", &[]),
+      [NotificationType::GiteaStatus]
+    );
   }
 
   #[test]

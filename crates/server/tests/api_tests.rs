@@ -289,6 +289,71 @@ async fn test_full_mode_serves_ui_and_static_assets() {
 }
 
 #[tokio::test]
+async fn dashboard_shows_inherited_channels_until_overridden() {
+  use circus_common::models::{CreateNotificationConfig, NotificationType};
+
+  let Some(pool) = get_pool().await else {
+    return;
+  };
+  ensure_api_key(&pool, ADMIN_TOKEN, circus_common::roles::GlobalRole::Admin)
+    .await;
+  let project_id = create_test_project(&pool).await;
+  let mut config = circus_config::Config::default();
+  config.ui.global_channels = vec![NotificationType::GiteaStatus];
+  let app = build_app_with_config(pool.clone(), &config);
+  let login = app
+    .clone()
+    .oneshot(
+      Request::post("/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("api_key={ADMIN_TOKEN}")))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  let cookie = login.headers()["set-cookie"]
+    .to_str()
+    .unwrap()
+    .split(';')
+    .next()
+    .unwrap();
+  let page = || {
+    async {
+      let response = app
+        .clone()
+        .oneshot(
+          Request::get(format!("/project/{project_id}/notifications"))
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+      assert_eq!(response.status(), StatusCode::OK);
+      let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+      String::from_utf8(body.to_vec()).unwrap()
+    }
+  };
+  let html = page().await;
+  assert!(html.contains("Inherited channels"));
+  assert!(html.contains("<code>gitea_status</code>"));
+  assert!(!html.contains("No notification configs yet."));
+  assert!(!html.contains("/delete"));
+
+  circus_common::repo::notification_configs::create(&pool, CreateNotificationConfig {
+    project_id,
+    notification_type: NotificationType::ForgejoStatus,
+    config: serde_json::json!({"base_url": "https://codeberg.org", "token": "private-test-token"}),
+  }).await.unwrap();
+  let html = page().await;
+  assert!(!html.contains("Inherited channels"));
+  assert!(html.contains("Project channels"));
+  assert!(!html.contains("private-test-token"));
+}
+
+#[tokio::test]
 async fn test_topcoat_page_reruns_preserve_dashboard_post_routes() {
   let Some(pool) = get_pool().await else {
     return;
