@@ -234,6 +234,7 @@ fn global_fallback_channels(
   config: &NotificationsConfig,
 ) -> Vec<NotificationChannel> {
   use channel::{
+    DiscordChannel,
     GiteaStatusChannel,
     GithubStatusChannel,
     GitlabStatusChannel,
@@ -283,6 +284,13 @@ fn global_fallback_channels(
     let mut email = email.clone();
     email.smtp_password_file = None;
     out.push(NotificationChannel::Email(email));
+  }
+  if let Some(discord) = &config.discord {
+    out.push(NotificationChannel::Discord(DiscordChannel {
+      webhook_url: discord.webhook_url.clone(),
+      on_failure_only: discord.on_failure_only,
+      ..Default::default()
+    }));
   }
   out
 }

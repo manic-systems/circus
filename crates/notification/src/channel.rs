@@ -111,6 +111,17 @@ pub struct SlackChannel {
   pub on_failure_only:  bool,
 }
 
+/// Discord incoming-webhook channel.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct DiscordChannel {
+  #[serde(default)]
+  pub webhook_url:      String,
+  #[serde(default, skip_serializing)]
+  pub webhook_url_file: Option<PathBuf>,
+  #[serde(default)]
+  pub on_failure_only:  bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BreweryCheckChannel {
   pub callback_url: String,
@@ -152,6 +163,7 @@ pub enum NotificationChannel {
   Slack(SlackChannel),
   Email(EmailConfig),
   BreweryCheck(BreweryCheckChannel),
+  Discord(DiscordChannel),
 }
 
 impl Debug for GithubStatusChannel {
@@ -186,6 +198,16 @@ impl Debug for GitlabStatusChannel {
 impl Debug for SlackChannel {
   fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
     f.debug_struct("SlackChannel")
+      .field("webhook_url", &"[REDACTED]")
+      .field("webhook_url_file", &self.webhook_url_file)
+      .field("on_failure_only", &self.on_failure_only)
+      .finish()
+  }
+}
+
+impl Debug for DiscordChannel {
+  fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+    f.debug_struct("DiscordChannel")
       .field("webhook_url", &"[REDACTED]")
       .field("webhook_url_file", &self.webhook_url_file)
       .field("on_failure_only", &self.on_failure_only)
@@ -361,6 +383,7 @@ impl NotificationChannel {
       Self::Slack(_) => NotificationType::Slack,
       Self::Email(_) => NotificationType::Email,
       Self::BreweryCheck(_) => NotificationType::BreweryCheck,
+      Self::Discord(_) => NotificationType::Discord,
     }
   }
 
@@ -389,6 +412,7 @@ impl NotificationChannel {
       Self::Slack(c) => c.applies_to(event),
       Self::Email(c) => c.applies_to(event),
       Self::BreweryCheck(c) => c.applies_to(event),
+      Self::Discord(c) => c.applies_to(event),
     }
   }
 
@@ -410,6 +434,7 @@ impl NotificationChannel {
       Self::Slack(c) => c.deliver(event, origin).await,
       Self::Email(c) => c.deliver(event, origin).await,
       Self::BreweryCheck(c) => c.deliver(event, origin).await,
+      Self::Discord(c) => c.deliver(event, origin).await,
     }
   }
 
@@ -484,6 +509,15 @@ impl NotificationChannel {
           secret_files,
         )?))
       },
+      NotificationType::Discord => {
+        Ok(Self::Discord(parse_channel(
+          notification_type,
+          config,
+          key,
+          origin,
+          secret_files,
+        )?))
+      },
     }
   }
 
@@ -521,6 +555,7 @@ impl NotificationChannel {
       Self::Slack(c) => to_stored_value(c, key)?,
       Self::Email(c) => to_stored_value(c, key)?,
       Self::BreweryCheck(c) => to_stored_value(c, key)?,
+      Self::Discord(c) => to_stored_value(c, key)?,
     };
     Ok((self.notification_type(), value))
   }
@@ -799,6 +834,34 @@ impl StoredChannel for BreweryCheckChannel {
   }
 }
 
+impl StoredChannel for DiscordChannel {
+  fn validate_stored(&self, origin: Origin) -> CiResult<()> {
+    validate_url(&self.webhook_url, origin, validate_https_webhook_url)
+  }
+
+  fn resolve_secret_files(
+    &mut self,
+    secret_files: SecretFiles,
+  ) -> CiResult<()> {
+    resolve_required_secret(
+      "webhook_url",
+      &mut self.webhook_url,
+      &mut self.webhook_url_file,
+      secret_files,
+    )
+  }
+
+  fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.webhook_url = encrypt_secret(&self.webhook_url, key)?;
+    Ok(())
+  }
+
+  fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
+    self.webhook_url = decrypt_secret(&self.webhook_url, key)?;
+    Ok(())
+  }
+}
+
 fn validate_url(
   url: &str,
   origin: Origin,
@@ -1028,19 +1091,70 @@ mod tests {
       commit_hash:  "abc".into(),
       attempt:      0,
     };
-    let only_failures = NotificationChannel::Slack(SlackChannel {
+    let only_slack_failures = NotificationChannel::Slack(SlackChannel {
       webhook_url: "https://hooks.slack.com/x".into(),
       on_failure_only: true,
       ..Default::default()
     });
-    assert!(!only_failures.applies_to(&event));
+    assert!(!only_slack_failures.applies_to(&event));
 
-    let always = NotificationChannel::Slack(SlackChannel {
+    let always_slack = NotificationChannel::Slack(SlackChannel {
       webhook_url: "https://hooks.slack.com/x".into(),
       on_failure_only: false,
       ..Default::default()
     });
-    assert!(always.applies_to(&event));
+    assert!(always_slack.applies_to(&event));
+
+    let only_discord_failures = NotificationChannel::Discord(DiscordChannel {
+      webhook_url: "https://discord.com/api/webhooks/x".into(),
+      on_failure_only: true,
+      ..Default::default()
+    });
+    assert!(!only_discord_failures.applies_to(&event));
+
+    let always_discord = NotificationChannel::Discord(DiscordChannel {
+      webhook_url: "https://discord.com/api/webhooks/x".into(),
+      on_failure_only: false,
+      ..Default::default()
+    });
+    assert!(always_discord.applies_to(&event));
+  }
+
+  #[test]
+  fn discord_round_trips_webhook_url_through_storage() {
+    let config = serde_json::json!({
+      "webhook_url": "https://discord.com/api/webhooks/notreal/thisdoesnotexist",
+      "on_failure_only": true,
+    });
+
+    let stored = NotificationChannel::encrypt_into_stored(
+      nt("discord"),
+      &config,
+      KEY,
+      Origin::Project,
+    )
+    .unwrap();
+    assert_ne!(
+      stored["webhook_url"],
+      "https://discord.com/api/webhooks/notreal/thisdoesnotexist"
+    );
+    assert!(stored["webhook_url"].as_str().unwrap().starts_with("v1:"));
+
+    let channel = NotificationChannel::from_stored(
+      nt("discord"),
+      &stored,
+      KEY,
+      Origin::Project,
+    )
+    .unwrap();
+    let NotificationChannel::Discord(discord) = channel else {
+      panic!("expected discord channel");
+    };
+    assert_eq!(
+      discord.webhook_url,
+      "https://discord.com/api/webhooks/notreal/thisdoesnotexist"
+    );
+    assert!(discord.on_failure_only);
   }
 
   #[test]

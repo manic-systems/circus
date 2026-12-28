@@ -773,6 +773,13 @@ impl Config {
       bail!("notifications.slack requires webhook_url or webhook_url_file");
     }
 
+    if let Some(ref discord) = self.notifications.discord
+      && discord.webhook_url.is_empty()
+      && discord.webhook_url_file.is_none()
+    {
+      bail!("notifications.discord requires webhook_url or webhook_url_file");
+    }
+
     Ok(())
   }
 }

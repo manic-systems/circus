@@ -482,6 +482,8 @@ pub struct NotificationsConfig {
   pub alerts:              Option<AlertConfig>,
   /// Slack incoming webhook notification.
   pub slack:               Option<SlackNotificationConfig>,
+  /// Discord incoming webhook notification.
+  pub discord:             Option<DiscordNotificationConfig>,
   /// Enable notification retry queue (persistent, with exponential backoff)
   #[serde(default = "default_true")]
   pub enable_retry_queue:  bool,
@@ -513,6 +515,7 @@ impl Default for NotificationsConfig {
       email:               None,
       alerts:              None,
       slack:               None,
+      discord:             None,
       enable_retry_queue:  default_true(),
       max_retry_attempts:  default_notification_max_attempts(),
       retention_days:      default_notification_retention_days(),
@@ -545,6 +548,18 @@ pub struct SlackNotificationConfig {
   #[serde(default)]
   pub webhook_url:      String,
   /// Path to a file containing the Slack webhook URL.
+  pub webhook_url_file: Option<PathBuf>,
+  /// Only send notifications for failed builds (default false).
+  #[serde(default)]
+  pub on_failure_only:  bool,
+}
+
+/// Discord incoming webhook notification configuration.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DiscordNotificationConfig {
+  #[serde(default)]
+  pub webhook_url:      String,
+  /// Path to a file containing the Discord webhook URL.
   pub webhook_url_file: Option<PathBuf>,
   /// Only send notifications for failed builds (default false).
   #[serde(default)]

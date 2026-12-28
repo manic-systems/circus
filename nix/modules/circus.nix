@@ -445,7 +445,8 @@
     ++ optional (n ? gitea_url && has "gitea_token") "gitea_status"
     ++ optional (n ? gitlab_url && has "gitlab_token") "gitlab_status"
     ++ optional (n ? slack) "slack"
-    ++ optional (n ? email) "email";
+    ++ optional (n ? email) "email"
+    ++ optional (n ? discord) "discord";
 
   serverFiles =
     serviceFiles "circus-server"
