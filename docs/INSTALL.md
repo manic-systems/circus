@@ -349,6 +349,9 @@ configuration or the Nix store.
 | `notifications`      | `slack.webhook_url`                                    | none                                                | Slack incoming webhook URL                                                |
 | `notifications`      | `slack.webhook_url_file`                               | none                                                | File containing Slack webhook URL                                         |
 | `notifications`      | `slack.on_failure_only`                                | `false`                                             | Only send Slack alerts on failure                                         |
+| `notifications`      | `discord.webhook_url`                                  | none                                                | Discord incoming webhook URL                                              |
+| `notifications`      | `discord.webhook_url_file`                             | none                                                | File containing Discord webhook URL                                       |
+| `notifications`      | `discord.on_failure_only`                              | `false`                                             | Only send Discord alerts on failure                                       |
 | `notifications`      | `alerts.enabled`                                       | `false`                                             | Enable error-rate threshold alerts                                        |
 | `notifications`      | `alerts.error_threshold`                               | `0.5`                                               | Error rate threshold to trigger alert                                     |
 | `notifications`      | `alerts.time_window_minutes`                           | `60`                                                | Time window for error rate calculation                                    |

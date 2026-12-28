@@ -20,6 +20,7 @@ use tracing::{info, warn};
 use super::{
   BREWERY_EXTERNAL_ID,
   BreweryCheckChannel,
+  DiscordChannel,
   GiteaStatusChannel,
   GithubStatusChannel,
   GitlabStatusChannel,
@@ -370,7 +371,7 @@ impl Notifier for SlackChannel {
       .json(&body)
       .send_redacted()
       .await
-      .map_err(slack_failed)?;
+      .map_err(|e| notification_delivery_failed("Slack", e))?;
 
     if resp.status() == StatusCode::TOO_MANY_REQUESTS {
       let retry = resp
@@ -381,24 +382,12 @@ impl Notifier for SlackChannel {
       return Err(format!("Slack rate limited; retry-after={retry}"));
     }
 
-    resp.checked().await.map_err(slack_failed)?;
+    resp
+      .checked()
+      .await
+      .map_err(|e| notification_delivery_failed("Slack", e))?;
     info!(build_id = %event.build_id, "Slack notification sent");
     Ok(())
-  }
-}
-
-/// The webhook URL is itself the Slack credential, so the error leaves it out.
-fn slack_failed(error: circus_http::Error) -> String {
-  match error {
-    circus_http::Error::Status { status, body, .. } => {
-      format!("Slack returned {status}: {body}")
-    },
-    other => {
-      std::error::Error::source(&other).map_or_else(
-        || "Slack webhook failed".to_owned(),
-        |cause| format!("Slack webhook failed: {}", ErrorChain(cause)),
-      )
-    },
   }
 }
 
@@ -505,6 +494,74 @@ impl Notifier for EmailConfig {
       info!(build_id = %event.build_id, to = to_addr, "Email notification sent");
     }
     Ok(())
+  }
+}
+
+impl Notifier for DiscordChannel {
+  fn applies_to(&self, event: &BuildEvent) -> bool {
+    !self.on_failure_only || event.is_failure()
+  }
+
+  async fn deliver(
+    &self,
+    event: &BuildEvent,
+    origin: Origin,
+  ) -> Result<(), String> {
+    let http = crate::http_client(origin);
+    let status = event.generic_status();
+    let build_url = event
+      .build_url
+      .as_deref()
+      .map_or_else(String::new, |url| format!("\nBuild URL: {url}"));
+    let body = serde_json::json!({
+      "content": format!(
+        "**{}** - *{status}*\nProject: {} | Commit: `{}`{build_url}",
+        event.job_name, event.project_name, event.commit_hash
+        ),
+        "allowed_mentions": {"parse": []},
+    });
+
+    let resp = http
+      .post(&self.webhook_url)
+      .json(&body)
+      .send_redacted()
+      .await
+      .map_err(|e| notification_delivery_failed("Discord", e))?;
+
+    if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+      let retry = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("60");
+      return Err(format!("Discord rate limited; retry-after={retry}"));
+    }
+
+    resp
+      .checked()
+      .await
+      .map_err(|e| notification_delivery_failed("Discord", e))?;
+    info!(build_id = %event.build_id, "Discord notification sent");
+    Ok(())
+  }
+}
+
+/// The webhook URL is itself the Discord or Slack credential, so the error
+/// leaves it out.
+fn notification_delivery_failed(
+  channel: &str,
+  error: circus_http::Error,
+) -> String {
+  match error {
+    circus_http::Error::Status { status, body, .. } => {
+      format!("{channel} returned {status}: {body}")
+    },
+    other => {
+      std::error::Error::source(&other).map_or_else(
+        || format!("{channel} webhook failed"),
+        |cause| format!("{channel} webhook failed: {}", ErrorChain(cause)),
+      )
+    },
   }
 }
 

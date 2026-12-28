@@ -217,6 +217,7 @@ pub enum NotificationType {
   Slack,
   Email,
   BreweryCheck,
+  Discord,
 }
 
 impl NotificationType {
@@ -231,6 +232,7 @@ impl NotificationType {
       Self::Slack => "slack",
       Self::Email => "email",
       Self::BreweryCheck => "brewery_check",
+      Self::Discord => "discord",
     }
   }
 
@@ -245,6 +247,7 @@ impl NotificationType {
       NotificationType::Slack,
       NotificationType::Email,
       NotificationType::BreweryCheck,
+      NotificationType::Discord,
     ];
     TYPES
   }
@@ -269,6 +272,7 @@ impl FromStr for NotificationType {
       "slack" => Ok(Self::Slack),
       "email" => Ok(Self::Email),
       "brewery_check" => Ok(Self::BreweryCheck),
+      "discord" => Ok(Self::Discord),
       _ => Err(format!("invalid notification type '{s}'")),
     }
   }

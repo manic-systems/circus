@@ -2,6 +2,7 @@ use crate::{
   DeclarativeApiKey,
   DeclarativeUser,
   DeclarativeWebhook,
+  DiscordNotificationConfig,
   EmailConfig,
   GitHubOAuthConfig,
   GithubActionsPoolConfig,
@@ -93,9 +94,16 @@ redact_debug!(NotificationsConfig {
   max_retry_attempts:  visible,
   retention_days:      visible,
   retry_poll_interval: visible,
+  discord:             visible,
 });
 
 redact_debug!(SlackNotificationConfig {
+  webhook_url:      secret,
+  webhook_url_file: visible,
+  on_failure_only:  visible,
+});
+
+redact_debug!(DiscordNotificationConfig {
   webhook_url:      secret,
   webhook_url_file: visible,
   on_failure_only:  visible,
