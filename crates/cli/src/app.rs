@@ -1,4 +1,8 @@
-use std::ffi::OsString;
+use std::{
+  ffi::OsString,
+  io::{self, Write},
+  ops::ControlFlow,
+};
 
 use misstep::Result;
 use pound::Parse;
@@ -70,7 +74,7 @@ impl CommandRunner {
       Command::Jobsets { command } => self.jobsets(command).await,
       Command::Builds { command } => self.builds(command).await,
       Command::Queue => self.queue().await,
-      Command::Log { build_id } => self.log(build_id).await,
+      Command::Log { build_id, follow } => self.log(build_id, follow).await,
       Command::Search { query, limit } => self.search(&query, limit).await,
       Command::Channels { command } => self.channels(command).await,
       Command::News { command } => self.news(command).await,
@@ -410,7 +414,11 @@ impl CommandRunner {
     Ok(())
   }
 
-  async fn log(&self, build_id: Uuid) -> Result<()> {
+  async fn log(&self, build_id: Uuid, follow: bool) -> Result<()> {
+    if follow {
+      return self.follow_log(build_id).await;
+    }
+
     let response = self
       .api
       .get(&format!("api/v1/builds/{build_id}/log"), false)
@@ -420,6 +428,36 @@ impl CommandRunner {
     }
     println!("{}", field(&response, "body"));
     Ok(())
+  }
+
+  async fn follow_log(&self, build_id: Uuid) -> Result<()> {
+    let json_output = self.json_output;
+    self
+      .api
+      .get_sse(
+        &format!("api/v1/builds/{build_id}/log/stream"),
+        false,
+        |line| {
+          let mut out = io::stdout().lock();
+          let written = if json_output {
+            serde_json::to_writer(&mut out, &json!({ "line": line }))
+              .map_err(io::Error::other)
+              .and_then(|()| out.write_all(b"\n"))
+          } else {
+            writeln!(out, "{line}")
+          }
+          .and_then(|()| out.flush());
+
+          match written {
+            Ok(()) => Ok(ControlFlow::Continue(())),
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {
+              Ok(ControlFlow::Break(()))
+            },
+            Err(err) => Err(err.into()),
+          }
+        },
+      )
+      .await
   }
 
   async fn search(&self, query: &str, limit: u32) -> Result<()> {
