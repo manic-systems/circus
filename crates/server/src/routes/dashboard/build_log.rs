@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use circus_common::{log_storage::read_log_file, models::Build};
+use circus_config::LogConfig;
 use cognos::internal::json::{
   self as nix_json,
   Actions,
@@ -16,6 +18,7 @@ use super::shared::{
   display_log_line,
   strip_ansi,
 };
+use crate::routes::logs::{ActiveLogFile, resolve_log_path};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Severity {
@@ -203,12 +206,6 @@ impl BuildLogLineView {
   }
 }
 
-pub(super) struct BuildLogView {
-  pub(super) summary:    BuildLogSummaryView,
-  pub(super) activities: Vec<BuildLogActivityView>,
-  pub(super) lines:      Vec<BuildLogLineView>,
-}
-
 fn field_as_display(value: &serde_json::Value) -> Option<String> {
   match value {
     serde_json::Value::String(s) => Some(s.clone()),
@@ -296,15 +293,56 @@ fn record_activity_line(
   };
 }
 
-pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
-  let mut activities = Vec::<BuildLogActivityView>::new();
-  let mut activity_index = HashMap::<Id, usize>::new();
-  let mut active_stack = Vec::<Id>::new();
-  let mut lines = Vec::<BuildLogLineView>::new();
-  let mut error_count = 0usize;
-  let mut warning_count = 0usize;
+#[derive(Default)]
+pub(super) struct BuildLogParser {
+  activities:     Vec<BuildLogActivityView>,
+  activity_index: HashMap<Id, usize>,
+  active_stack:   Vec<Id>,
+  lines:          Vec<BuildLogLineView>,
+  error_count:    usize,
+  warning_count:  usize,
+}
 
-  for raw_line in raw.lines() {
+impl BuildLogParser {
+  pub(super) fn new() -> Self {
+    Self::default()
+  }
+
+  pub(super) fn parse_finished(raw: &str) -> Self {
+    let mut parser = Self::new();
+    for line in raw.lines() {
+      parser.push_line(line);
+    }
+    parser.finish();
+    parser
+  }
+
+  pub(super) const fn summary(&self) -> BuildLogSummaryView {
+    BuildLogSummaryView {
+      visible_lines:  self.lines.len(),
+      activity_count: self.activities.len(),
+      error_count:    self.error_count,
+      warning_count:  self.warning_count,
+    }
+  }
+
+  pub(super) fn activities(&self) -> &[BuildLogActivityView] {
+    &self.activities
+  }
+
+  pub(super) fn lines(&self) -> &[BuildLogLineView] {
+    &self.lines
+  }
+
+  pub(super) fn finish(&mut self) {
+    for activity in &mut self.activities {
+      if activity.status == ActivityStatus::Running {
+        activity.status = ActivityStatus::Open;
+      }
+    }
+  }
+
+  pub(super) fn push_line(&mut self, raw_line: &str) {
     match nix_json::parse_line(raw_line) {
       Some(Actions::Start {
         id,
@@ -317,9 +355,10 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
         let kind = ActivityKind::from(activity);
         let label = activity_label(&text, &fields);
         let detail = activity_detail(kind, &fields, &label);
-        let depth = activity_depth(&activities, &activity_index, parent);
-        activity_index.insert(id, activities.len());
-        activities.push(BuildLogActivityView {
+        let depth =
+          activity_depth(&self.activities, &self.activity_index, parent);
+        self.activity_index.insert(id, self.activities.len());
+        self.activities.push(BuildLogActivityView {
           depth,
           kind,
           label: if label.is_empty() {
@@ -334,15 +373,15 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
           first_line: None,
           last_line: None,
         });
-        active_stack.push(id);
+        self.active_stack.push(id);
       },
       Some(Actions::Stop { id }) => {
-        if let Some(idx) = activity_index.get(&id).copied()
-          && activities[idx].status == ActivityStatus::Running
+        if let Some(idx) = self.activity_index.get(&id).copied()
+          && self.activities[idx].status == ActivityStatus::Running
         {
-          activities[idx].status = ActivityStatus::Success;
+          self.activities[idx].status = ActivityStatus::Success;
         }
-        while let Some(active_id) = active_stack.pop() {
+        while let Some(active_id) = self.active_stack.pop() {
           if active_id == id {
             break;
           }
@@ -356,30 +395,32 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
       }) => {
         let text = display_log_line(raw_msg.as_deref().unwrap_or(&msg));
         if text.is_empty() {
-          continue;
+          return;
         }
         let level = Severity::from(classify_verbosity(level));
         if level == Severity::Error {
-          error_count += 1;
-          if let Some(idx) = active_stack
+          self.error_count += 1;
+          if let Some(idx) = self
+            .active_stack
             .last()
-            .and_then(|id| activity_index.get(id))
+            .and_then(|id| self.activity_index.get(id))
             .copied()
           {
-            activities[idx].status = ActivityStatus::Failed;
+            self.activities[idx].status = ActivityStatus::Failed;
           }
         } else if level == Severity::Warn {
-          warning_count += 1;
+          self.warning_count += 1;
         }
-        if let Some(idx) = active_stack
+        if let Some(idx) = self
+          .active_stack
           .last()
-          .and_then(|id| activity_index.get(id))
+          .and_then(|id| self.activity_index.get(id))
           .copied()
         {
-          record_activity_line(&mut activities, idx, lines.len() + 1);
+          record_activity_line(&mut self.activities, idx, self.lines.len() + 1);
         }
-        lines.push(BuildLogLineView {
-          number: lines.len() + 1,
+        self.lines.push(BuildLogLineView {
+          number: self.lines.len() + 1,
           level,
           kind: BuildLogLineKind::Message,
           text,
@@ -392,26 +433,26 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
       }) => {
         let Some(text) = fields.first().and_then(serde_json::Value::as_str)
         else {
-          continue;
+          return;
         };
         let text = display_log_line(text);
         if text.is_empty() {
-          continue;
+          return;
         }
         let level = Severity::from(classify_plain_line(&text));
         if level == Severity::Error {
-          error_count += 1;
+          self.error_count += 1;
         } else if level == Severity::Warn {
-          warning_count += 1;
+          self.warning_count += 1;
         }
-        if let Some(idx) = activity_index.get(&id).copied() {
-          record_activity_line(&mut activities, idx, lines.len() + 1);
+        if let Some(idx) = self.activity_index.get(&id).copied() {
+          record_activity_line(&mut self.activities, idx, self.lines.len() + 1);
           if level == Severity::Error {
-            activities[idx].status = ActivityStatus::Failed;
+            self.activities[idx].status = ActivityStatus::Failed;
           }
         }
-        lines.push(BuildLogLineView {
-          number: lines.len() + 1,
+        self.lines.push(BuildLogLineView {
+          number: self.lines.len() + 1,
           level,
           kind: BuildLogLineKind::Message,
           text,
@@ -424,8 +465,8 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
       }) => {
         let phase = first_field(&fields);
         if !phase.is_empty() {
-          lines.push(BuildLogLineView {
-            number: lines.len() + 1,
+          self.lines.push(BuildLogLineView {
+            number: self.lines.len() + 1,
             level:  Severity::Phase,
             kind:   BuildLogLineKind::Phase,
             text:   phase,
@@ -435,16 +476,16 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
       None if !raw_line.starts_with("@nix ") => {
         let text = display_log_line(raw_line);
         if text.is_empty() {
-          continue;
+          return;
         }
         let level = Severity::from(classify_plain_line(&text));
         if level == Severity::Error {
-          error_count += 1;
+          self.error_count += 1;
         } else if level == Severity::Warn {
-          warning_count += 1;
+          self.warning_count += 1;
         }
-        lines.push(BuildLogLineView {
-          number: lines.len() + 1,
+        self.lines.push(BuildLogLineView {
+          number: self.lines.len() + 1,
           level,
           kind: BuildLogLineKind::Message,
           text,
@@ -453,22 +494,107 @@ pub(super) fn parse_build_log(raw: &str) -> BuildLogView {
       Some(Actions::Result { .. }) | None => {},
     }
   }
+}
 
-  for activity in &mut activities {
-    if activity.status == ActivityStatus::Running {
-      activity.status = ActivityStatus::Open;
+/// Follows a running build's `.active.log` incrementally and loads finalized
+/// logs once the build finishes.
+pub(super) struct LogTail {
+  config: LogConfig,
+  active: Option<ActiveLogFile>,
+  parser: BuildLogParser,
+}
+
+impl LogTail {
+  pub(super) async fn open(config: &LogConfig, build: &Build) -> Option<Self> {
+    let mut tail = Self {
+      config: config.clone(),
+      active: None,
+      parser: BuildLogParser::new(),
+    };
+
+    if build.status.is_finished() && !tail.load_finished(build).await {
+      tail.active = Some(ActiveLogFile::open(config, build.id).await?);
+      tail.drain(true).await;
+      tail.parser.finish();
+    } else if !build.status.is_finished() {
+      tail.active = ActiveLogFile::open(config, build.id).await;
+      tail.drain(false).await;
     }
+
+    Some(tail)
   }
 
-  BuildLogView {
-    summary: BuildLogSummaryView {
-      visible_lines: lines.len(),
-      activity_count: activities.len(),
-      error_count,
-      warning_count,
-    },
-    activities,
-    lines,
+  pub(super) const fn parser(&self) -> &BuildLogParser {
+    &self.parser
+  }
+
+  /// Reads newly appended lines, reopens `.active.log` if requeuing replaced
+  /// it, and finalizes the parser once `build` completes.
+  pub(super) async fn sync(&mut self, build: &Build) -> bool {
+    if build.status.is_finished() {
+      if !self.load_finished(build).await {
+        if self.active.is_none() {
+          self.active = ActiveLogFile::open(&self.config, build.id).await;
+        }
+        self.drain(true).await;
+        self.parser.finish();
+      }
+
+      return true;
+    }
+
+    if self.active.is_some() {
+      let added = self.drain(false).await;
+
+      if added == 0
+        && let Some(active) = &self.active
+        && active.was_replaced().await
+      {
+        self.active = ActiveLogFile::open(&self.config, build.id).await;
+        self.parser = BuildLogParser::new();
+        self.drain(false).await;
+        return true;
+      }
+
+      return added > 0;
+    }
+
+    if let Some(active) = ActiveLogFile::open(&self.config, build.id).await {
+      self.active = Some(active);
+      self.drain(false).await;
+      return true;
+    }
+
+    false
+  }
+
+  async fn drain(&mut self, flush_eof: bool) -> usize {
+    let Some(active) = self.active.as_mut() else {
+      return 0;
+    };
+
+    let mut added = 0;
+
+    while let Some(line) = active.next_line(flush_eof).await {
+      self.parser.push_line(&line);
+      added += 1;
+    }
+
+    added
+  }
+
+  async fn load_finished(&mut self, build: &Build) -> bool {
+    let Some(path) = resolve_log_path(&self.config, build).await.ok().flatten()
+    else {
+      return false;
+    };
+
+    let Ok(raw) = read_log_file(&path).await else {
+      return false;
+    };
+
+    self.parser = BuildLogParser::parse_finished(&raw);
+    true
   }
 }
 
@@ -488,11 +614,12 @@ mod tests {
     ]
     .join("\n");
 
-    let log = parse_build_log(&raw);
-    assert_eq!(log.summary.visible_lines, 3);
-    assert_eq!(log.summary.error_count, 1);
-    assert_eq!(log.lines[0].text, "cc -c main.c");
-    assert_eq!(log.lines[1].text, "error: build failed");
-    assert_eq!(log.lines[2].text, "plain stdout line");
+    let log = BuildLogParser::parse_finished(&raw);
+    let summary = log.summary();
+    assert_eq!(summary.visible_lines, 3);
+    assert_eq!(summary.error_count, 1);
+    assert_eq!(log.lines()[0].text, "cc -c main.c");
+    assert_eq!(log.lines()[1].text, "error: build failed");
+    assert_eq!(log.lines()[2].text, "plain stdout line");
   }
 }

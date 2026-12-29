@@ -2156,13 +2156,68 @@ button:disabled {
   line-height: 20px;
 }
 
-.log-pane-header span {
+.log-pane-title,
+.log-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.log-pane-header > span,
+.log-pane-actions > span {
   color: var(--text-subtle);
   font-size: 12px;
   line-height: 16px;
   font-weight: 650;
   letter-spacing: 0.035em;
   text-transform: uppercase;
+}
+
+.live-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--status-running) 35%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-running) 10%, var(--surface));
+  color: var(--status-running);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-running);
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}
+
+.log-follow-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
 }
 
 .activity-list,

@@ -1,22 +1,19 @@
 //! The dashboard home, the build list, a build, and its log.
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, time::Duration};
 
-use circus_common::{
-  log_storage::read_log_file,
-  models::{BuildProduct, NewsItem},
-};
+use circus_common::models::{Build, BuildProduct, NewsItem};
 use topcoat::{
   Result,
   context::{Cx, context},
   router::{error::RouterErrorExt, page, path_param, query_params},
-  runtime::shard,
+  runtime::{Signal, expr, shard, signal},
   view::{View, component, emit, live, view},
 };
 use uuid::Uuid;
 
 use super::super::{
-  build_log::{BuildLogView, parse_build_log},
+  build_log::{BuildLogParser, LogTail},
   components::{eta_text, local_time},
   layout::{document, shard_viewer, viewer},
   live::{BuildsChanged, Wake},
@@ -436,7 +433,11 @@ async fn recent_builds_table(
                   </td>
                   <td class="mono">(build.duration)</td>
                   <td class="nowrap">local_time(at: build.created_at, zone: false)</td>
-                  log_cell(id: build.id, has_log: build.has_log)
+                  log_cell(
+                    id: build.id,
+                    has_log: build.has_log,
+                    running: build.status_class == "running",
+                  )
                 </tr>
               }
             </tbody>
@@ -601,10 +602,17 @@ async fn entity_link(
 }
 
 #[component]
-async fn log_cell(cx: &Cx, id: Uuid, has_log: bool) -> Result<impl View> {
+async fn log_cell(
+  cx: &Cx,
+  id: Uuid,
+  has_log: bool,
+  running: bool,
+) -> Result<impl View> {
   Ok(view! {
     <td>
-      if has_log {
+      if running {
+        <a href=(format!("/build/{id}/log"))>"live"</a>
+      } else if has_log {
         <a href=(format!("/build/{id}/log"))>"log"</a>
       } else {
         "-"
@@ -821,7 +829,11 @@ async fn builds_table(
                   </td>
                   <td class="mono">(build.duration)</td>
                   <td class="nowrap">local_time(at: build.created_at, zone: false)</td>
-                  log_cell(id: build.id, has_log: build.has_log)
+                  log_cell(
+                    id: build.id,
+                    has_log: build.has_log,
+                    running: build.status_class == "running",
+                  )
                 </tr>
               }
             </tbody>
@@ -1160,7 +1172,11 @@ async fn build_overview(cx: &Cx, overview: &Overview) -> Result<impl View> {
             <pre class="error-log-raw">(details.error_message.as_str())</pre>
           </section>
         }
-        if details.has_log {
+        if details.status_class == "running" {
+          <p>
+            <a class="btn btn-small btn-secondary" href=(format!("/build/{}/log", details.id))>"View live log"</a>
+          </p>
+        } else if details.has_log {
           <p>
             <a class="btn btn-small btn-secondary" href=(format!("/build/{}/log", details.id))>"View full log"</a>
           </p>
@@ -1307,38 +1323,47 @@ async fn products_panel(
   })
 }
 
+const LOG_POLL: Duration = Duration::from_millis(250);
+
+async fn load_visible_build(
+  state: &AppState,
+  id: Uuid,
+  is_admin: bool,
+) -> Option<Build> {
+  let build = circus_common::repo::builds::get(&state.pool, id)
+    .await
+    .ok()?;
+
+  circus_common::repo::evaluations::get_visible(
+    &state.pool,
+    build.evaluation_id,
+    is_admin,
+  )
+  .await
+  .ok()?;
+
+  Some(build)
+}
+
 #[page("/build/{id}/log")]
 async fn build_log_page(cx: &Cx) -> Result<impl View> {
   let viewer = viewer(cx, DashboardPage::Build).await?;
   let state = context::<AppState>(cx);
   let id = *id(cx)?;
-  let build = circus_common::repo::builds::get(&state.pool, id)
+
+  let build = load_visible_build(state, id, viewer.is_admin)
     .await
-    .ok()
     .ok_or_not_found()?;
-  circus_common::repo::evaluations::get_visible(
-    &state.pool,
-    build.evaluation_id,
-    viewer.is_admin,
-  )
-  .await
-  .ok()
-  .ok_or_not_found()?;
+
+  if build.status.is_finished()
+    && !crate::routes::logs::has_log_file(&state.config.logs, &build)
+      .await
+      .unwrap_or(false)
+  {
+    return Err(topcoat::router::error::not_found().into());
+  }
+
   let lineage = lineage(state, build.evaluation_id).await?;
-  let path = build
-    .log_path
-    .as_deref()
-    .filter(|path| !path.is_empty())
-    .ok_or_not_found()?;
-  let path = crate::routes::canonical_log_file(
-    &state.config.logs.log_dir,
-    Path::new(path),
-  )
-  .await
-  .ok_or_not_found()?;
-  let raw = read_log_file(&path).await.ok().ok_or_not_found()?;
-  let log = parse_build_log(&raw);
-  let build = build_view(&build);
   let title = format!("Log {}", build.job_name);
 
   Ok(view! {
@@ -1356,8 +1381,85 @@ async fn build_log_page(cx: &Cx) -> Result<impl View> {
         <span class="sep">"/"</span>
         <span class="current">"Log"</span>
       </nav>
-      log_page(details: &build, log: log)
+      live_build_log(id: id.to_string())
     )
+  })
+}
+
+/// Streams a running build's log incrementally and renders a finished log once.
+#[shard]
+async fn live_build_log(cx: &Cx, id: String) -> Result<impl View> {
+  let mut is_admin = shard_viewer(cx, DashboardPage::Build).await?.is_admin;
+  let state = context::<AppState>(cx);
+  let id = id.parse::<Uuid>().ok().ok_or_not_found()?;
+
+  let mut build = load_visible_build(state, id, is_admin)
+    .await
+    .ok_or_not_found()?;
+  let mut tail = LogTail::open(&state.config.logs, &build)
+    .await
+    .ok_or_not_found()?;
+  let mut changed = BuildsChanged::subscribe(cx);
+  let following = signal(cx, || true);
+
+  Ok(live! {
+    let mut ticks = 0u32;
+
+    'live: loop {
+      let live = !build.status.is_finished();
+      let details = build_view(&build);
+
+      let token = emit! {
+        log_page(
+          details: &details,
+          parser: tail.parser(),
+          live: live,
+          following: following.clone(),
+        )
+      }?;
+
+      if !live {
+        break Ok(token);
+      }
+
+      loop {
+        match changed
+          .next_every(cx, DashboardPage::Build, Some(LOG_POLL))
+          .await?
+        {
+          None => break 'live Ok(token),
+
+          Some(Wake::Changed(viewer)) => {
+            is_admin = viewer.is_admin;
+            build = load_visible_build(state, id, is_admin)
+              .await
+              .ok_or_not_found()?;
+            tail.sync(&build).await;
+            break;
+          },
+
+          Some(Wake::Tick) => {
+            ticks += 1;
+
+            let refreshed = ticks.is_multiple_of(20);
+            if refreshed {
+              build = load_visible_build(state, id, is_admin)
+                .await
+                .ok_or_not_found()?;
+            }
+
+            let clock_tick = build.started_at.is_some()
+              && (refreshed
+                || (tail.parser().lines().is_empty()
+                  && ticks.is_multiple_of(4)));
+
+            if tail.sync(&build).await || clock_tick {
+              break;
+            }
+          },
+        }
+      }
+    }
   })
 }
 
@@ -1365,9 +1467,37 @@ async fn build_log_page(cx: &Cx) -> Result<impl View> {
 async fn log_page(
   cx: &Cx,
   details: &BuildView,
-  log: BuildLogView,
+  parser: &BuildLogParser,
+  live: bool,
+  following: Signal<bool>,
 ) -> Result<impl View> {
   let failed = details.status_class == "failed";
+  let summary = parser.summary();
+  let activities = parser.activities();
+  let lines = parser.lines();
+  let line_count = lines.len();
+
+  let pressed = expr!({ if following.get() { "true" } else { "false" } });
+
+  let scroll_tail = expr!({
+    let on = following.get();
+    let _count = line_count;
+
+    if live {
+      if on {
+        raw!(
+          "(() => { queueMicrotask(() => { const el = \
+           document.querySelector('.log-lines'); if (el) el.scrollTop = \
+           el.scrollHeight; }); return 'true'; })()",
+          "true"
+        )
+      } else {
+        "false"
+      }
+    } else {
+      "false"
+    }
+  });
 
   Ok(view! {
     <section class="build-log-hero">
@@ -1377,27 +1507,32 @@ async fn log_page(
         <div class="build-log-meta">
           <span class=(format!("status status-{}", details.status_class))>(details.status_text.clone())</span>
           <span>(details.system.clone())</span>
-          if !details.duration.is_empty() {
+          if let Some(started) = details.started_epoch.filter(|_| live) {
+            <span>(elapsed_since(started))</span>
+          } else if !details.duration.is_empty() {
             <span>(details.duration.clone())</span>
           }
           <a href=(format!("/build/{}", details.id))>"Build #" (details.id_short.clone())</a>
+          if !live && details.has_log {
+            <a href=(format!("/api/v1/builds/{}/log", details.id))>"Raw log"</a>
+          }
         </div>
       </div>
       <div class="build-log-facts" aria-label="Build log summary">
         <div class="build-log-fact">
-          <strong>(log.summary.visible_lines)</strong>
+          <strong>(summary.visible_lines)</strong>
           <span>"lines"</span>
         </div>
         <div class="build-log-fact">
-          <strong>(log.summary.activity_count)</strong>
+          <strong>(summary.activity_count)</strong>
           <span>"activities"</span>
         </div>
         <div class="build-log-fact build-log-fact-error">
-          <strong>(log.summary.error_count)</strong>
+          <strong>(summary.error_count)</strong>
           <span>"errors"</span>
         </div>
         <div class="build-log-fact build-log-fact-warn">
-          <strong>(log.summary.warning_count)</strong>
+          <strong>(summary.warning_count)</strong>
           <span>"warnings"</span>
         </div>
       </div>
@@ -1406,15 +1541,21 @@ async fn log_page(
       <aside class="log-activities" aria-label="Build failure summary">
         <div class="log-pane-header">
           <h2>(if failed { "Failure" } else { "Activity" })</h2>
-          <span>(log.summary.activity_count) " activities"</span>
+          <span>(summary.activity_count) " activities"</span>
         </div>
-        if log.activities.is_empty() {
+        if activities.is_empty() {
           <div class="empty compact-empty">
-            <div class="empty-title">"No Nix activity events."</div>
+            <div class="empty-title">
+              if live {
+                "Waiting for Nix activities..."
+              } else {
+                "No Nix activity events."
+              }
+            </div>
           </div>
         } else {
           if failed {
-            for activity in log.activities.iter().filter(|activity| activity.is_failed()) {
+            for activity in activities.iter().filter(|activity| activity.is_failed()) {
               <section class="failure-activity">
                 <div class="failure-title">(activity.label.clone())</div>
                 <div class="failure-meta">
@@ -1431,7 +1572,8 @@ async fn log_page(
             <div class="activity-context-title">"Context"</div>
           }
           <ol class="activity-list">
-            for activity in log.activities.iter().filter(|activity| !activity.is_failed()) {
+            #[key(idx)]
+            for (idx, activity) in activities.iter().enumerate().filter(|(_, activity)| !activity.is_failed()) {
               <li
                 class=(format!("activity-item activity-{}", activity.status_class()))
                 style=(format!("--activity-depth: {}", activity.depth))
@@ -1454,16 +1596,62 @@ async fn log_page(
       </aside>
       <section class="log-stream" aria-label="Build log lines">
         <div class="log-pane-header">
-          <h2>"Log Stream"</h2>
-          <span>"Nix output"</span>
+          <div class="log-pane-title">
+            <h2>"Log Stream"</h2>
+            if live {
+              <span class="live-indicator">
+                <span class="live-dot" aria-hidden="true"></span>
+                "Live"
+              </span>
+            }
+          </div>
+          <div class="log-pane-actions">
+            if live {
+              <button
+                type="button"
+                class="btn btn-small btn-secondary log-follow-btn"
+                :aria-pressed=(pressed)
+                @click=$(|_e| following.toggle())
+              >
+                "Follow"
+              </button>
+            } else {
+              <span>"Nix output"</span>
+            }
+          </div>
         </div>
-        if log.lines.is_empty() {
+        if lines.is_empty() {
           <div class="empty compact-empty">
-            <div class="empty-title">"No displayable log lines."</div>
+            <div class="empty-title">
+              if live {
+                <span class="spinner" aria-hidden="true"></span>
+                "Waiting for build output..."
+              } else {
+                "No displayable log lines."
+              }
+            </div>
+            if live {
+              <div class="empty-hint">"Output streams here automatically as the build runs."</div>
+            }
           </div>
         } else {
-          <ol class="log-lines">
-            for line in &log.lines {
+          <ol
+            class="log-lines"
+            :data-following=(scroll_tail)
+            @scroll=$(|_e| {
+              if live {
+                let _yes = true;
+                let _no = false;
+                let at_bottom = raw!(
+                  "((el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 24 ? ${_yes} : ${_no})(${_e}.inner.currentTarget)",
+                  true
+                );
+                following.set(at_bottom);
+              }
+            })
+          >
+            #[key(line.number)]
+            for line in lines {
               if line.is_phase() {
                 <li class="log-line log-line-phase">
                   <span class="log-line-number">(line.number)</span>
