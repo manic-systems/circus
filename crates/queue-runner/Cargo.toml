@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-queue-runner"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "Queue runner for Circus builders"
+name                   = "circus-queue-runner"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "Queue runner for Circus builders"
 
 [dependencies]
 # Our crates

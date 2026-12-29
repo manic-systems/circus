@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-notification"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "Notification delivery for Circus"
+name                   = "circus-notification"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "Notification delivery for Circus"
 
 [dependencies]
 circus-common.workspace = true

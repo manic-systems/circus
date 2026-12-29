@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-nix"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "Nix data types and helpers for Circus"
+name                   = "circus-nix"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "Nix data types and helpers for Circus"
 
 [dependencies]
 circus-types.workspace     = true

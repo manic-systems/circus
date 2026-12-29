@@ -1,10 +1,11 @@
 [package]
-name                 = "circus"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "Umbrella crate for Circus components"
+name                   = "circus"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "Umbrella crate for Circus components"
 
 [dependencies]
 circus-agent.workspace        = true
