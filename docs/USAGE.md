@@ -1041,8 +1041,8 @@ secret and the integration's `callback_url` joined to the Brewery base URL:
 
 ```json
 {
-    "callback_url": "https://git.example.org/api/v1/repos/alice/demo/ci-integrations/7/checks/{external_id}",
-    "secret": "<integration secret>"
+  "callback_url": "https://git.example.org/api/v1/repos/alice/demo/ci-integrations/7/checks/{external_id}",
+  "secret": "<integration secret>"
 }
 ```
 
