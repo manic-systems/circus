@@ -505,6 +505,7 @@ use futures::{self, StreamExt, TryStreamExt};
 pub struct ProjectQuickSearchRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor:
@@ -522,6 +523,7 @@ where
         ProjectQuickSearchRowQuery {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -529,16 +531,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -555,7 +569,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -573,6 +588,7 @@ where
 pub struct BuildQuickSearchRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor:
@@ -590,6 +606,7 @@ where
         BuildQuickSearchRowQuery {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -597,16 +614,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -623,7 +652,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -641,6 +671,7 @@ where
 pub struct I64Query<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor: fn(&tokio_postgres::Row) -> Result<i64, tokio_postgres::Error>,
@@ -654,6 +685,7 @@ where
         I64Query {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -661,16 +693,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -687,7 +731,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -705,6 +750,7 @@ where
 pub struct JobsetSearchRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor: fn(&tokio_postgres::Row) -> Result<JobsetSearchRowBorrowed, tokio_postgres::Error>,
@@ -721,6 +767,7 @@ where
         JobsetSearchRowQuery {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -728,16 +775,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -754,7 +813,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -772,6 +832,7 @@ where
 pub struct EvaluationSearchRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor:
@@ -789,6 +850,7 @@ where
         EvaluationSearchRowQuery {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -796,16 +858,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -822,7 +896,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -861,6 +936,10 @@ impl QuickProjectsStmt {
         ProjectQuickSearchRowQuery {
             client,
             params: [pattern, limit],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (limit, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -926,6 +1005,10 @@ impl QuickBuildsStmt {
         BuildQuickSearchRowQuery {
             client,
             params: [pattern, limit],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (limit, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1028,6 +1111,15 @@ impl SearchProjectsStmt {
                 limit,
                 offset,
             ],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (created_after, postgres_types::Type::TIMESTAMPTZ),
+                (created_before, postgres_types::Type::TIMESTAMPTZ),
+                (has_jobsets, postgres_types::Type::BOOL),
+                (sort, postgres_types::Type::TEXT),
+                (limit, postgres_types::Type::INT8),
+                (offset, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1104,6 +1196,12 @@ impl CountProjectsStmt {
         I64Query {
             client,
             params: [pattern, created_after, created_before, has_jobsets],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (created_after, postgres_types::Type::TIMESTAMPTZ),
+                (created_before, postgres_types::Type::TIMESTAMPTZ),
+                (has_jobsets, postgres_types::Type::BOOL),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
@@ -1163,6 +1261,14 @@ impl SearchJobsetsStmt {
         JobsetSearchRowQuery {
             client,
             params: [pattern, project_id, enabled, flake_mode, limit, offset],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (project_id, postgres_types::Type::UUID),
+                (enabled, postgres_types::Type::BOOL),
+                (flake_mode, postgres_types::Type::BOOL),
+                (limit, postgres_types::Type::INT8),
+                (offset, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1248,6 +1354,12 @@ impl CountJobsetsStmt {
         I64Query {
             client,
             params: [pattern, project_id, enabled, flake_mode],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (project_id, postgres_types::Type::UUID),
+                (enabled, postgres_types::Type::BOOL),
+                (flake_mode, postgres_types::Type::BOOL),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
@@ -1316,6 +1428,15 @@ impl SearchEvaluationsStmt {
                 limit,
                 offset,
             ],
+            typed_params: Some([
+                (project_id, postgres_types::Type::UUID),
+                (jobset_id, postgres_types::Type::UUID),
+                (has_builds, postgres_types::Type::BOOL),
+                (finished_after, postgres_types::Type::TIMESTAMPTZ),
+                (finished_before, postgres_types::Type::TIMESTAMPTZ),
+                (limit, postgres_types::Type::INT8),
+                (offset, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1410,6 +1531,13 @@ impl CountEvaluationsStmt {
                 finished_after,
                 finished_before,
             ],
+            typed_params: Some([
+                (project_id, postgres_types::Type::UUID),
+                (jobset_id, postgres_types::Type::UUID),
+                (has_builds, postgres_types::Type::BOOL),
+                (finished_after, postgres_types::Type::TIMESTAMPTZ),
+                (finished_before, postgres_types::Type::TIMESTAMPTZ),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
@@ -1497,6 +1625,20 @@ impl SearchBuildsStmt {
                 limit,
                 offset,
             ],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (status, postgres_types::Type::TEXT),
+                (project_id, postgres_types::Type::UUID),
+                (jobset_id, postgres_types::Type::UUID),
+                (evaluation_id, postgres_types::Type::UUID),
+                (created_after, postgres_types::Type::TIMESTAMPTZ),
+                (created_before, postgres_types::Type::TIMESTAMPTZ),
+                (min_priority, postgres_types::Type::INT4),
+                (max_priority, postgres_types::Type::INT4),
+                (sort, postgres_types::Type::TEXT),
+                (limit, postgres_types::Type::INT8),
+                (offset, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1617,6 +1759,17 @@ impl CountBuildsStmt {
                 min_priority,
                 max_priority,
             ],
+            typed_params: Some([
+                (pattern, postgres_types::Type::TEXT),
+                (status, postgres_types::Type::TEXT),
+                (project_id, postgres_types::Type::UUID),
+                (jobset_id, postgres_types::Type::UUID),
+                (evaluation_id, postgres_types::Type::UUID),
+                (created_after, postgres_types::Type::TIMESTAMPTZ),
+                (created_before, postgres_types::Type::TIMESTAMPTZ),
+                (min_priority, postgres_types::Type::INT4),
+                (max_priority, postgres_types::Type::INT4),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),

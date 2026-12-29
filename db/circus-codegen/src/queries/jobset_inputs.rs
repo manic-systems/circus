@@ -83,6 +83,7 @@ use futures::{self, StreamExt, TryStreamExt};
 pub struct JobsetInputRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor: fn(&tokio_postgres::Row) -> Result<JobsetInputRowBorrowed, tokio_postgres::Error>,
@@ -99,6 +100,7 @@ where
         JobsetInputRowQuery {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -106,16 +108,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -132,7 +146,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -183,6 +198,13 @@ impl CreateStmt {
         JobsetInputRowQuery {
             client,
             params: [jobset_id, name, input_type, value, revision],
+            typed_params: Some([
+                (jobset_id, postgres_types::Type::UUID),
+                (name, postgres_types::Type::VARCHAR),
+                (input_type, postgres_types::Type::VARCHAR),
+                (value, postgres_types::Type::TEXT),
+                (revision, postgres_types::Type::TEXT),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -259,6 +281,7 @@ impl ListForJobsetStmt {
         JobsetInputRowQuery {
             client,
             params: [jobset_id],
+            typed_params: Some([(jobset_id, postgres_types::Type::UUID)]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -295,7 +318,16 @@ impl DeleteStmt {
         client: &'c C,
         id: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(self.0, &[id]).await
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 1]> =
+            Some([(id, postgres_types::Type::UUID)]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[id],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
     }
 }
 pub struct DeleteForJobsetStmt(&'static str, Option<tokio_postgres::Statement>);
@@ -319,7 +351,19 @@ impl DeleteForJobsetStmt {
         id: &'a uuid::Uuid,
         jobset_id: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(self.0, &[id, jobset_id]).await
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 2]> =
+            Some([
+                (id, postgres_types::Type::UUID),
+                (jobset_id, postgres_types::Type::UUID),
+            ]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[id, jobset_id],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
     }
 }
 impl<'a, C: GenericClient + Send + Sync>
@@ -380,6 +424,13 @@ impl UpsertStmt {
         JobsetInputRowQuery {
             client,
             params: [jobset_id, name, input_type, value, revision],
+            typed_params: Some([
+                (jobset_id, postgres_types::Type::UUID),
+                (name, postgres_types::Type::VARCHAR),
+                (input_type, postgres_types::Type::VARCHAR),
+                (value, postgres_types::Type::TEXT),
+                (revision, postgres_types::Type::TEXT),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -461,7 +512,19 @@ impl SyncForJobsetDeleteStmt {
         jobset_id: &'a uuid::Uuid,
         names: &'a T2,
     ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(self.0, &[jobset_id, names]).await
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 2]> =
+            Some([
+                (jobset_id, postgres_types::Type::UUID),
+                (names, postgres_types::Type::TEXT_ARRAY),
+            ]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[jobset_id, names],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
     }
 }
 impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql, T2: crate::ArraySql<Item = T1>>
