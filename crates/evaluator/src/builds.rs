@@ -40,9 +40,9 @@ async fn read_required_features(
   if !output.status.success() {
     return Vec::new();
   }
-  serde_json::from_slice(&output.stdout)
-    .map(|value| circus_nix::derivation::union_required_features(&value))
-    .unwrap_or_default()
+  serde_json::from_slice(&output.stdout).map_or_default(|value| {
+    circus_nix::derivation::union_required_features(&value)
+  })
 }
 
 #[derive(Debug, Clone)]

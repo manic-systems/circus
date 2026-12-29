@@ -100,8 +100,7 @@ fn file_name(asset: &RawAsset, path: &Path, hash: &str) -> String {
   let extension = path
     .extension()
     .and_then(|extension| extension.to_str())
-    .map(|extension| format!(".{extension}"))
-    .unwrap_or_default();
+    .map_or_default(|extension| format!(".{extension}"));
 
   format!("{stem}-{}{extension}", &hash[..16])
 }

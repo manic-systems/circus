@@ -141,8 +141,7 @@ impl<'a> LockedSource<'a> {
         self
           .url()
           .map(UriPrefixes::from_uri)
-          .map(UriPrefixes::into_vec)
-          .unwrap_or_default()
+          .map_or_default(UriPrefixes::into_vec)
       },
 
       "git" | "mercurial" => {
@@ -150,8 +149,7 @@ impl<'a> LockedSource<'a> {
         self
           .url()
           .map(|url| UriPrefixes::from_uri(format!("{scheme}{url}")))
-          .map(UriPrefixes::into_vec)
-          .unwrap_or_default()
+          .map_or_default(UriPrefixes::into_vec)
       },
 
       "path" => self.store_path_uri().into_iter().collect(),
@@ -163,8 +161,7 @@ impl<'a> LockedSource<'a> {
         let uris = self
           .url()
           .map(UriPrefixes::from_uri)
-          .map(UriPrefixes::into_vec)
-          .unwrap_or_default();
+          .map_or_default(UriPrefixes::into_vec);
         tracing::warn!(
           node_type = other,
           derived = ?uris,

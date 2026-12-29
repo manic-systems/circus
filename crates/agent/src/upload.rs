@@ -384,13 +384,12 @@ async fn query_path_info(
   let references = obj
     .get("references")
     .and_then(|v| v.as_array())
-    .map(|arr| {
+    .map_or_default(|arr| {
       arr
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect()
-    })
-    .unwrap_or_default();
+    });
   let deriver = obj
     .get("deriver")
     .and_then(|v| v.as_str())

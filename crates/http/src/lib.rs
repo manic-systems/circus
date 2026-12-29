@@ -134,7 +134,7 @@ impl Error {
 }
 
 fn url_suffix(url: Option<&str>) -> String {
-  url.map(|url| format!(" to {url}")).unwrap_or_default()
+  url.map_or_default(|url| format!(" to {url}"))
 }
 
 fn body_suffix(body: &str) -> String {

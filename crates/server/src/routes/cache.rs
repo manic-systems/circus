@@ -332,16 +332,12 @@ async fn query_binary_cache_path_info(
   let Ok(nar_hash @ Hash::Sha256(_)) = row.nar_hash.parse::<Hash>() else {
     return Ok(None);
   };
-  let mut signatures = row
-    .sigs
-    .as_deref()
-    .map(|sigs| {
-      sigs
-        .split_whitespace()
-        .filter_map(|sig| sig.parse::<Signature>().ok())
-        .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
+  let mut signatures = row.sigs.as_deref().map_or_default(|sigs| {
+    sigs
+      .split_whitespace()
+      .filter_map(|sig| sig.parse::<Signature>().ok())
+      .collect::<Vec<_>>()
+  });
   signatures.sort_unstable_by(|a, b| {
     (a.key_name(), a.bytes()).cmp(&(b.key_name(), b.bytes()))
   });
