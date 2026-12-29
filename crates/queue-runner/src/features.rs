@@ -74,8 +74,7 @@ fn parse_shown_drvs(
           return None;
         }
         let outputs = derivation::drv_outputs(store_dir, drv)
-          .map(|outputs| outputs.into_values().collect::<Vec<_>>())
-          .unwrap_or_default();
+          .map_or_default(|outputs| outputs.into_values().collect::<Vec<_>>());
         Some((outputs, features))
       })
       .collect::<Vec<_>>(),

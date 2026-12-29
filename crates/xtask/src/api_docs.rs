@@ -161,8 +161,7 @@ fn operation_responses(operation: &Value) -> String {
   let responses = operation
     .get("responses")
     .and_then(Value::as_object)
-    .map(response_keys)
-    .unwrap_or_default();
+    .map_or_default(response_keys);
   if responses.is_empty() {
     "-".to_string()
   } else {

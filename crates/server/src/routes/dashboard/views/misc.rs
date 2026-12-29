@@ -1059,7 +1059,7 @@ async fn nar_row(
         </details>
       </td>
       <td title=(format_exact_bytes(nar_size))>(format_bytes(nar_size))</td>
-      <td title=(file_size.map(format_exact_bytes).unwrap_or_default())>
+      <td title=(file_size.map_or_default(format_exact_bytes))>
         (file_size.map_or_else(|| "-".to_owned(), format_bytes))
       </td>
       <td>local_time(at: created_at, zone: false)</td>

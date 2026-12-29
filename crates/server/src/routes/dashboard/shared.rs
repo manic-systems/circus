@@ -303,8 +303,7 @@ impl DashboardContext {
       auth_name:        auth_name(extensions),
       csrf_token:       extensions
         .get::<CsrfToken>()
-        .map(|t| t.0.clone())
-        .unwrap_or_default(),
+        .map_or_default(|t| t.0.clone()),
       permissions:      UiPermissions::from_extensions(extensions),
       viewer_user_id:   extensions
         .get::<User>()
@@ -861,8 +860,7 @@ impl From<&Build> for BuildView {
       error_lines:   b
         .error_message
         .as_deref()
-        .map(parse_build_error)
-        .unwrap_or_default(),
+        .map_or_default(parse_build_error),
       has_log:       b.log_path.as_deref().is_some_and(|p| !p.is_empty()),
     }
   }
@@ -916,12 +914,12 @@ impl From<&Evaluation> for EvalView {
         || "-".to_owned(),
         |t| t.strftime("%Y-%m-%d %H:%M UTC").to_string(),
       ),
-      started_iso:    e.started_at.map(|t| t.to_string()).unwrap_or_default(),
+      started_iso:    e.started_at.map_or_default(|t| t.to_string()),
       finished:       e.finished_at.map_or_else(
         || "-".to_owned(),
         |t| t.strftime("%Y-%m-%d %H:%M UTC").to_string(),
       ),
-      finished_iso:   e.finished_at.map(|t| t.to_string()).unwrap_or_default(),
+      finished_iso:   e.finished_at.map_or_default(|t| t.to_string()),
       duration:       operator::format_duration(
         e.started_at.as_ref(),
         e.finished_at.as_ref(),
@@ -932,8 +930,7 @@ impl From<&Evaluation> for EvalView {
       error_segments: e
         .error_message
         .as_deref()
-        .map(parse_diagnostic_ansi)
-        .unwrap_or_default(),
+        .map_or_default(parse_diagnostic_ansi),
       hidden:         e.hidden,
       superseded_by:  e.superseded_by,
       jobset_name:    String::new(),
@@ -1056,8 +1053,7 @@ pub(super) fn auth_name(extensions: &Extensions) -> String {
   }
   extensions
     .get::<ApiKey>()
-    .map(|k| k.name.clone())
-    .unwrap_or_default()
+    .map_or_default(|k| k.name.clone())
 }
 
 #[cfg(test)]

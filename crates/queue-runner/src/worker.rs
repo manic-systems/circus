@@ -529,14 +529,13 @@ fn parse_closure_path_info(
   let references = entry
     .get("references")
     .and_then(serde_json::Value::as_array)
-    .map(|refs| {
+    .map_or_default(|refs| {
       refs
         .iter()
         .filter_map(serde_json::Value::as_str)
         .map(ToOwned::to_owned)
         .collect()
-    })
-    .unwrap_or_default();
+    });
   let deriver = entry
     .get("deriver")
     .and_then(serde_json::Value::as_str)
@@ -1453,15 +1452,14 @@ async fn run_build(
           .outputs
           .as_ref()
           .and_then(|v| v.as_object())
-          .map(|obj| {
+          .map_or_default(|obj| {
             obj
               .iter()
               .filter_map(|(name, path)| {
                 path.as_str().map(|p| (p.to_string(), name.clone()))
               })
               .collect()
-          })
-          .unwrap_or_default();
+          });
 
         // Store build outputs in normalized table
         for (i, output_path) in build_result.output_paths.iter().enumerate() {
