@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
 
 use async_compression::tokio::bufread::ZstdDecoder;
 use axum::{
@@ -21,6 +21,7 @@ use circus_common::{
 };
 use futures::StreamExt;
 use tokio::{
+  fs::File,
   io::{AsyncBufRead, AsyncBufReadExt, BufReader},
   sync::mpsc::{Sender, error::SendError},
   time::sleep,
@@ -48,6 +49,130 @@ async fn get_visible_build(
   Ok(build)
 }
 
+/// Resolve a build's canonical finalized log path, falling back to scanning
+/// `log_dir` when `build.log_path` is unset.
+pub(crate) async fn resolve_log_path(
+  config: &circus_config::LogConfig,
+  build: &circus_common::Build,
+) -> std::io::Result<Option<PathBuf>> {
+  let recorded = build
+    .log_path
+    .as_deref()
+    .filter(|path| !path.is_empty())
+    .map(PathBuf::from);
+
+  let candidate = match recorded {
+    Some(path) => Some(path),
+    None => {
+      LogStorage::new(config.log_dir.clone(), config.compress)?
+        .find_log_path(&build.id)
+        .await?
+    },
+  };
+
+  let Some(path) = candidate else {
+    return Ok(None);
+  };
+
+  Ok(crate::routes::canonical_log_file(&config.log_dir, &path).await)
+}
+
+pub(crate) fn active_log_path(
+  config: &circus_config::LogConfig,
+  build_id: Uuid,
+) -> PathBuf {
+  config.log_dir.join(format!("{build_id}.active.log"))
+}
+
+/// Whether `build` has either a finalized log or an active log on disk.
+pub(crate) async fn has_log_file(
+  config: &circus_config::LogConfig,
+  build: &circus_common::Build,
+) -> std::io::Result<bool> {
+  if resolve_log_path(config, build).await?.is_some() {
+    return Ok(true);
+  }
+
+  let active = active_log_path(config, build.id);
+  Ok(
+    crate::routes::canonical_log_file(&config.log_dir, &active)
+      .await
+      .is_some(),
+  )
+}
+
+/// Tracks an open `<build-id>.active.log` by inode and yields complete lines
+/// lossily without splitting multi-byte UTF-8 across partial writes.
+pub(crate) struct ActiveLogFile {
+  path:    PathBuf,
+  reader:  BufReader<File>,
+  dev_ino: (u64, u64),
+  pending: Vec<u8>,
+}
+
+impl ActiveLogFile {
+  pub(crate) async fn open(
+    config: &circus_config::LogConfig,
+    build_id: Uuid,
+  ) -> Option<Self> {
+    let path = active_log_path(config, build_id);
+    let canonical =
+      crate::routes::canonical_log_file(&config.log_dir, &path).await?;
+    let file = File::open(&canonical).await.ok()?;
+    let meta = file.metadata().await.ok()?;
+
+    Some(Self {
+      path,
+      reader: BufReader::new(file),
+      dev_ino: (meta.dev(), meta.ino()),
+      pending: Vec::new(),
+    })
+  }
+
+  pub(crate) async fn was_replaced(&self) -> bool {
+    tokio::fs::metadata(&self.path)
+      .await
+      .is_ok_and(|meta| (meta.dev(), meta.ino()) != self.dev_ino)
+  }
+
+  pub(crate) async fn next_line(&mut self, flush_eof: bool) -> Option<String> {
+    read_log_line(&mut self.reader, &mut self.pending, flush_eof).await
+  }
+}
+
+pub(crate) async fn read_log_line(
+  reader: &mut (impl AsyncBufRead + Unpin),
+  pending: &mut Vec<u8>,
+  flush_eof: bool,
+) -> Option<String> {
+  let mut chunk = Vec::new();
+
+  loop {
+    chunk.clear();
+
+    match reader.read_until(b'\n', &mut chunk).await {
+      Ok(0) | Err(_) => break,
+      Ok(_) => {
+        pending.extend_from_slice(&chunk);
+
+        if chunk.ends_with(b"\n") {
+          return Some(take_log_line(pending));
+        }
+      },
+    }
+  }
+
+  (flush_eof && !pending.is_empty()).then(|| take_log_line(pending))
+}
+
+fn take_log_line(pending: &mut Vec<u8>) -> String {
+  let line = String::from_utf8_lossy(pending)
+    .trim_end_matches(['\r', '\n'])
+    .to_owned();
+  pending.clear();
+  line
+}
+
 async fn get_build_log(
   extensions: Extensions,
   State(state): State<AppState>,
@@ -55,35 +180,9 @@ async fn get_build_log(
 ) -> Result<Response, ApiError> {
   let build = get_visible_build(&state, id, &extensions).await?;
 
-  let log_storage = LogStorage::new(
-    state.config.logs.log_dir.clone(),
-    state.config.logs.compress,
-  )
-  .map_err(|e| ApiError(CiError::Io(e)))?;
-
-  // A deduplicated build has no log file of its own and records the log of
-  // the build whose result it reused.
-  let recorded = build
-    .log_path
-    .filter(|path| !path.is_empty())
-    .map(std::path::PathBuf::from);
-  let path = match recorded {
-    Some(path) => Some(path),
-    None => {
-      log_storage
-        .find_log_path(&id)
-        .await
-        .map_err(|e| ApiError(CiError::Io(e)))?
-    },
-  };
-  let Some(path) = path else {
-    return Ok(
-      (StatusCode::NOT_FOUND, "No log available for this build")
-        .into_response(),
-    );
-  };
-  let Some(path) =
-    crate::routes::canonical_log_file(&state.config.logs.log_dir, &path).await
+  let Some(path) = resolve_log_path(&state.config.logs, &build)
+    .await
+    .map_err(|e| ApiError(CiError::Io(e)))?
   else {
     return Ok(
       (StatusCode::NOT_FOUND, "No log available for this build")

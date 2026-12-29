@@ -60,15 +60,26 @@ impl BuildsChanged {
     page: DashboardPage,
     ticking: bool,
   ) -> Result<Option<Wake>> {
+    self
+      .next_every(cx, page, ticking.then_some(Duration::from_secs(1)))
+      .await
+  }
+
+  /// Like [`Self::next`], with a caller-chosen tick interval.
+  pub(super) async fn next_every(
+    &mut self,
+    cx: &Cx,
+    page: DashboardPage,
+    interval: Option<Duration>,
+  ) -> Result<Option<Wake>> {
     if !connected(cx) {
       return Ok(None);
     }
 
     let tick = async {
-      if ticking {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-      } else {
-        future::pending::<()>().await;
+      match interval {
+        Some(duration) => tokio::time::sleep(duration).await,
+        None => future::pending::<()>().await,
       }
     };
 
@@ -84,9 +95,17 @@ impl BuildsChanged {
       },
       () = tick => {
         self.ticks += 1;
-        if self.ticks.is_multiple_of(RECHECK_TICKS) {
+
+        let recheck_ms = Duration::from_secs(u64::from(RECHECK_TICKS)).as_millis();
+        let every = interval
+          .and_then(|d| u32::try_from(recheck_ms / d.as_millis().max(1)).ok())
+          .unwrap_or(RECHECK_TICKS)
+          .max(1);
+
+        if self.ticks.is_multiple_of(every) {
           shard_viewer(cx, page).await?;
         }
+
         Ok(Some(Wake::Tick))
       },
     }
@@ -234,6 +253,7 @@ async fn tables(
             <th>"Started"</th>
             <th>"Elapsed"</th>
             <th>"Builder"</th>
+            <th>"Log"</th>
           </tr>
         </thead>
         <tbody>
@@ -263,6 +283,7 @@ async fn tables(
                 }
               </td>
               <td>(build.builder_name.as_deref().unwrap_or("local"))</td>
+              <td><a href=(format!("/build/{}/log", build.id))>"live"</a></td>
             </tr>
           }
         </tbody>
