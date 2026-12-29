@@ -731,7 +731,7 @@ in {
       # ignores unless the requesting user is trusted. It also runs
       # `nix-store --import` to pull agent-built closures into the runner
       # store. Trust circus for both.
-      extra-trusted-users = ["circus"];
+      extra-trusted-users = ["circus" "circus-evaluator"];
     };
 
     environment.systemPackages = [cfg.migratePackage];
