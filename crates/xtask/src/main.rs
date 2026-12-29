@@ -47,10 +47,10 @@ async fn main() -> ExitCode {
     Cmd::ApiDocs { check } => api_docs::run(check),
     Cmd::OpenapiCheck => openapi_check::run(),
     Cmd::PreviewFrontend { host, port } => {
-      preview_frontend::run(
+      Box::pin(preview_frontend::run(
         host.unwrap_or_else(preview_frontend::default_host),
         port,
-      )
+      ))
       .await
     },
   };
