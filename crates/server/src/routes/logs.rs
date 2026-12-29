@@ -17,7 +17,6 @@ use circus_common::{
   CiError,
   PgPool,
   log_storage::{LogStorage, read_log_file},
-  models::BuildStatus,
 };
 use futures::StreamExt;
 use tokio::{
@@ -205,130 +204,176 @@ async fn get_build_log(
   }
 }
 
+const STREAM_POLL: Duration = Duration::from_millis(250);
+
 async fn stream_build_log(
   extensions: Extensions,
   State(state): State<AppState>,
   Path(id): Path<Uuid>,
-) -> Result<
-  Sse<impl futures::Stream<Item = Result<Event, std::convert::Infallible>>>,
-  ApiError,
-> {
+) -> Result<Response, ApiError> {
   let build = get_visible_build(&state, id, &extensions).await?;
 
-  let log_storage = LogStorage::new(
-    state.config.logs.log_dir.clone(),
-    state.config.logs.compress,
-  )
-  .map_err(|e| ApiError(CiError::Io(e)))?;
+  if build.status.is_finished()
+    && !has_log_file(&state.config.logs, &build)
+      .await
+      .map_err(|e| ApiError(CiError::Io(e)))?
+  {
+    return Ok(
+      (StatusCode::NOT_FOUND, "No log available for this build")
+        .into_response(),
+    );
+  }
 
   let (tx, mut rx) = tokio::sync::mpsc::channel(16);
   tokio::spawn(follow_log(
     tx,
-    log_storage,
-    state.config.logs.log_dir.clone(),
+    state.config.logs.clone(),
     state.pool.clone(),
-    build.id,
+    build,
   ));
-  let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx)).map(Ok);
 
-  Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+  let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
+    .map(Ok::<_, std::convert::Infallible>);
+  Ok(
+    Sse::new(stream)
+      .keep_alive(KeepAlive::default())
+      .into_response(),
+  )
 }
 
-/// Sends end once the client disconnects, the build finishes, or the log
-/// cannot be read.
+/// Streams log lines until the client disconnects, the build completes, or
+/// the log cannot be read.
 async fn follow_log(
   tx: Sender<Event>,
-  log_storage: LogStorage,
-  log_dir: PathBuf,
+  config: circus_config::LogConfig,
   pool: PgPool,
-  build_id: Uuid,
+  mut build: circus_common::Build,
 ) -> Result<(), SendError<Event>> {
-  let active_path = log_storage.log_path_for_active(&build_id);
-  let mut path = None;
-  for attempt in 0..=30 {
-    if active_path.exists() {
-      path = Some(active_path.clone());
-      break;
+  loop {
+    if tx.is_closed() {
+      return Ok(());
     }
-    match log_storage.find_log_path(&build_id).await {
-      Ok(Some(final_path)) => {
-        path = Some(final_path);
-        break;
+
+    match resolve_log_path(&config, &build).await {
+      Ok(Some(path)) => {
+        return stream_finished_file(&tx, &path).await;
       },
       Ok(None) => {},
       Err(error) => {
-        tracing::warn!(%build_id, %error, "Failed to locate build log");
-        break;
+        tracing::warn!(build_id = %build.id, %error, "Failed to locate build log");
+        return send_error(&tx, "Failed to locate build log").await;
       },
     }
-    if attempt < 30 {
-      sleep(Duration::from_secs(1)).await;
-    }
-  }
-  let Some(path) = path else {
-    return tx
-      .send(Event::default().data("No log file available"))
-      .await;
-  };
-  let Some(path) = crate::routes::canonical_log_file(&log_dir, &path).await
-  else {
-    return tx
-      .send(Event::default().data("Log file is unavailable"))
-      .await;
-  };
-  let Ok(file) = tokio::fs::File::open(&path).await else {
-    return tx
-      .send(Event::default().data("Failed to open log file"))
-      .await;
-  };
 
-  let reader = BufReader::new(file);
-  if path.extension().is_some_and(|extension| extension == "zst") {
-    follow_reader(tx, BufReader::new(ZstdDecoder::new(reader)), pool, build_id)
-      .await
-  } else {
-    follow_reader(tx, reader, pool, build_id).await
+    if let Some(active) = ActiveLogFile::open(&config, build.id).await {
+      return follow_active(&tx, active, &config, &pool, build.id).await;
+    }
+
+    if build.status.is_finished() {
+      return send_error(&tx, "No log file available").await;
+    }
+
+    sleep(Duration::from_millis(500)).await;
+
+    let Ok(refreshed) = circus_common::repo::builds::get(&pool, build.id).await
+    else {
+      return Ok(());
+    };
+    build = refreshed;
   }
 }
 
-async fn follow_reader(
-  tx: Sender<Event>,
-  mut reader: impl AsyncBufRead + Unpin,
-  pool: PgPool,
+async fn stream_finished_file(
+  tx: &Sender<Event>,
+  path: &std::path::Path,
+) -> Result<(), SendError<Event>> {
+  let Ok(file) = File::open(path).await else {
+    return send_error(tx, "Failed to open log file").await;
+  };
+
+  let mut reader = BufReader::new(file);
+  if path.extension().is_some_and(|ext| ext == "zst") {
+    send_reader(tx, &mut BufReader::new(ZstdDecoder::new(reader))).await?;
+  } else {
+    send_reader(tx, &mut reader).await?;
+  }
+
+  send_done(tx).await
+}
+
+async fn send_reader(
+  tx: &Sender<Event>,
+  reader: &mut (impl AsyncBufRead + Unpin),
+) -> Result<(), SendError<Event>> {
+  let mut pending = Vec::new();
+
+  while let Some(line) = read_log_line(reader, &mut pending, true).await {
+    tx.send(Event::default().data(line)).await?;
+  }
+
+  Ok(())
+}
+
+async fn follow_active(
+  tx: &Sender<Event>,
+  mut active: ActiveLogFile,
+  config: &circus_config::LogConfig,
+  pool: &PgPool,
   build_id: Uuid,
 ) -> Result<(), SendError<Event>> {
-  let mut line = String::new();
-  let mut consecutive_empty = 0u32;
+  let mut empty_polls = 0u32;
 
   loop {
-    line.clear();
-    match reader.read_line(&mut line).await {
-      Ok(0) => {
-        consecutive_empty += 1;
-        if consecutive_empty > 5 {
-          if let Ok(build) =
-            circus_common::repo::builds::get(&pool, build_id).await
-            && build.status != BuildStatus::Running
-            && build.status != BuildStatus::Pending
-          {
-            return tx
-              .send(Event::default().event("done").data("Build completed"))
-              .await;
-          }
-          consecutive_empty = 0;
-        }
-        if tx.is_closed() {
-          return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-      },
-      Ok(_) => {
-        consecutive_empty = 0;
-        tx.send(Event::default().data(line.trim_end())).await?;
-      },
-      Err(_) => return Ok(()),
+    let mut sent = false;
+
+    while let Some(line) = active.next_line(false).await {
+      tx.send(Event::default().data(line)).await?;
+      sent = true;
     }
+
+    if sent {
+      empty_polls = 0;
+      continue;
+    }
+
+    if tx.is_closed() {
+      return Ok(());
+    }
+
+    if active.was_replaced().await
+      && let Some(reopened) = ActiveLogFile::open(config, build_id).await
+    {
+      active = reopened;
+      empty_polls = 0;
+      continue;
+    }
+
+    empty_polls += 1;
+
+    if empty_polls.is_multiple_of(4)
+      && let Ok(build) = circus_common::repo::builds::get(pool, build_id).await
+      && build.status.is_finished()
+    {
+      while let Some(line) = active.next_line(true).await {
+        tx.send(Event::default().data(line)).await?;
+      }
+      return send_done(tx).await;
+    }
+
+    sleep(STREAM_POLL).await;
   }
+}
+
+async fn send_done(tx: &Sender<Event>) -> Result<(), SendError<Event>> {
+  tx.send(Event::default().event("done").data("Build completed"))
+    .await
+}
+
+async fn send_error(
+  tx: &Sender<Event>,
+  message: &str,
+) -> Result<(), SendError<Event>> {
+  tx.send(Event::default().event("error").data(message)).await
 }
 
 pub fn router() -> Router<AppState> {

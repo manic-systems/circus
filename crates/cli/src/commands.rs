@@ -70,7 +70,12 @@ pub(super) enum Command {
   Queue,
   /// Print a build log.
   #[pound(alias = "logs")]
-  Log { build_id: Uuid },
+  Log {
+    build_id: Uuid,
+    /// Follow a running build's log as it streams.
+    #[pound(short, long)]
+    follow:   bool,
+  },
   /// Search projects, jobsets, evaluations, and builds.
   Search {
     query: String,
