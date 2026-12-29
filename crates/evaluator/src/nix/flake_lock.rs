@@ -123,8 +123,35 @@ impl<'a> LockedSource<'a> {
     }
   }
 
+  fn forge_archive_uri(
+    &self,
+    kind: &str,
+    owner: &str,
+    repo: &str,
+  ) -> Option<String> {
+    let host = self.value.get("host").and_then(Value::as_str);
+
+    match kind {
+      "github" => {
+        Some(format!(
+          "https://{}/{owner}/{repo}/archive/",
+          host.unwrap_or("github.com")
+        ))
+      },
+      "gitlab" => {
+        Some(format!(
+        "https://{}/api/v4/projects/{owner}%2F{repo}/repository/archive.tar.gz",
+        host.unwrap_or("gitlab.com")
+      ))
+      },
+      _ => None,
+    }
+  }
+
   fn allowed_uris(self) -> Vec<String> {
-    match self.kind() {
+    let kind = self.kind();
+
+    match kind {
       "github" | "gitlab" | "sourcehut" => {
         let (Some(owner), Some(repo)) = (
           self.value.get("owner").and_then(Value::as_str),
@@ -132,9 +159,18 @@ impl<'a> LockedSource<'a> {
         ) else {
           return Vec::new();
         };
+
         // owner/repo, not the full /rev, whose trailing `?narHash` fails
         // checkURI.
-        vec![format!("{}:{owner}/{repo}", self.kind())]
+        let mut uris = vec![format!("{kind}:{owner}/{repo}")];
+
+        if self.value.get("public").and_then(Value::as_bool) == Some(true)
+          && let Some(archive) = self.forge_archive_uri(kind, owner, repo)
+        {
+          uris.push(archive);
+        }
+
+        uris
       },
 
       "tarball" | "file" => {
@@ -292,13 +328,21 @@ mod tests {
   fn maps_tack_pins() {
     let lock = r#"{
       "nixpkgs": { "type": "github", "owner": "nixos", "repo": "nixpkgs", "rev": "ffa" },
+      "fenix": { "type": "github", "owner": "nix-community", "repo": "fenix", "rev": "abc", "public": true },
+      "gl": { "type": "gitlab", "owner": "grp", "repo": "proj", "rev": "def", "host": "git.example.com", "public": true },
       "local": { "type": "path", "path": "." }
     }"#;
     assert_eq!(
       Lockfile::parse(lock)
         .expect("valid lockfile")
         .allowed_uris(),
-      vec!["github:nixos/nixpkgs"]
+      vec![
+        "github:nix-community/fenix",
+        "github:nixos/nixpkgs",
+        "gitlab:grp/proj",
+        "https://git.example.com/api/v4/projects/grp%2Fproj/repository/archive.tar.gz",
+        "https://github.com/nix-community/fenix/archive/",
+      ]
     );
   }
 }

@@ -21,6 +21,41 @@ use super::flake_lock::{Lockfile, allowed_uris_from_nodes};
 
 const PINS_ENV: &str = "CIRCUS_TACK_PINS";
 
+/// Keys accepted by `builtins.fetchTree`; drops Tack-only lock fields.
+const FETCH_TREE_ATTRS: &[&str] = &[
+  "allRefs",
+  "dirtyRev",
+  "dirtyShortRev",
+  "exportIgnore",
+  "host",
+  "id",
+  "keytype",
+  "lastModified",
+  "lfs",
+  "name",
+  "narHash",
+  "owner",
+  "publicKey",
+  "publicKeys",
+  "ref",
+  "repo",
+  "rev",
+  "revCount",
+  "shallow",
+  "submodules",
+  "treeHash",
+  "type",
+  "unpack",
+  "url",
+  "verifyCommit",
+];
+
+fn strip_tack_fields(node: &mut Value) {
+  if let Value::Object(map) = node {
+    map.retain(|key, _| FETCH_TREE_ATTRS.contains(&key.as_str()));
+  }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct PinsToml {
   #[serde(default)]
@@ -75,10 +110,14 @@ pub(super) async fn allowed_uris(
 
     let wanted = nodes
       .into_iter()
-      .filter(|(name, node)| {
-        decls.inputs.get(name).is_none_or(PinDecl::is_flake)
-          && is_remote(node)
-          && fetched.insert(node.to_string())
+      .filter_map(|(name, mut node)| {
+        if !decls.inputs.get(&name).is_none_or(PinDecl::is_flake)
+          || !is_remote(&node)
+        {
+          return None;
+        }
+        strip_tack_fields(&mut node);
+        fetched.insert(node.to_string()).then_some((name, node))
       })
       .collect::<Map<_, _>>();
     if wanted.is_empty() {
