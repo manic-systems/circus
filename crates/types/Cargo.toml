@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-types"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "Shared type definitions for Circus"
+name                   = "circus-types"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "Shared type definitions for Circus"
 
 [dependencies]
 regex.workspace = true

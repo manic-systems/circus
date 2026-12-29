@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-common"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "Shared models and utilities for Circus"
+name                   = "circus-common"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "Shared models and utilities for Circus"
 
 [dependencies]
 argon2.workspace            = true

@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-s3"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "S3 signing and object helpers for Circus"
+name                   = "circus-s3"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "S3 signing and object helpers for Circus"
 
 [dependencies]
 circus-config.workspace    = true

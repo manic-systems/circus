@@ -1,10 +1,11 @@
 [package]
-name                 = "circus-remote-cache"
-version.workspace    = true
-edition.workspace    = true
-license.workspace    = true
-repository.workspace = true
-description          = "REAPI remote cache for Circus"
+name                   = "circus-remote-cache"
+version.workspace      = true
+edition.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+description            = "REAPI remote cache for Circus"
 
 [[bin]]
 name = "circus-remote-cache"
