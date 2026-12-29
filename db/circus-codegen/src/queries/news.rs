@@ -50,6 +50,7 @@ use futures::{self, StreamExt, TryStreamExt};
 pub struct NewsRowQuery<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor: fn(&tokio_postgres::Row) -> Result<NewsRowBorrowed, tokio_postgres::Error>,
@@ -63,6 +64,7 @@ where
         NewsRowQuery {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -70,16 +72,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -96,7 +110,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -114,6 +129,7 @@ where
 pub struct I64Query<'c, 'a, 's, C: GenericClient, T, const N: usize> {
     client: &'c C,
     params: [&'a (dyn postgres_types::ToSql + Sync); N],
+    typed_params: Option<[(&'a (dyn postgres_types::ToSql + Sync), postgres_types::Type); N]>,
     query: &'static str,
     cached: Option<&'s tokio_postgres::Statement>,
     extractor: fn(&tokio_postgres::Row) -> Result<i64, tokio_postgres::Error>,
@@ -127,6 +143,7 @@ where
         I64Query {
             client: self.client,
             params: self.params,
+            typed_params: self.typed_params,
             query: self.query,
             cached: self.cached,
             extractor: self.extractor,
@@ -134,16 +151,28 @@ where
         }
     }
     pub async fn one(self) -> Result<T, tokio_postgres::Error> {
-        let row =
-            crate::client::async_::one(self.client, self.query, &self.params, self.cached).await?;
+        let row = crate::client::async_::one(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok((self.mapper)((self.extractor)(&row)?))
     }
     pub async fn all(self) -> Result<Vec<T>, tokio_postgres::Error> {
         self.iter().await?.try_collect().await
     }
     pub async fn opt(self) -> Result<Option<T>, tokio_postgres::Error> {
-        let opt_row =
-            crate::client::async_::opt(self.client, self.query, &self.params, self.cached).await?;
+        let opt_row = crate::client::async_::opt(
+            self.client,
+            self.query,
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
+            self.cached,
+        )
+        .await?;
         Ok(opt_row
             .map(|row| {
                 let extracted = (self.extractor)(&row)?;
@@ -160,7 +189,8 @@ where
         let stream = crate::client::async_::raw(
             self.client,
             self.query,
-            crate::slice_iter(&self.params),
+            &self.params,
+            self.typed_params.as_ref().map(|p| p.as_slice()),
             self.cached,
         )
         .await?;
@@ -200,6 +230,11 @@ impl CreateStmt {
         NewsRowQuery {
             client,
             params: [title, content, created_by],
+            typed_params: Some([
+                (title, postgres_types::Type::TEXT),
+                (content, postgres_types::Type::TEXT),
+                (created_by, postgres_types::Type::UUID),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor:
@@ -258,6 +293,10 @@ impl ListStmt {
         NewsRowQuery {
             client,
             params: [limit, offset],
+            typed_params: Some([
+                (limit, postgres_types::Type::INT8),
+                (offset, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor:
@@ -311,6 +350,7 @@ impl CountStmt {
         I64Query {
             client,
             params: [],
+            typed_params: Some([]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
@@ -335,6 +375,15 @@ impl DeleteStmt {
         client: &'c C,
         id: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        client.execute(self.0, &[id]).await
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 1]> =
+            Some([(id, postgres_types::Type::UUID)]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[id],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
     }
 }
