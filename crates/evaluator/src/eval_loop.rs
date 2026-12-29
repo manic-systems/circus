@@ -278,7 +278,7 @@ async fn run_group(ctx: EvalContext<'_>, group: Vec<Work>) -> (String, bool) {
   let project = group[0].project_name().to_owned();
   let mut back_off = false;
   for item in group {
-    back_off |= run_work(&ctx, item).await;
+    back_off |= Box::pin(run_work(&ctx, item)).await;
   }
   (project, back_off)
 }
