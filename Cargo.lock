@@ -562,6 +562,7 @@ dependencies = [
  "circus-migrations",
  "circus-nix",
  "circus-types",
+ "cognos",
  "data-encoding",
  "deadpool-postgres",
  "futures",

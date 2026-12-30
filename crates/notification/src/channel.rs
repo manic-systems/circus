@@ -35,8 +35,8 @@ use crate::BuildEvent;
 
 mod delivery;
 mod gerrit;
+mod github_checks;
 
-pub use delivery::{CheckConclusion, CheckState, GithubCheck};
 pub use gerrit::{
   GerritAccount,
   GerritChange,
@@ -48,6 +48,7 @@ pub use gerrit::{
   GerritVote,
   PullRequestHead,
 };
+pub use github_checks::{CheckConclusion, CheckState, GithubCheck};
 
 /// HTTP header carrying the HMAC-SHA256 signature of a webhook body.
 const SIGNATURE_HEADER: &str = "X-Circus-Signature";
@@ -88,10 +89,18 @@ impl Debug for WebhookChannel {
 /// GitHub commit-status channel. The repo is derived from the project URL.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GithubStatusChannel {
-  #[serde(default)]
-  pub token:      String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub token:                       String,
   #[serde(default, skip_serializing)]
-  pub token_file: Option<PathBuf>,
+  pub token_file:                  Option<PathBuf>,
+  /// GitHub App ID with `checks: write` on the project's repository.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub github_app_id:               Option<u64>,
+  /// GitHub App PEM private key. Plaintext in memory, encrypted at rest.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub github_app_private_key:      Option<String>,
+  #[serde(default, skip_serializing)]
+  pub github_app_private_key_file: Option<PathBuf>,
 }
 
 /// Gitea/Forgejo commit-status channel.
@@ -172,10 +181,10 @@ impl Debug for BreweryCheckChannel {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GerritReviewChannel {
   /// Gerrit web URL, e.g. `https://review.example.org`.
-  pub base_url:               String,
+  pub base_url:                    String,
   /// Gerrit project whose changes this circus project gates.
-  pub project:                String,
-  pub username:               String,
+  pub project:                     String,
+  pub username:                    String,
   /// Gerrit HTTP password. Plaintext in memory, encrypted at rest.
   #[serde(default)]
   pub http_password:               String,
@@ -239,8 +248,17 @@ pub enum NotificationChannel {
 impl Debug for GithubStatusChannel {
   fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
     f.debug_struct("GithubStatusChannel")
-      .field("token", &"[REDACTED]")
+      .field("token", &(!self.token.is_empty()).then_some("[REDACTED]"))
       .field("token_file", &self.token_file)
+      .field("github_app_id", &self.github_app_id)
+      .field(
+        "github_app_private_key",
+        &self.github_app_private_key.as_ref().map(|_| "[REDACTED]"),
+      )
+      .field(
+        "github_app_private_key_file",
+        &self.github_app_private_key_file,
+      )
       .finish()
   }
 }
@@ -729,25 +747,87 @@ impl StoredChannel for WebhookChannel {
 }
 
 impl StoredChannel for GithubStatusChannel {
+  fn validate_stored(&self, _origin: Origin) -> CiResult<()> {
+    let has_token = !self.token.trim().is_empty();
+    let has_app_id = self.github_app_id.is_some();
+    let has_app_key = self
+      .github_app_private_key
+      .as_deref()
+      .is_some_and(|key| !key.trim().is_empty());
+
+    if has_app_id != has_app_key {
+      return Err(CiError::Validation(
+        "github_status needs both github_app_id and github_app_private_key, \
+         or neither"
+          .to_owned(),
+      ));
+    }
+
+    if !has_token && !has_app_id {
+      return Err(CiError::Validation(
+        "github_status needs either token or github_app_id and \
+         github_app_private_key"
+          .to_owned(),
+      ));
+    }
+
+    if let Some(key) = self
+      .github_app_private_key
+      .as_deref()
+      .filter(|key| !key.trim().is_empty())
+    {
+      circus_common::github_app::validate_private_key(key)
+        .map_err(|e| CiError::Validation(format!("{e:#}")))?;
+    }
+
+    Ok(())
+  }
+
   fn resolve_secret_files(
     &mut self,
     secret_files: SecretFiles,
   ) -> CiResult<()> {
-    resolve_required_secret(
+    let mut token =
+      (!self.token.is_empty()).then(|| std::mem::take(&mut self.token));
+    resolve_optional_secret(
       "token",
-      &mut self.token,
+      &mut token,
       &mut self.token_file,
+      secret_files,
+    )?;
+    self.token = token.unwrap_or_default();
+
+    resolve_optional_secret(
+      "github_app_private_key",
+      &mut self.github_app_private_key,
+      &mut self.github_app_private_key_file,
       secret_files,
     )
   }
 
   fn encrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
-    self.token = encrypt_secret(&self.token, key)?;
+    if !self.token.is_empty() {
+      self.token = encrypt_secret(&self.token, key)?;
+    }
+    self.token_file = None;
+    self.github_app_private_key = self
+      .github_app_private_key
+      .take()
+      .map(|s| encrypt_secret(&s, key))
+      .transpose()?;
+    self.github_app_private_key_file = None;
     Ok(())
   }
 
   fn decrypt_secrets(&mut self, key: Option<&str>) -> CiResult<()> {
-    self.token = decrypt_secret(&self.token, key)?;
+    if !self.token.is_empty() {
+      self.token = decrypt_secret(&self.token, key)?;
+    }
+    self.github_app_private_key = self
+      .github_app_private_key
+      .take()
+      .map(|s| decrypt_secret(&s, key))
+      .transpose()?;
     Ok(())
   }
 }
@@ -1231,16 +1311,21 @@ mod tests {
     use circus_common::models::BuildStatus;
 
     let event = BuildEvent {
-      build_id:     uuid::Uuid::nil(),
-      build_url:    None,
-      status:       BuildStatus::Succeeded,
-      job_name:     "job".into(),
-      drv_path:     "/nix/store/x.drv".into(),
-      build_output: None,
-      project_name: "proj".into(),
-      project_url:  "https://github.com/o/r".into(),
-      commit_hash:  "abc".into(),
-      attempt:      0,
+      build_id:      uuid::Uuid::nil(),
+      build_url:     None,
+      status:        BuildStatus::Succeeded,
+      job_name:      "job".into(),
+      drv_path:      "/nix/store/x.drv".into(),
+      build_output:  None,
+      project_name:  "proj".into(),
+      project_url:   "https://github.com/o/r".into(),
+      commit_hash:   "abc".into(),
+      attempt:       0,
+      started_at:    None,
+      completed_at:  None,
+      system:        None,
+      error_message: None,
+      log_path:      None,
     };
     let only_slack_failures = NotificationChannel::Slack(SlackChannel {
       webhook_url: "https://hooks.slack.com/x".into(),
@@ -1378,5 +1463,87 @@ mod tests {
       )
       .is_err()
     );
+  }
+
+  #[test]
+  fn github_status_app_round_trips_and_validates_credentials() {
+    let pem = concat!(
+      "-----BEGIN PRIVATE KEY-----\n",
+      "MIIEuwIBADANBgkqhkiG9w0BAQEFAASCBKUwggShAgEAAoIBAQC2McRwK1SVC2F/\n",
+      "N6ujWBaF7nihaabcfe6F5pXW+Xjj6U4Fm1QMBwBkPuHdUt5sE+0wcbDg9dcNJzg1\n",
+      "P+FqdOG5Fz6RZ+UYJ146ORl63PVoJWm3nAGAIIMnuAL6Wms1MVJqGtyFkHRv+k7/\n",
+      "yUAIhZJ/46gQuNkShG10u1IVJsFKsaT9UydkCMQnGbbqErBTLRUYlybVZImTLjJG\n",
+      "W8TRj4amUQV1Ch4ApsRV6KVeErqDRdj/e3kFTqh4xVua9M5poXNEEo+S1FBqRW/O\n",
+      "NiKN2Gmveg0xFc6p3a4Dl1y/XT0tPahdyQs3YMrwBULuM7ISLk+zz6ETl2ikNyFN\n",
+      "AUjI2ZP7AgMBAAECgf9VaWyPDfD1NgtPGjB+zMmE2oDl95QBJiA7LiyjXbpw2bFk\n",
+      "pGX/zM2YzjqnTR2Vhl7vxDqHJzqi+im04W1r6ANMvqaMGkdj/btemmmD5Jqe9AnS\n",
+      "DSsvcbW4vLCos+O3bxlZSH9MQFRcigl7gLDSqhAOFCaeCP/xMBY7ZbDiHkItaI02\n",
+      "rY4GG5kvfZeC74N3hZPZE6p2V3IFqZFot4av6L3JqwVNSlXF91PSvRqS+4iqqFKE\n",
+      "CHVc0V/3rcl6MKtgh/MTn4MuvWWpyXLpu9wVsl4q8zdoNO/huEYcT7zMZWRnMSjS\n",
+      "f3yB/TolU0sbgoATbCxnkl6OjdXZeyRgn9AiUQkCgYEA2/O6HyvRQHOLyddgLoLp\n",
+      "rv7SWb0X8ZBLr/HiH0kuefpnsC+5XNE6txnlQzjNHsdE5elq5gi5crITVJ6/bx7Z\n",
+      "L7HRu5yBvyu5aMLHirLfwokPk9nJhB4/SLzRhoN0A2qPPA69cBoEFGQPRpGslgyu\n",
+      "TdoD55I2noKu0BDgbImoJtUCgYEA1A3i4FOr4I/tQK+e1Em3r5J4rVBQCHXQTJ9o\n",
+      "UmsuFCwiFXSpKBeZmU1VypGeoG+g+9ikNgV+KfKFyMrTiLc6U+/iK5Pjt9UmMjRW\n",
+      "ygO8N36AxvaiKTGuDDgDvHze1gwQp2EYxSN8kGABtI//8J9N7kD0l+0ihRFitRTP\n",
+      "FWOT148CgYEAjtx8bFiifjFOf1gjwbIIJECg0eavEZh+gJYkH9wBkvqgtGAbDn1b\n",
+      "nKf2MDZJjI8zYf29EBJkmWmugozlnEA2IvNlXW0nHMtCjxfMUXsjORCbDJYtfGHF\n",
+      "CvKRSMRC6yEgTYrpYlGTisb+4QAnUAKGiExtstBWJ5iMANqlWfoDPM0CgYB9rcU7\n",
+      "YxvJOkRJRE0EULSXUF5JigIFIZ5U611vC6sBta51vPDMnEAixd0E9A1p1P86hIm+\n",
+      "or7FqcF04hFBRCdDvDb10O7z81ZyBucxT8lrsoQsZ9xwQct/3msIeZGwlvH/4eJG\n",
+      "ZOPcxan9FCOCv0f233SX3qnI6CbyX+TkLmJfLQKBgBCHZMktCse2gBFmq58COhvw\n",
+      "l6YKRmejuEFIy7p7RxwhAaBx5iGPx/GAPvHGZ6aBhrp9tdB8gJVNb/k3IomKAGHO\n",
+      "+ZBuyT/+dNnrzpe4DuSHabLAV68tzhLpX7S6REQ7fVvUyLVvsGUnGP+FsN2RAJj9\n",
+      "JuwPanj6Dt6wLJxgvRdS\n",
+      "-----END PRIVATE KEY-----",
+    );
+    let stored = NotificationChannel::encrypt_into_stored(
+      nt("github_status"),
+      &serde_json::json!({ "github_app_id": 42, "github_app_private_key": pem }),
+      KEY,
+      Origin::Project,
+    )
+    .unwrap();
+    assert!(stored.get("token").is_none());
+    assert!(
+      stored["github_app_private_key"]
+        .as_str()
+        .unwrap()
+        .starts_with("v1:")
+    );
+
+    let NotificationChannel::GithubStatus(gh) =
+      NotificationChannel::from_stored(
+        nt("github_status"),
+        &stored,
+        KEY,
+        Origin::Project,
+      )
+      .unwrap()
+    else {
+      panic!("expected github status channel");
+    };
+    assert_eq!(gh.token, "");
+    assert_eq!(gh.github_app_id, Some(42));
+    assert_eq!(gh.github_app_private_key.as_deref(), Some(pem));
+
+    for invalid in [
+      serde_json::json!({}),
+      serde_json::json!({ "github_app_id": 42 }),
+      serde_json::json!({ "github_app_private_key": pem }),
+      serde_json::json!({ "token": "ghp_pat", "github_app_id": 42 }),
+      serde_json::json!({ "github_app_id": 42, "github_app_private_key": "not-a-pem" }),
+    ] {
+      assert!(
+        NotificationChannel::encrypt_into_stored(
+          nt("github_status"),
+          &invalid,
+          KEY,
+          Origin::Project,
+        )
+        .is_err(),
+        "expected {invalid} to be rejected"
+      );
+    }
   }
 }

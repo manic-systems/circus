@@ -813,6 +813,19 @@ impl Config {
       bail!("notifications.discord requires webhook_url or webhook_url_file");
     }
 
+    let has_github_app_key = self
+      .notifications
+      .github_app_private_key
+      .as_deref()
+      .is_some_and(|key| !key.trim().is_empty())
+      || self.notifications.github_app_private_key_file.is_some();
+    if self.notifications.github_app_id.is_some() != has_github_app_key {
+      bail!(
+        "notifications requires both github_app_id and github_app_private_key \
+         (or github_app_private_key_file)"
+      );
+    }
+
     Ok(())
   }
 }

@@ -5,7 +5,10 @@
 //! is also the unit serialized into the retry-queue task payload, so it owns
 //! the status-to-forge mappings that delivery relies on.
 
+use std::time::Duration;
+
 use circus_common::models::{Build, BuildStatus, Project};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
@@ -13,19 +16,29 @@ use uuid::Uuid;
 /// A point-in-time view of a build, decoupled from the live database rows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildEvent {
-  pub build_id:     Uuid,
+  pub build_id:      Uuid,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub build_url:    Option<String>,
-  pub status:       BuildStatus,
-  pub job_name:     String,
-  pub drv_path:     String,
-  pub build_output: Option<String>,
-  pub project_name: String,
+  pub build_url:     Option<String>,
+  pub status:        BuildStatus,
+  pub job_name:      String,
+  pub drv_path:      String,
+  pub build_output:  Option<String>,
+  pub project_name:  String,
   /// The project's repository URL (used to derive forge owner/repo/project).
-  pub project_url:  String,
-  pub commit_hash:  String,
+  pub project_url:   String,
+  pub commit_hash:   String,
   #[serde(default)]
-  pub attempt:      i32,
+  pub attempt:       i32,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub started_at:    Option<Timestamp>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub completed_at:  Option<Timestamp>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub system:        Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error_message: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub log_path:      Option<String>,
 }
 
 fn build_page_url(public_url: Option<&Url>, build_id: Uuid) -> Option<String> {
@@ -43,17 +56,37 @@ impl BuildEvent {
     public_url: Option<&Url>,
   ) -> Self {
     Self {
-      build_id:     build.id,
-      build_url:    build_page_url(public_url, build.id),
-      status:       build.status,
-      job_name:     build.job_name.clone(),
-      drv_path:     build.drv_path.clone(),
-      build_output: build.build_output_path.clone(),
-      project_name: project.name.clone(),
-      project_url:  project.repository_url.clone(),
-      commit_hash:  commit_hash.to_string(),
-      attempt:      build.attempt,
+      build_id:      build.id,
+      build_url:     build_page_url(public_url, build.id),
+      status:        build.status,
+      job_name:      build.job_name.clone(),
+      drv_path:      build.drv_path.clone(),
+      build_output:  build.build_output_path.clone(),
+      project_name:  project.name.clone(),
+      project_url:   project.repository_url.clone(),
+      commit_hash:   commit_hash.to_string(),
+      attempt:       build.attempt,
+      started_at:    build.started_at,
+      completed_at:  build.completed_at,
+      system:        build.system.clone(),
+      error_message: build.error_message.clone(),
+      log_path:      build.log_path.clone(),
     }
+  }
+
+  /// Elapsed build duration when both `started_at` and `completed_at` are set.
+  #[must_use]
+  pub fn duration(&self) -> Option<Duration> {
+    let (start, end) = self.started_at.zip(self.completed_at)?;
+    Duration::try_from(end.duration_since(start)).ok()
+  }
+
+  /// Raw log endpoint derived from `build_url`, when configured.
+  #[must_use]
+  pub fn raw_log_url(&self) -> Option<String> {
+    let suffix = format!("/build/{}", self.build_id);
+    let base = self.build_url.as_deref()?.strip_suffix(&suffix)?;
+    Some(format!("{base}/api/v1/builds/{}/log", self.build_id))
   }
 
   /// Whether this event represents a failed build (anything that is not a
@@ -169,16 +202,21 @@ mod tests {
 
   fn event_with_job(job_name: &str) -> BuildEvent {
     BuildEvent {
-      build_id:     Uuid::nil(),
-      build_url:    None,
-      status:       BuildStatus::Succeeded,
-      job_name:     job_name.to_string(),
-      drv_path:     "/nix/store/x.drv".to_string(),
-      build_output: None,
-      project_name: "proj".to_string(),
-      project_url:  "https://github.com/owner/repo".to_string(),
-      commit_hash:  "abc".to_string(),
-      attempt:      0,
+      build_id:      Uuid::nil(),
+      build_url:     None,
+      status:        BuildStatus::Succeeded,
+      job_name:      job_name.to_string(),
+      drv_path:      "/nix/store/x.drv".to_string(),
+      build_output:  None,
+      project_name:  "proj".to_string(),
+      project_url:   "https://github.com/owner/repo".to_string(),
+      commit_hash:   "abc".to_string(),
+      attempt:       0,
+      started_at:    None,
+      completed_at:  None,
+      system:        None,
+      error_message: None,
+      log_path:      None,
     }
   }
 
@@ -202,5 +240,28 @@ mod tests {
       Some(format!("https://circus.example.org/build/{}", Uuid::nil()))
     );
     assert_eq!(build_page_url(None, Uuid::nil()), None);
+  }
+
+  #[test]
+  #[expect(clippy::unwrap_used, reason = "Fixed test inputs")]
+  fn timestamps_round_trip_and_default_when_absent() {
+    let base = event_with_job("hello");
+    let raw = serde_json::to_value(&base).unwrap();
+    assert!(
+      raw.get("started_at").is_none() && raw.get("completed_at").is_none()
+    );
+    let decoded: BuildEvent = serde_json::from_value(raw).unwrap();
+    assert_eq!((decoded.started_at, decoded.completed_at), (None, None));
+
+    let t0 = "2026-12-29T12:00:00Z".parse::<Timestamp>().unwrap();
+    let t1 = "2026-12-29T12:01:30Z".parse::<Timestamp>().unwrap();
+    let json = serde_json::to_value(BuildEvent {
+      started_at: Some(t0),
+      completed_at: Some(t1),
+      ..base
+    })
+    .unwrap();
+    let rt: BuildEvent = serde_json::from_value(json).unwrap();
+    assert_eq!((rt.started_at, rt.completed_at), (Some(t0), Some(t1)));
   }
 }

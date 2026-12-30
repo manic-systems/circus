@@ -17,6 +17,7 @@ circus-logs.workspace       = true
 circus-migrations.workspace = true
 circus-nix.workspace        = true
 circus-types.workspace      = true
+cognos.workspace            = true
 data-encoding.workspace     = true
 deadpool-postgres.workspace = true
 futures.workspace           = true

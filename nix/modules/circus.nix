@@ -438,10 +438,11 @@
   # The dashboard needs the channel types, not the workers' credentials.
   globalChannels = let
     n = stripNulls cfg.settings.notifications;
-    has = key: builtins.hasAttr key n || builtins.hasAttr "${key}_file" n;
+    has = key: n ? ${key} || n ? "${key}_file";
+    hasGithubApp = n ? github_app_id && has "github_app_private_key";
   in
     optional (has "webhook_url") "webhook"
-    ++ optional (has "github_token") "github_status"
+    ++ optional (has "github_token" || hasGithubApp) "github_status"
     ++ optional (n ? gitea_url && has "gitea_token") "gitea_status"
     ++ optional (n ? gitlab_url && has "gitlab_token") "gitlab_status"
     ++ optional (n ? slack) "slack"

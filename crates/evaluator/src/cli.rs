@@ -57,6 +57,7 @@ where
   let args = circus_config::cli_args(args)?;
   let cli = Cli::parse_from(args.iter().map(String::as_str));
   let config = Config::load(cli.config.as_deref())?;
+  circus_notification::validate_global_config(&config.notifications)?;
   circus_http::guard::allow_internal(&config.outbound.allow_internal)?;
 
   // evix workers re-execute this binary and inherit its environment. Set the

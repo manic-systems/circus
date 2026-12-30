@@ -24,7 +24,7 @@ pub struct GithubApp {
 }
 
 /// What an installation token may write.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenPermission {
   Contents,
   Checks,
@@ -49,6 +49,31 @@ struct AccessToken {
   token: String,
 }
 
+fn parse_private_key(pem: &str) -> Result<RsaKeyPair> {
+  let der = BASE64
+    .decode(
+      pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>()
+        .as_bytes(),
+    )
+    .context("github_app private key is not PEM")?;
+  // GitHub hands out PKCS#1 keys, `openssl pkcs8` converts them to PKCS#8.
+  RsaKeyPair::from_der(&der)
+    .or_else(|_| RsaKeyPair::from_pkcs8(&der))
+    .map_err(|e| report!("github_app private key is not RSA: {e}"))
+}
+
+/// Validate that `pem` parses as a PKCS#1 or PKCS#8 RSA private key.
+///
+/// # Errors
+///
+/// Returns an error when `pem` is not a valid RSA private key.
+pub fn validate_private_key(pem: &str) -> Result<()> {
+  parse_private_key(pem).map(|_| ())
+}
+
 impl GithubApp {
   /// # Errors
   ///
@@ -67,19 +92,7 @@ impl GithubApp {
   ///
   /// Returns an error when `pem` is not an RSA private key.
   pub fn from_key(app_id: u64, pem: &str, api_url: &str) -> Result<Self> {
-    let der = BASE64
-      .decode(
-        pem
-          .lines()
-          .filter(|line| !line.starts_with("-----"))
-          .collect::<String>()
-          .as_bytes(),
-      )
-      .context("github_app private key is not PEM")?;
-    // GitHub hands out PKCS#1 keys, `openssl pkcs8` converts them to PKCS#8.
-    let key = RsaKeyPair::from_der(&der)
-      .or_else(|_| RsaKeyPair::from_pkcs8(&der))
-      .map_err(|e| report!("github_app private key is not RSA: {e}"))?;
+    let key = parse_private_key(pem)?;
     Ok(Self {
       app_id,
       key,

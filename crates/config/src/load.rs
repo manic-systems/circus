@@ -51,7 +51,7 @@ impl Config {
 
     macro_rules! resolve_optional {
       ($field:expr, $file_field:expr) => {
-        if $field.is_none() {
+        if $field.as_deref().is_none_or(|s| s.trim().is_empty()) {
           if let Some(ref path) = $file_field {
             $field = Some(read_secret(path)?);
           }
@@ -79,6 +79,10 @@ impl Config {
     resolve_optional!(
       self.notifications.github_token,
       self.notifications.github_token_file
+    );
+    resolve_optional!(
+      self.notifications.github_app_private_key,
+      self.notifications.github_app_private_key_file
     );
     resolve_optional!(
       self.notifications.gitea_token,
