@@ -5,8 +5,22 @@ use axum::{
   response::{IntoResponse, Response},
   routing::get,
 };
+use circus_common::EvaluationStatus;
 
 use crate::{error::ApiError, state::AppState};
+
+const fn eval_badge(
+  status: &EvaluationStatus,
+) -> Option<(&'static str, &'static str)> {
+  match status {
+    EvaluationStatus::Completed => None,
+    EvaluationStatus::Failed => Some(("eval failed", "#e05d44")),
+    EvaluationStatus::TimedOut => Some(("eval timeout", "#e05d44")),
+    EvaluationStatus::Running => Some(("evaluating", "#dfb317")),
+    EvaluationStatus::Pending => Some(("eval queued", "#dfb317")),
+    EvaluationStatus::Cancelled => Some(("eval cancelled", "#9f9f9f")),
+  }
+}
 
 /// Wrap a generated SVG in a 200 response with the correct content-type
 /// and cache headers. Used for every successful badge return so callers
@@ -47,9 +61,16 @@ async fn build_badge(
   };
 
   // Get latest evaluation
-  let eval =
-    circus_common::repo::evaluations::get_latest(&state.pool, jobset.id)
-      .await?;
+  let eval = circus_common::repo::evaluations::list_filtered(
+    &state.pool,
+    Some(jobset.id),
+    None,
+    1,
+    0,
+  )
+  .await?
+  .into_iter()
+  .next();
 
   let Some(eval) = eval else {
     return Ok(svg_response(shield_svg(
@@ -58,6 +79,10 @@ async fn build_badge(
       "#9f9f9f",
     )));
   };
+
+  if let Some((label, color)) = eval_badge(&eval.status) {
+    return Ok(svg_response(shield_svg("build", label, color)));
+  }
 
   // Find the build for this job
   let builds =
