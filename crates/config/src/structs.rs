@@ -348,9 +348,10 @@ pub struct EvaluatorConfig {
   /// at the cost of memory. Reduce this on memory-constrained hosts.
   pub eval_workers: usize,
 
-  /// Hard data-segment limit, in MiB, for each Nix evaluator subprocess.
-  /// This applies independently to every evix worker and auxiliary `nix`
-  /// process. `None` disables the limit.
+  /// Hard data-segment limit, in MiB, for each Nix evaluator subprocess
+  /// (at least 256 MiB). Applies per evix worker and auxiliary `nix` process.
+  /// Evix recycles workers at 75% of this value so they restart before
+  /// hitting the hard cap. `None` disables the limit.
   pub memory_limit_mb: Option<u64>,
 
   /// Systems to keep when creating builds. A list keeps exactly those,

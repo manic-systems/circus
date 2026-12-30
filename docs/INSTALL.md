@@ -393,11 +393,11 @@ dialog or set through the API and `.circus.toml`. The effective set is the
 intersection of the instance and jobset lists, while an unset jobset list adds
 no restriction.
 
-`evaluator.memory_limit_mb` is enforced per Nix subprocess, not as one shared
-budget for the evaluator service. It covers Evix workers and every auxiliary
-`nix`/`nix-store` process spawned while discovering and recording builds. Evix
-also uses the same value as its post-attribute worker recycle threshold. When
-the hard limit is unset, that threshold retains its historical 4096 MiB default.
+`evaluator.memory_limit_mb` is a per-subprocess `RLIMIT_DATA` cap (at least 256
+MiB), not a shared budget for the whole evaluator. It applies to Evix workers
+and auxiliary `nix`/`nix-store` processes. Evix recycles workers between
+attributes at 75% of this limit so they restart before hitting the hard cap, or
+at 4096 MiB when unset.
 
 > [!IMPORTANT]
 > Plan for up to `memory_limit_mb * eval_workers * max_concurrent_evals`, plus

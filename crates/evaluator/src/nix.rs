@@ -433,8 +433,8 @@ async fn evaluate_flake(
     gc_roots_dir: None,
     workers: config.eval_workers,
     item_timeout_seconds: evix_item_timeout_seconds(remaining),
-    // evix uses this as a post-attribute recycle threshold; RLIMIT_AS is the
-    // corresponding hard ceiling while an attribute is still evaluating.
+    // Soft recycle threshold between attributes. `RLIMIT_DATA` caps allocations
+    // during an attribute.
     max_memory_size: crate::memory::MemoryLimit::from(config)
       .evix_mb()
       .map_err(|e| CiError::NixEval(e.to_string()))?,

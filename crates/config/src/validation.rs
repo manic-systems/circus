@@ -23,6 +23,7 @@ use crate::{
 /// Leaves at least 15 characters of the 32-character username limit for the
 /// part derived from OIDC claims.
 const MAX_OIDC_PROVIDER_NAME_LEN: usize = 16;
+const MIN_EVALUATOR_MEMORY_LIMIT_MB: u64 = 256;
 
 impl RemoteCacheConfig {
   /// Checked only by `circus-remote-cache`, so a mistake here never stops
@@ -328,8 +329,15 @@ impl Config {
     if self.evaluator.poll_interval == 0 {
       bail!("Evaluator poll interval must be greater than 0");
     }
-    if self.evaluator.memory_limit_mb == Some(0) {
-      bail!("Evaluator memory limit must be greater than 0 MiB");
+    if self
+      .evaluator
+      .memory_limit_mb
+      .is_some_and(|limit| limit < MIN_EVALUATOR_MEMORY_LIMIT_MB)
+    {
+      bail!(
+        "Evaluator memory limit must be at least \
+         {MIN_EVALUATOR_MEMORY_LIMIT_MB} MiB"
+      );
     }
     if self.evaluator.memory_limit_mb.is_some_and(|limit| {
       usize::try_from(limit).is_err()
