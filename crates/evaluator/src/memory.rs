@@ -14,10 +14,13 @@ impl MemoryLimit {
     Self(limit_mb)
   }
 
+  /// Recycle threshold for evix, set below `RLIMIT_DATA` so workers restart
+  /// between attributes instead of running out of memory mid-eval.
   pub(crate) fn evix_mb(self) -> io::Result<usize> {
     self.0.map_or(Ok(DEFAULT_EVIX_MEMORY_MB), |limit| {
-      usize::try_from(limit)
-        .map_err(|_| io::Error::other("evaluator memory limit is too large"))
+      let limit = usize::try_from(limit)
+        .map_err(|_| io::Error::other("evaluator memory limit is too large"))?;
+      Ok((limit - limit / 4).max(1))
     })
   }
 
@@ -135,9 +138,11 @@ mod tests {
   }
 
   #[test]
-  fn evix_keeps_legacy_default_without_a_hard_limit() {
+  fn evix_recycle_threshold_leaves_headroom_under_hard_limit() {
     assert_eq!(MemoryLimit::new(None).evix_mb().unwrap(), 4096);
-    assert_eq!(MemoryLimit::new(Some(512)).evix_mb().unwrap(), 512);
+    assert_eq!(MemoryLimit::new(Some(4096)).evix_mb().unwrap(), 3072);
+    assert_eq!(MemoryLimit::new(Some(512)).evix_mb().unwrap(), 384);
+    assert_eq!(MemoryLimit::new(Some(1)).evix_mb().unwrap(), 1);
   }
 
   #[cfg(unix)]

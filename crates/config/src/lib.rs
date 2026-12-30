@@ -521,11 +521,13 @@ mod tests {
   #[test]
   fn evaluator_memory_limit_rejects_invalid_values() {
     let mut config = Config::default();
-    config.evaluator.memory_limit_mb = Some(0);
-    assert!(config.validate().is_err());
+    for invalid in [0, 255, u64::MAX] {
+      config.evaluator.memory_limit_mb = Some(invalid);
+      assert!(config.validate().is_err(), "expected {invalid} to fail");
+    }
 
-    config.evaluator.memory_limit_mb = Some(u64::MAX);
-    assert!(config.validate().is_err());
+    config.evaluator.memory_limit_mb = Some(256);
+    assert!(config.validate().is_ok());
   }
 
   #[test]
