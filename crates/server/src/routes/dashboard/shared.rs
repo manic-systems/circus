@@ -560,48 +560,8 @@ pub(super) fn strip_ansi(s: &str) -> String {
   strip_bare_csi_fragments(&strip_escapes(s))
 }
 
-/// Drops escape sequences and control characters other than newlines and
-/// tabs. OSC and other string sequences end at BEL or `ESC \`.
 fn strip_escapes(s: &str) -> String {
-  let mut out = String::with_capacity(s.len());
-  let mut chars = s.chars().peekable();
-
-  while let Some(ch) = chars.next() {
-    if ch != '\x1b' {
-      if !ch.is_control() || ch == '\n' || ch == '\t' {
-        out.push(ch);
-      }
-      continue;
-    }
-
-    match chars.next() {
-      Some('[') => {
-        for next in chars.by_ref() {
-          if ('\x40'..='\x7e').contains(&next) {
-            break;
-          }
-        }
-      },
-      Some(']' | 'P' | 'X' | '^' | '_') => {
-        while let Some(next) = chars.next() {
-          if next == '\x07' {
-            break;
-          }
-          if next == '\x1b' && chars.peek() == Some(&'\\') {
-            chars.next();
-            break;
-          }
-        }
-      },
-      Some(next) if ('\x20'..='\x2f').contains(&next) => {
-        while chars.next_if(|c| ('\x20'..='\x2f').contains(c)).is_some() {}
-        chars.next();
-      },
-      Some(_) | None => {},
-    }
-  }
-
-  out
+  circus_common::log_storage::strip_ansi(s)
 }
 
 /// Preserve Nix's ANSI colours as CSS classes. Some errors cross the evix FFI

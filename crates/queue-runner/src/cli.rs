@@ -95,6 +95,7 @@ where
   let config_path = cli.config.clone();
 
   let config = Config::load(cli.config.as_deref())?;
+  circus_notification::validate_global_config(&config.notifications)?;
   circus_common::init_tracing(&config.tracing);
   circus_http::guard::allow_internal(&config.outbound.allow_internal)?;
 
@@ -857,6 +858,12 @@ async fn sighup_loop(
       tracing::info!("SIGHUP received, reloading configuration");
       match Config::load(config_path.as_deref()) {
         Ok(new_config) => {
+          if let Err(e) = circus_notification::validate_global_config(
+            &new_config.notifications,
+          ) {
+            tracing::error!("Failed to reload config on SIGHUP: {e:#}");
+            continue;
+          }
           let new_hot = HotConfig::from_config(&new_config);
           tracing::info!(
             poll_interval = ?new_hot.poll_interval,
