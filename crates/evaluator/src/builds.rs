@@ -319,8 +319,9 @@ fn resolve_dependency_pairs(
 ///
 /// Each batch commits together with every dependency build and edge it needs,
 /// so the queue runner never sees a build before the edges that hold it back.
-/// Aggregates wait for [`BuildStream::complete`] because their constituents can
-/// arrive in any later batch.
+/// Aggregates and `default` jobs wait for [`BuildStream::complete`] so
+/// constituents can arrive in any batch and aliased `default` jobs can be
+/// dropped once named siblings are known.
 pub(crate) struct BuildStream<'a> {
   pool:            &'a PgPool,
   eval_id:         Uuid,
@@ -334,6 +335,7 @@ pub(crate) struct BuildStream<'a> {
   touched:         HashSet<Uuid>,
   substituters:    Vec<String>,
   aggregates:      Vec<NixJob>,
+  defaults:        Vec<NixJob>,
   dropped:         usize,
 }
 
@@ -372,6 +374,7 @@ impl<'a> BuildStream<'a> {
       touched: HashSet::new(),
       substituters: http_substituters(memory_limit).await,
       aggregates: Vec::new(),
+      defaults: Vec::new(),
       dropped: 0,
     })
   }
@@ -386,27 +389,72 @@ impl<'a> BuildStream<'a> {
     jobs: Vec<NixJob>,
   ) -> misstep::Result<Option<Vec<Build>>> {
     let jobs = self.allowed(jobs);
-    let (aggregates, jobs): (Vec<_>, Vec<_>) =
-      jobs.into_iter().partition(|job| job.constituents.is_some());
-    self.aggregates.extend(aggregates);
-    self.persist(jobs, false).await
+    let mut immediate = Vec::with_capacity(jobs.len());
+    for job in jobs {
+      if job.constituents.is_some() {
+        self.aggregates.push(job);
+      } else if job
+        .name
+        .rsplit_once('.')
+        .map_or(job.name.as_str(), |(_, leaf)| leaf)
+        == "default"
+      {
+        self.defaults.push(job);
+      } else {
+        immediate.push(job);
+      }
+    }
+    self.persist(immediate, false).await
   }
 
-  /// Record the aggregates and mark the evaluation completed.
-  ///
-  /// # Returns
-  ///
-  /// `false` if the evaluation stopped running first.
-  pub(crate) async fn complete(mut self) -> misstep::Result<bool> {
-    let aggregates = std::mem::take(&mut self.aggregates);
-    let completed = self.persist(aggregates, true).await?.is_some();
+  /// Persist unaliased `default` jobs and aggregates, then mark the
+  /// evaluation completed. Returns `None` if it stopped running first.
+  pub(crate) async fn complete(
+    mut self,
+  ) -> misstep::Result<Option<Vec<Build>>> {
+    let mut jobs = self.unaliased_defaults();
+    jobs.append(&mut self.aggregates);
+    let created = self.persist(jobs, true).await?;
     if self.dropped > 0 {
       tracing::info!(
         dropped = self.dropped,
         "Dropped jobs for systems outside evaluator.systems"
       );
     }
-    Ok(completed)
+    Ok(created)
+  }
+
+  fn unaliased_defaults(&mut self) -> Vec<NixJob> {
+    let referenced: HashSet<&str> = self
+      .aggregates
+      .iter()
+      .filter_map(|job| job.constituents.as_deref())
+      .flatten()
+      .map(String::as_str)
+      .collect();
+    std::mem::take(&mut self.defaults)
+      .into_iter()
+      .filter(|job| {
+        if referenced.contains(job.name.as_str()) {
+          return true;
+        }
+        let scope = job.name.rsplit_once('.').map_or("", |(s, _)| s);
+        !self.name_to_drv.iter().any(|(name, drv)| {
+          if drv != &job.drv_path
+            || name.starts_with(DEPENDENCY_JOB_PREFIX)
+            || !self
+              .name_to_build
+              .get(name)
+              .is_some_and(|id| self.touched.contains(id))
+          {
+            return false;
+          }
+          let (other_scope, other_leaf) =
+            name.rsplit_once('.').unwrap_or(("", name.as_str()));
+          other_scope == scope && other_leaf != "default"
+        })
+      })
+      .collect()
   }
 
   fn allowed(&mut self, jobs: Vec<NixJob>) -> Vec<NixJob> {
@@ -848,7 +896,7 @@ mod tests {
       .expect("running");
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].drv_path, app);
-    assert!(stream.complete().await.expect("complete"));
+    assert!(stream.complete().await.expect("complete").is_some());
 
     let ids = repo::builds::list_for_evaluation(&pool, eval_id)
       .await
@@ -881,7 +929,7 @@ mod tests {
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].job_name, "a");
 
-    assert!(stream.complete().await.expect("complete"));
+    assert!(stream.complete().await.expect("complete").is_some());
 
     let builds = repo::builds::list_for_evaluation(&pool, eval_id)
       .await
@@ -899,5 +947,41 @@ mod tests {
       .await
       .expect("get evaluation");
     assert_eq!(evaluation.status, EvaluationStatus::Completed);
+  }
+
+  #[tokio::test]
+  async fn aliased_default_is_skipped_while_standalone_default_stays() {
+    let Some((pool, eval_id)) = running_evaluation().await else {
+      return;
+    };
+    let (pkg, solo) = (drv("pkg"), drv("solo"));
+    let mut stream = open(&pool, eval_id).await;
+    stream
+      .insert(vec![
+        job("x86_64-linux.default", &pkg, &[]),
+        job("aarch64-linux.default", &solo, &[]),
+      ])
+      .await
+      .expect("insert")
+      .expect("running");
+    stream
+      .insert(vec![job("x86_64-linux.pkg", &pkg, &[])])
+      .await
+      .expect("insert")
+      .expect("running");
+
+    let completed =
+      stream.complete().await.expect("complete").expect("running");
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].job_name, "aarch64-linux.default");
+
+    let mut names = repo::builds::list_for_evaluation(&pool, eval_id)
+      .await
+      .expect("list builds")
+      .into_iter()
+      .map(|build| build.job_name)
+      .collect::<Vec<String>>();
+    names.sort();
+    assert_eq!(names, vec!["aarch64-linux.default", "x86_64-linux.pkg"]);
   }
 }

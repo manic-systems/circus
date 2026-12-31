@@ -740,7 +740,7 @@ async fn run_nix_and_record_builds(
     },
     watch_branch_history(pool, jobset, eval, config, &cancel),
     record_progress(pool, eval.id, progress_rx, &cancel),
-    stream_builds(&mut stream, jobs_rx, &cancel, notify),
+    stream_builds(&mut stream, jobs_rx, &cancel, &notify),
   );
   if let Err(error) = watcher.await {
     tracing::warn!(eval_id = %eval.id, "Evaluation cancellation watcher stopped: {error}");
@@ -760,10 +760,11 @@ async fn run_nix_and_record_builds(
           "Evaluation discovered jobs"
       );
 
-      if !stream.complete().await? {
+      let Some(builds) = stream.complete().await? else {
         tracing::info!(eval_id = %eval.id, "Evaluation was cancelled");
         return Ok(());
-      }
+      };
+      notify(builds).await;
 
       if let Err(error) =
         repo::channels::auto_promote_if_complete(pool, jobset.id, eval.id).await
