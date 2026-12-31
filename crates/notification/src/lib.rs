@@ -197,6 +197,28 @@ pub fn global_channel_names(config: &NotificationsConfig) -> Vec<&'static str> {
     .collect()
 }
 
+/// Validate runtime-checked global notification secrets (such as RSA PEM keys).
+///
+/// # Errors
+///
+/// Returns a validation error when a configured global secret fails parsing.
+pub fn validate_global_config(
+  config: &NotificationsConfig,
+) -> circus_common::Result<()> {
+  if let Some(key) = config
+    .github_app_private_key
+    .as_deref()
+    .filter(|key| !key.trim().is_empty())
+  {
+    circus_common::github_app::validate_private_key(key).map_err(|e| {
+      circus_common::CiError::Validation(format!(
+        "invalid notifications.github_app_private_key: {e:#}"
+      ))
+    })?;
+  }
+  Ok(())
+}
+
 fn inherits_channel(
   kind: NotificationType,
   project_url: &str,
@@ -249,9 +271,23 @@ fn global_fallback_channels(
       ..Default::default()
     }));
   }
-  if let Some(token) = &config.github_token {
+  let github_token = config
+    .github_token
+    .as_deref()
+    .filter(|token| !token.trim().is_empty());
+  let github_app_key = config
+    .github_app_private_key
+    .as_deref()
+    .filter(|key| !key.trim().is_empty());
+  if let (Some(app_id), Some(key)) = (config.github_app_id, github_app_key) {
     out.push(NotificationChannel::GithubStatus(GithubStatusChannel {
-      token: token.clone(),
+      github_app_id: Some(app_id),
+      github_app_private_key: Some(key.to_owned()),
+      ..Default::default()
+    }));
+  } else if let Some(token) = github_token {
+    out.push(NotificationChannel::GithubStatus(GithubStatusChannel {
+      token: token.to_owned(),
       ..Default::default()
     }));
   }
@@ -804,6 +840,19 @@ mod tests {
       inherited_channels(&server, "https://codeberg.org/example/project", &[]),
       [NotificationType::GiteaStatus]
     );
+
+    let app_only = NotificationsConfig {
+      github_app_id: Some(42),
+      github_app_private_key: Some("pem".into()),
+      ..Default::default()
+    };
+    assert_eq!(global_channel_names(&app_only), ["github_status"]);
+
+    let partial_app = NotificationsConfig {
+      github_app_id: Some(42),
+      ..Default::default()
+    };
+    assert_eq!(global_channel_names(&partial_app), Vec::<&str>::new());
   }
 
   #[test]

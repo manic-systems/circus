@@ -30,6 +30,7 @@ use super::{
   SIGNATURE_HEADER,
   SlackChannel,
   WebhookChannel,
+  github_checks::{GITHUB_API, deliver_build_check},
   sign_body,
 };
 use crate::{
@@ -141,14 +142,23 @@ impl Notifier for GithubStatusChannel {
     event: &BuildEvent,
     origin: Origin,
   ) -> Result<(), String> {
-    let http = crate::http_client(origin);
     let (owner, repo) =
       parse_github_repo(&event.project_url).ok_or_else(|| {
         format!("Cannot parse GitHub repo from {}", event.project_url)
       })?;
+
+    if let (Some(app_id), Some(key)) =
+      (self.github_app_id, self.github_app_private_key.as_deref())
+      && !key.trim().is_empty()
+    {
+      return deliver_build_check(origin, app_id, key, &owner, &repo, event)
+        .await;
+    }
+
+    let http = crate::http_client(origin);
     let (state, description) = event.github_state();
     let url = format!(
-      "https://api.github.com/repos/{owner}/{repo}/statuses/{}",
+      "{GITHUB_API}/repos/{owner}/{repo}/statuses/{}",
       event.commit_hash
     );
     let body = GithubGiteaCommitStatusPayload::new(event, state, description);
@@ -575,16 +585,21 @@ mod tests {
 
   fn event(build_url: Option<&str>) -> BuildEvent {
     BuildEvent {
-      build_id:     Uuid::nil(),
-      build_url:    build_url.map(str::to_owned),
-      status:       BuildStatus::Succeeded,
-      job_name:     "job".to_owned(),
-      drv_path:     "/nix/store/job.drv".to_owned(),
-      build_output: None,
-      project_name: "project".to_owned(),
-      project_url:  "https://example.org/project".to_owned(),
-      commit_hash:  "abc".to_owned(),
-      attempt:      0,
+      build_id:      Uuid::nil(),
+      build_url:     build_url.map(str::to_owned),
+      status:        BuildStatus::Succeeded,
+      job_name:      "job".to_owned(),
+      drv_path:      "/nix/store/job.drv".to_owned(),
+      build_output:  None,
+      project_name:  "project".to_owned(),
+      project_url:   "https://example.org/project".to_owned(),
+      commit_hash:   "abc".to_owned(),
+      attempt:       0,
+      started_at:    None,
+      completed_at:  None,
+      system:        None,
+      error_message: None,
+      log_path:      None,
     }
   }
 
