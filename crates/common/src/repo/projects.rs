@@ -262,6 +262,26 @@ pub async fn list_without_active_jobsets(
   rows.into_iter().map(Project::try_from).collect()
 }
 
+/// Atomically claim a jobsetless project for `.circus.toml` discovery so
+/// multiple evaluators do not clone the same repository concurrently.
+///
+/// # Errors
+///
+/// Returns error if database update fails.
+pub async fn try_claim_discovery(
+  pool: &PgPool,
+  id: Uuid,
+  min_interval_secs: f64,
+) -> Result<bool> {
+  let client = pool.get().await?;
+  Ok(
+    q::try_claim_discovery()
+      .bind(&client, &id, &min_interval_secs)
+      .await?
+      == 1,
+  )
+}
+
 /// Delete a project by ID.
 ///
 /// # Errors

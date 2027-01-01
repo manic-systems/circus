@@ -359,6 +359,27 @@ impl Config {
       },
       _ => {},
     }
+    if let Some(name) = self.evaluator.name.as_deref() {
+      validate_identifier("evaluator.name", name)?;
+    }
+    if let Some(dir) = self.evaluator.gc_roots_dir.as_deref() {
+      use std::path::Component;
+      let valid = !dir.components().any(|c| matches!(c, Component::ParentDir))
+        && dir.strip_prefix("/nix/var/nix/gcroots").is_ok_and(|rel| {
+          let parts = rel
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .collect::<Vec<_>>();
+          !parts.is_empty()
+            && !matches!(parts.as_slice(), [Component::Normal(s)] if *s == "per-user")
+        });
+      if !valid {
+        bail!(
+          "evaluator.gc_roots_dir must be a dedicated subdirectory under \
+           /nix/var/nix/gcroots"
+        );
+      }
+    }
 
     self.validate_global_cache()?;
     self.validate_project_caches()?;
@@ -790,4 +811,22 @@ impl Config {
 
     Ok(())
   }
+}
+
+fn validate_identifier(field: &str, name: &str) -> misstep::Result<()> {
+  let trimmed = name.trim();
+  if trimmed.is_empty()
+    || name != trimmed
+    || name.len() > 128
+    || name.chars().any(char::is_control)
+    || name.contains('/')
+    || name.contains('\\')
+    || matches!(name, "." | "..")
+  {
+    bail!(
+      "{field} must be a non-empty identifier (<= 128 bytes) without \
+       leading/trailing whitespace, path separators, or control characters"
+    );
+  }
+  Ok(())
 }

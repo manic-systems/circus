@@ -101,6 +101,7 @@ pub struct ProjectQuickSearchRow {
     pub cache_upstreams: serde_json::Value,
     pub managed_declaratively: bool,
     pub allow_runtime_mutation: Option<bool>,
+    pub last_discovered_at: Option<jiff::Timestamp>,
 }
 pub struct ProjectQuickSearchRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -114,6 +115,7 @@ pub struct ProjectQuickSearchRowBorrowed<'a> {
     pub cache_upstreams: postgres_types::Json<&'a serde_json::value::RawValue>,
     pub managed_declaratively: bool,
     pub allow_runtime_mutation: Option<bool>,
+    pub last_discovered_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<ProjectQuickSearchRowBorrowed<'a>> for ProjectQuickSearchRow {
     fn from(
@@ -129,6 +131,7 @@ impl<'a> From<ProjectQuickSearchRowBorrowed<'a>> for ProjectQuickSearchRow {
             cache_upstreams,
             managed_declaratively,
             allow_runtime_mutation,
+            last_discovered_at,
         }: ProjectQuickSearchRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -143,6 +146,7 @@ impl<'a> From<ProjectQuickSearchRowBorrowed<'a>> for ProjectQuickSearchRow {
             cache_upstreams: serde_json::from_str(cache_upstreams.0.get()).unwrap(),
             managed_declaratively,
             allow_runtime_mutation,
+            last_discovered_at,
         }
     }
 }
@@ -426,6 +430,9 @@ pub struct EvaluationSearchRow {
     pub commit_subject: Option<String>,
     pub attrs_done: Option<i32>,
     pub attrs_total: Option<i32>,
+    pub claim_token: Option<uuid::Uuid>,
+    pub claimed_by: Option<String>,
+    pub lease_expires_at: Option<jiff::Timestamp>,
 }
 pub struct EvaluationSearchRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -450,6 +457,9 @@ pub struct EvaluationSearchRowBorrowed<'a> {
     pub commit_subject: Option<&'a str>,
     pub attrs_done: Option<i32>,
     pub attrs_total: Option<i32>,
+    pub claim_token: Option<uuid::Uuid>,
+    pub claimed_by: Option<&'a str>,
+    pub lease_expires_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<EvaluationSearchRowBorrowed<'a>> for EvaluationSearchRow {
     fn from(
@@ -476,6 +486,9 @@ impl<'a> From<EvaluationSearchRowBorrowed<'a>> for EvaluationSearchRow {
             commit_subject,
             attrs_done,
             attrs_total,
+            claim_token,
+            claimed_by,
+            lease_expires_at,
         }: EvaluationSearchRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -501,6 +514,9 @@ impl<'a> From<EvaluationSearchRowBorrowed<'a>> for EvaluationSearchRow {
             commit_subject: commit_subject.map(|v| v.into()),
             attrs_done,
             attrs_total,
+            claim_token,
+            claimed_by: claimed_by.map(|v| v.into()),
+            lease_expires_at,
         }
     }
 }
@@ -961,6 +977,7 @@ impl QuickProjectsStmt {
                     cache_upstreams: row.try_get(8)?,
                     managed_declaratively: row.try_get(9)?,
                     allow_runtime_mutation: row.try_get(10)?,
+                    last_discovered_at: row.try_get(11)?,
                 })
             },
             mapper: |it| ProjectQuickSearchRow::from(it),
@@ -1142,6 +1159,7 @@ impl SearchProjectsStmt {
                     cache_upstreams: row.try_get(8)?,
                     managed_declaratively: row.try_get(9)?,
                     allow_runtime_mutation: row.try_get(10)?,
+                    last_discovered_at: row.try_get(11)?,
                 })
             },
             mapper: |it| ProjectQuickSearchRow::from(it),
@@ -1470,6 +1488,9 @@ impl SearchEvaluationsStmt {
                     commit_subject: row.try_get(19)?,
                     attrs_done: row.try_get(20)?,
                     attrs_total: row.try_get(21)?,
+                    claim_token: row.try_get(22)?,
+                    claimed_by: row.try_get(23)?,
+                    lease_expires_at: row.try_get(24)?,
                 })
             },
             mapper: |it| EvaluationSearchRow::from(it),

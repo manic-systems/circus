@@ -781,6 +781,9 @@ mod tests {
       commit_subject: None,
       attrs_done: None,
       attrs_total: None,
+      claim_token: None,
+      claimed_by: None,
+      lease_expires_at: None,
     }
   }
 

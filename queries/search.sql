@@ -1,4 +1,4 @@
---: ProjectQuickSearchRow(description?, cache_url?, allow_runtime_mutation?)
+--: ProjectQuickSearchRow(description?, cache_url?, allow_runtime_mutation?, last_discovered_at?)
 --: BuildQuickSearchRow(started_at?, completed_at?, log_path?, build_output_path?, error_message?, system?, notification_pending_since?, outputs?, constituents?, builder_id?, agent_machine_id?, fod_hash?, meta_description?, meta_license?, meta_homepage?, meta_maintainers?, started_notified_at?, effective_features?, closure_size?, created_notified_at?)
 
 --! quick_projects : ProjectQuickSearchRow
@@ -28,7 +28,7 @@ LIMIT
   :limit;
 
 --: JobsetSearchRow(branch?, branch_pattern?, tag_pattern?, last_checked_at?, systems?, build_timeout?)
---: EvaluationSearchRow(error_message?, inputs_hash?, pr_number?, pr_head_branch?, pr_base_branch?, pr_action?, started_at?, source_scope?, superseded_by?, source_base_commit?, finished_at?, commit_subject?, attrs_done?, attrs_total?)
+--: EvaluationSearchRow(error_message?, inputs_hash?, pr_number?, pr_head_branch?, pr_base_branch?, pr_action?, started_at?, source_scope?, superseded_by?, source_base_commit?, finished_at?, commit_subject?, attrs_done?, attrs_total?, claim_token?, claimed_by?, lease_expires_at?)
 
 -- The optional filters use NULL-guarded predicates and the dynamic sort is a
 -- CASE ladder keyed on :sort, so the whole search surface stays static.

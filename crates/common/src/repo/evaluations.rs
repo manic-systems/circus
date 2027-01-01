@@ -79,6 +79,9 @@ impl TryFrom<q::EvaluationRow> for Evaluation {
       commit_subject:     r.commit_subject,
       attrs_done:         r.attrs_done,
       attrs_total:        r.attrs_total,
+      claim_token:        r.claim_token,
+      claimed_by:         r.claimed_by,
+      lease_expires_at:   r.lease_expires_at.map(from_pg_timestamp),
     })
   }
 }
@@ -97,6 +100,7 @@ pub async fn create(
     input,
     EvaluationTriggerKind::SourceChange,
     EvaluationStatus::Pending,
+    None,
     None,
   )
   .await
@@ -117,6 +121,7 @@ pub async fn create_manual(
     EvaluationTriggerKind::Manual,
     EvaluationStatus::Pending,
     None,
+    None,
   )
   .await
 }
@@ -130,6 +135,8 @@ pub async fn create_running_source_change(
   pool: &PgPool,
   input: CreateEvaluation,
   source_scope: &str,
+  claimed_by: &str,
+  lease_secs: f64,
 ) -> Result<Evaluation> {
   create_automated(
     pool,
@@ -137,6 +144,7 @@ pub async fn create_running_source_change(
     EvaluationStatus::Running,
     source_scope,
     SourceOrder::Unchecked,
+    Some((Uuid::new_v4(), claimed_by, lease_secs)),
   )
   .await
 }
@@ -160,6 +168,7 @@ pub async fn enqueue_source(
     EvaluationStatus::Pending,
     source_scope,
     source_order,
+    None,
   )
   .await
 }
@@ -175,6 +184,8 @@ pub async fn enqueue_source(
 pub async fn create_interval(
   pool: &PgPool,
   input: CreateEvaluation,
+  claimed_by: &str,
+  lease_secs: f64,
 ) -> Result<Evaluation> {
   create_with_kind(
     pool,
@@ -182,6 +193,7 @@ pub async fn create_interval(
     EvaluationTriggerKind::Interval,
     EvaluationStatus::Running,
     None,
+    Some((Uuid::new_v4(), claimed_by, lease_secs)),
   )
   .await
 }
@@ -192,7 +204,12 @@ async fn create_with_kind(
   trigger_kind: EvaluationTriggerKind,
   status: EvaluationStatus,
   source_scope: Option<&str>,
+  lease: Option<(Uuid, &str, f64)>,
 ) -> Result<Evaluation> {
+  let (claim_token, claimed_by, lease_secs) = match lease {
+    Some((token, owner, secs)) => (Some(token), Some(owner), Some(secs)),
+    None => (None, None, None),
+  };
   let client = pool.get().await?;
   let row = q::create_with_kind()
     .bind(
@@ -207,6 +224,9 @@ async fn create_with_kind(
       &input.pr_action,
       &source_scope,
       &None::<&str>,
+      &claim_token,
+      &claimed_by,
+      &lease_secs,
     )
     .one()
     .await
@@ -229,7 +249,12 @@ async fn create_automated(
   status: EvaluationStatus,
   source_scope: &str,
   source_order: SourceOrder<'_>,
+  lease: Option<(Uuid, &str, f64)>,
 ) -> Result<Evaluation> {
+  let (claim_token, claimed_by, lease_secs) = match lease {
+    Some((token, owner, secs)) => (Some(token), Some(owner), Some(secs)),
+    None => (None, None, None),
+  };
   let mut client = pool.get().await?;
   let tx = client.transaction().await?;
   let only_build_latest = jobset_q::lock_latest_policy()
@@ -265,6 +290,9 @@ async fn create_automated(
       &input.pr_action,
       &scope,
       &source_base_commit.as_deref(),
+      &claim_token,
+      &claimed_by,
+      &lease_secs,
     )
     .one()
     .await
@@ -532,17 +560,55 @@ pub async fn set_hidden(
 /// # Errors
 ///
 /// Returns error if database query fails.
-pub async fn try_claim_pending(
+/// Atomically claim a pending evaluation (or, when `allow_empty_completed` is
+/// set, a completed evaluation with zero builds) with a fresh `claim_token`.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn try_claim(
   pool: &PgPool,
   id: Uuid,
+  claimed_by: &str,
+  lease_secs: f64,
+  allow_empty_completed: bool,
 ) -> Result<Option<Evaluation>> {
+  let claim_token = Uuid::new_v4();
   let client = pool.get().await?;
-  q::try_claim_pending()
-    .bind(&client, &id)
+  q::try_claim()
+    .bind(
+      &client,
+      &claim_token,
+      &claimed_by,
+      &lease_secs,
+      &id,
+      &allow_empty_completed,
+    )
     .opt()
     .await?
     .map(Evaluation::try_from)
     .transpose()
+}
+
+/// Extend a running evaluation's lease while this evaluator still owns
+/// `claim_token`.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn renew_lease(
+  pool: &PgPool,
+  id: Uuid,
+  claim_token: Uuid,
+  lease_secs: f64,
+) -> Result<bool> {
+  let client = pool.get().await?;
+  Ok(
+    q::renew_lease()
+      .bind(&client, &lease_secs, &id, &claim_token)
+      .await?
+      == 1,
+  )
 }
 
 /// Update evaluation status and optional error message.
@@ -573,12 +639,19 @@ pub async fn update_status(
 pub async fn finish_running(
   pool: &PgPool,
   id: Uuid,
+  claim_token: Uuid,
   status: EvaluationStatus,
   error_message: Option<&str>,
 ) -> Result<Option<Evaluation>> {
   let client = pool.get().await?;
   q::finish_running()
-    .bind(&client, &status.as_db_str(), &error_message, &id)
+    .bind(
+      &client,
+      &status.as_db_str(),
+      &error_message,
+      &id,
+      &claim_token,
+    )
     .opt()
     .await?
     .map(Evaluation::try_from)
@@ -591,9 +664,18 @@ pub async fn finish_running(
 /// # Errors
 ///
 /// Returns an error if the database query fails.
-pub async fn discard_filtered_running(pool: &PgPool, id: Uuid) -> Result<bool> {
+pub async fn discard_filtered_running(
+  pool: &PgPool,
+  id: Uuid,
+  claim_token: Uuid,
+) -> Result<bool> {
   let client = pool.get().await?;
-  Ok(q::discard_filtered_running().bind(&client, &id).await? == 1)
+  Ok(
+    q::discard_filtered_running()
+      .bind(&client, &id, &claim_token)
+      .await?
+      == 1,
+  )
 }
 
 /// Cancel an evaluation that has not reached a terminal state, along with its
@@ -689,8 +771,18 @@ pub async fn restart(pool: &PgPool, id: Uuid) -> Result<Option<Evaluation>> {
 /// # Errors
 ///
 /// Returns an error if the database query fails.
-pub async fn lock_running(tx: &DbTransaction<'_>, id: Uuid) -> Result<bool> {
-  Ok(q::lock_running().bind(tx, &id).opt().await?.is_some())
+pub async fn lock_running(
+  tx: &DbTransaction<'_>,
+  id: Uuid,
+  claim_token: Uuid,
+) -> Result<bool> {
+  Ok(
+    q::lock_running()
+      .bind(tx, &id, &claim_token)
+      .opt()
+      .await?
+      .is_some(),
+  )
 }
 
 /// Finish a locked running evaluation within its result transaction.
@@ -701,12 +793,13 @@ pub async fn lock_running(tx: &DbTransaction<'_>, id: Uuid) -> Result<bool> {
 pub async fn finish_running_in_transaction(
   tx: &DbTransaction<'_>,
   id: Uuid,
+  claim_token: Uuid,
   status: EvaluationStatus,
   error_message: Option<&str>,
 ) -> Result<bool> {
   Ok(
     q::finish_running()
-      .bind(tx, &status.as_db_str(), &error_message, &id)
+      .bind(tx, &status.as_db_str(), &error_message, &id, &claim_token)
       .opt()
       .await?
       .is_some(),
@@ -757,11 +850,16 @@ pub async fn get_latest(
 pub async fn set_inputs_hash(
   pool: &PgPool,
   id: Uuid,
+  claim_token: Uuid,
   hash: &str,
-) -> Result<()> {
+) -> Result<bool> {
   let client = pool.get().await?;
-  q::set_inputs_hash().bind(&client, &hash, &id).await?;
-  Ok(())
+  Ok(
+    q::set_inputs_hash()
+      .bind(&client, &hash, &id, &claim_token)
+      .await?
+      == 1,
+  )
 }
 
 /// # Errors
@@ -770,11 +868,16 @@ pub async fn set_inputs_hash(
 pub async fn set_commit_subject(
   pool: &PgPool,
   id: Uuid,
+  claim_token: Uuid,
   subject: &str,
-) -> Result<()> {
+) -> Result<bool> {
   let client = pool.get().await?;
-  q::set_commit_subject().bind(&client, &subject, &id).await?;
-  Ok(())
+  Ok(
+    q::set_commit_subject()
+      .bind(&client, &subject, &id, &claim_token)
+      .await?
+      == 1,
+  )
 }
 
 /// # Errors
@@ -783,14 +886,17 @@ pub async fn set_commit_subject(
 pub async fn set_progress(
   pool: &PgPool,
   id: Uuid,
+  claim_token: Uuid,
   attrs_done: Option<i32>,
   attrs_total: Option<i32>,
-) -> Result<()> {
+) -> Result<bool> {
   let client = pool.get().await?;
-  q::set_progress()
-    .bind(&client, &attrs_done, &attrs_total, &id)
-    .await?;
-  Ok(())
+  Ok(
+    q::set_progress()
+      .bind(&client, &attrs_done, &attrs_total, &id, &claim_token)
+      .await?
+      == 1,
+  )
 }
 
 /// Check if an evaluation with the same `inputs_hash` already exists for this

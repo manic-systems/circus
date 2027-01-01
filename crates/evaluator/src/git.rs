@@ -245,7 +245,11 @@ fn parse_commit(repo: &Repository, hash: &str) -> Result<ObjectId> {
 
 /// Force the worktree, index, and a detached `HEAD` to `commit`, removing
 /// tracked files the previous checkout had and `commit` lacks.
-fn checkout(repo: &Repository, commit: ObjectId) -> Result<()> {
+fn checkout(
+  repo: &Repository,
+  commit: ObjectId,
+  interrupt: &AtomicBool,
+) -> Result<()> {
   // gix rewrites every file on checkout and every poll lands here. `HEAD`
   // moves last, so an interrupted checkout is still redone.
   if repo.head_id().is_ok_and(|head| head == commit) {
@@ -287,7 +291,7 @@ fn checkout(repo: &Repository, commit: ObjectId) -> Result<()> {
     repo.objects.clone().into_arc()?,
     &Discard,
     &Discard,
-    &AtomicBool::new(false),
+    interrupt,
     options,
   )?;
   index.write(
@@ -569,7 +573,7 @@ pub fn clone_or_fetch(
 
   // The requested ref may differ from the remote's default branch, including
   // on a fresh clone, so always align the checkout with the resolved commit.
-  checkout(&repo, oid)?;
+  checkout(&repo, oid, &AtomicBool::new(false))?;
   Ok((repo_path, hash))
 }
 
@@ -601,7 +605,7 @@ pub fn checkout_named_ref(
   let (hash, oid) = resolve_ref(&repo, &git_ref).map_err(|e| {
     CiError::NotFound(format!("Git ref '{git_ref}' not found: {e}"))
   })?;
-  checkout(&repo, oid)?;
+  checkout(&repo, oid, &AtomicBool::new(false))?;
   Ok((repo_path, hash))
 }
 
@@ -615,21 +619,17 @@ pub fn checkout_named_ref(
 /// # Errors
 ///
 /// Returns `NotFound` if the SHA is not reachable from any fetched ref.
-#[tracing::instrument(skip(work_dir))]
+#[tracing::instrument(skip(work_dir, interrupt))]
 pub fn fetch_and_checkout_commit(
   url: &str,
   work_dir: &Path,
   project_name: &str,
   commit_sha: &str,
   pull: Option<&BreweryPullRef>,
+  interrupt: &AtomicBool,
 ) -> Result<PathBuf> {
-  let (repo_path, repo) = clone_or_open_and_fetch(
-    url,
-    work_dir,
-    project_name,
-    pull,
-    &AtomicBool::new(false),
-  )?;
-  checkout(&repo, parse_commit(&repo, commit_sha)?)?;
+  let (repo_path, repo) =
+    clone_or_open_and_fetch(url, work_dir, project_name, pull, interrupt)?;
+  checkout(&repo, parse_commit(&repo, commit_sha)?, interrupt)?;
   Ok(repo_path)
 }

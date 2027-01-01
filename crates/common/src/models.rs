@@ -78,6 +78,12 @@ pub struct Evaluation {
   pub commit_subject:     Option<String>,
   pub attrs_done:         Option<i32>,
   pub attrs_total:        Option<i32>,
+  #[serde(default, skip_serializing)]
+  pub claim_token:        Option<Uuid>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub claimed_by:         Option<String>,
+  #[serde(default, skip_serializing)]
+  pub lease_expires_at:   Option<Timestamp>,
 }
 
 impl Evaluation {

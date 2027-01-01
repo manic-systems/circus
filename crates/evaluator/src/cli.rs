@@ -90,7 +90,6 @@ async fn run_async(config: Config) -> misstep::Result<()> {
   tracing::info!("Database connection established");
 
   let pool = db.pool().clone();
-  let poll_interval = config.evaluator.poll_interval;
   let eval_config = config.evaluator;
 
   let wakeup = Arc::new(tokio::sync::Notify::new());
@@ -106,7 +105,7 @@ async fn run_async(config: Config) -> misstep::Result<()> {
               tracing::error!("Evaluator loop failed: {e}");
           }
       }
-      () = heartbeat_loop(db.pool().clone(), poll_interval) => {}
+      () = heartbeat_loop(db.pool().clone()) => {}
       () = shutdown_signal() => {
           tracing::info!("Shutdown signal received");
       }
@@ -121,20 +120,17 @@ async fn run_async(config: Config) -> misstep::Result<()> {
   Ok(())
 }
 
-/// Write a service heartbeat on every poll tick so the server's /health
-/// endpoint can report evaluator liveness.
-async fn heartbeat_loop(
-  pool: circus_common::PgPool,
-  poll_interval_seconds: u64,
-) {
-  let interval = Duration::from_secs(poll_interval_seconds.max(1));
-  let poll_u32 = u32::try_from(poll_interval_seconds.min(u64::from(u32::MAX)))
-    .unwrap_or(u32::MAX);
+/// Fixed cadence so multiple evaluators with different `poll_interval` values
+/// report a consistent staleness window to `/health`.
+const HEARTBEAT_INTERVAL_SECS: u32 = 15;
+
+async fn heartbeat_loop(pool: circus_common::PgPool) {
+  let interval = Duration::from_secs(u64::from(HEARTBEAT_INTERVAL_SECS));
 
   if let Err(e) = circus_common::service_heartbeat::record(
     &pool,
     circus_common::service_heartbeat::SERVICE_EVALUATOR,
-    poll_u32,
+    HEARTBEAT_INTERVAL_SECS,
     Some(circus_common::version::long()),
   )
   .await
@@ -148,7 +144,7 @@ async fn heartbeat_loop(
     if let Err(e) = circus_common::service_heartbeat::record(
       &pool,
       circus_common::service_heartbeat::SERVICE_EVALUATOR,
-      poll_u32,
+      HEARTBEAT_INTERVAL_SECS,
       Some(circus_common::version::long()),
     )
     .await

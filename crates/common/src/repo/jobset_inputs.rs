@@ -175,6 +175,12 @@ pub async fn sync_for_jobset(
   let mut client = pool.get().await?;
   let tx = client.transaction().await?;
 
+  // Serialize concurrent `.circus.toml` syncs on the parent jobset row.
+  circus_codegen::queries::jobsets::lock_latest_policy()
+    .bind(&tx, &jobset_id)
+    .opt()
+    .await?;
+
   // Delete inputs not in declarative config
   q::sync_for_jobset_delete()
     .bind(&tx, &jobset_id, &names)

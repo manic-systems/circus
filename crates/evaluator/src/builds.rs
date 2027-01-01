@@ -325,6 +325,7 @@ fn resolve_dependency_pairs(
 pub(crate) struct BuildStream<'a> {
   pool:            &'a PgPool,
   eval_id:         Uuid,
+  claim_token:     Uuid,
   memory_limit:    MemoryLimit,
   allowed_systems: Option<&'a HashSet<String>>,
   drv_to_build:    HashMap<String, Uuid>,
@@ -345,6 +346,7 @@ impl<'a> BuildStream<'a> {
   pub(crate) async fn open(
     pool: &'a PgPool,
     eval_id: Uuid,
+    claim_token: Uuid,
     memory_limit: MemoryLimit,
     allowed_systems: Option<&'a HashSet<String>>,
   ) -> misstep::Result<Self> {
@@ -364,6 +366,7 @@ impl<'a> BuildStream<'a> {
     Ok(Self {
       pool,
       eval_id,
+      claim_token,
       memory_limit,
       allowed_systems,
       drv_to_build,
@@ -593,7 +596,9 @@ impl<'a> BuildStream<'a> {
 
     let mut client = self.pool.get().await?;
     let tx = client.transaction().await?;
-    if !repo::evaluations::lock_running(&tx, self.eval_id).await? {
+    if !repo::evaluations::lock_running(&tx, self.eval_id, self.claim_token)
+      .await?
+    {
       return Ok(None);
     }
 
@@ -665,6 +670,7 @@ impl<'a> BuildStream<'a> {
       let finished = repo::evaluations::finish_running_in_transaction(
         &tx,
         self.eval_id,
+        self.claim_token,
         EvaluationStatus::Completed,
         None,
       )
@@ -788,7 +794,7 @@ mod tests {
 
   /// A running evaluation on a fresh database, or `None` without
   /// `TEST_DATABASE_URL`.
-  async fn running_evaluation() -> Option<(PgPool, Uuid)> {
+  async fn running_evaluation() -> Option<(PgPool, Uuid, Uuid)> {
     let url = std::env::var("TEST_DATABASE_URL").ok()?;
     circus_migrations::run_migrations(&url)
       .await
@@ -806,6 +812,7 @@ mod tests {
     .await
     .expect("create project");
 
+    let claim_token = Uuid::new_v4();
     let row = pool
       .get()
       .await
@@ -816,19 +823,23 @@ mod tests {
            VALUES ($1, 'stream', 'packages')
            RETURNING id
          )
-         INSERT INTO evaluations (jobset_id, commit_hash, status)
-         SELECT id, 'stream', 'running' FROM jobset
+         INSERT INTO evaluations (jobset_id, commit_hash, status, claim_token)
+         SELECT id, 'stream', 'running', $2 FROM jobset
          RETURNING id",
-        &[&project.id],
+        &[&project.id, &claim_token],
       )
       .await
       .expect("create evaluation");
 
-    Some((pool, row.get(0)))
+    Some((pool, row.get(0), claim_token))
   }
 
-  async fn open(pool: &PgPool, eval_id: Uuid) -> BuildStream<'_> {
-    BuildStream::open(pool, eval_id, MemoryLimit::new(None), None)
+  async fn open(
+    pool: &PgPool,
+    eval_id: Uuid,
+    claim_token: Uuid,
+  ) -> BuildStream<'_> {
+    BuildStream::open(pool, eval_id, claim_token, MemoryLimit::new(None), None)
       .await
       .expect("open stream")
   }
@@ -852,11 +863,11 @@ mod tests {
 
   #[tokio::test]
   async fn later_batches_depend_on_earlier_ones() {
-    let Some((pool, eval_id)) = running_evaluation().await else {
+    let Some((pool, eval_id, claim_token)) = running_evaluation().await else {
       return;
     };
     let lib = drv("lib");
-    let mut stream = open(&pool, eval_id).await;
+    let mut stream = open(&pool, eval_id, claim_token).await;
 
     let first = stream.insert(vec![job("lib", &lib, &[])]).await;
     let lib_id = first.expect("insert").expect("running")[0].id;
@@ -875,7 +886,7 @@ mod tests {
 
   #[tokio::test]
   async fn restart_keeps_only_builds_the_new_attempt_reaches() {
-    let Some((pool, eval_id)) = running_evaluation().await else {
+    let Some((pool, eval_id, claim_token)) = running_evaluation().await else {
       return;
     };
     let lib = drv("lib");
@@ -887,7 +898,7 @@ mod tests {
     let stale = seed(&pool, eval_id, "app", &drv("app")).await;
     let dropped = seed(&pool, eval_id, "removed", &drv("removed")).await;
     let app = drv("app");
-    let mut stream = open(&pool, eval_id).await;
+    let mut stream = open(&pool, eval_id, claim_token).await;
 
     let created = stream
       .insert(vec![job("lib", &lib, &[]), job("app", &app, &[])])
@@ -912,10 +923,10 @@ mod tests {
 
   #[tokio::test]
   async fn aggregates_wait_for_completion() {
-    let Some((pool, eval_id)) = running_evaluation().await else {
+    let Some((pool, eval_id, claim_token)) = running_evaluation().await else {
       return;
     };
-    let mut stream = open(&pool, eval_id).await;
+    let mut stream = open(&pool, eval_id, claim_token).await;
     let aggregate = NixJob {
       constituents: Some(vec!["a".to_owned()]),
       ..job("all", &drv("all"), &[])
@@ -951,11 +962,11 @@ mod tests {
 
   #[tokio::test]
   async fn aliased_default_is_skipped_while_standalone_default_stays() {
-    let Some((pool, eval_id)) = running_evaluation().await else {
+    let Some((pool, eval_id, claim_token)) = running_evaluation().await else {
       return;
     };
     let (pkg, solo) = (drv("pkg"), drv("solo"));
-    let mut stream = open(&pool, eval_id).await;
+    let mut stream = open(&pool, eval_id, claim_token).await;
     stream
       .insert(vec![
         job("x86_64-linux.default", &pkg, &[]),

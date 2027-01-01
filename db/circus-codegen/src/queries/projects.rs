@@ -72,6 +72,11 @@ pub struct DeleteDeclarativeExceptParams<T1: crate::StringSql, T2: crate::ArrayS
     pub allow_runtime_mutation_default: bool,
     pub names: T2,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct TryClaimDiscoveryParams {
+    pub id: uuid::Uuid,
+    pub min_interval_secs: f64,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectRow {
     pub id: uuid::Uuid,
@@ -85,6 +90,7 @@ pub struct ProjectRow {
     pub cache_upstreams: serde_json::Value,
     pub managed_declaratively: bool,
     pub allow_runtime_mutation: Option<bool>,
+    pub last_discovered_at: Option<jiff::Timestamp>,
 }
 pub struct ProjectRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -98,6 +104,7 @@ pub struct ProjectRowBorrowed<'a> {
     pub cache_upstreams: postgres_types::Json<&'a serde_json::value::RawValue>,
     pub managed_declaratively: bool,
     pub allow_runtime_mutation: Option<bool>,
+    pub last_discovered_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<ProjectRowBorrowed<'a>> for ProjectRow {
     fn from(
@@ -113,6 +120,7 @@ impl<'a> From<ProjectRowBorrowed<'a>> for ProjectRow {
             cache_upstreams,
             managed_declaratively,
             allow_runtime_mutation,
+            last_discovered_at,
         }: ProjectRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -127,6 +135,7 @@ impl<'a> From<ProjectRowBorrowed<'a>> for ProjectRow {
             cache_upstreams: serde_json::from_str(cache_upstreams.0.get()).unwrap(),
             managed_declaratively,
             allow_runtime_mutation,
+            last_discovered_at,
         }
     }
 }
@@ -362,6 +371,7 @@ impl CreateStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -441,6 +451,7 @@ impl GetStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -484,6 +495,7 @@ impl GetByNameStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -534,6 +546,7 @@ impl ListStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -657,6 +670,7 @@ impl UpdateStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -769,6 +783,7 @@ impl UpsertStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -883,6 +898,7 @@ impl UpsertDeclarativeStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
@@ -1034,10 +1050,69 @@ impl ListWithoutActiveJobsetsStmt {
                         cache_upstreams: row.try_get(8)?,
                         managed_declaratively: row.try_get(9)?,
                         allow_runtime_mutation: row.try_get(10)?,
+                        last_discovered_at: row.try_get(11)?,
                     })
                 },
             mapper: |it| ProjectRow::from(it),
         }
+    }
+}
+pub struct TryClaimDiscoveryStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn try_claim_discovery() -> TryClaimDiscoveryStmt {
+    TryClaimDiscoveryStmt(
+        "UPDATE projects p SET last_discovered_at = NOW() WHERE p.id = $1 AND NOT EXISTS (SELECT 1 FROM jobsets j WHERE j.project_id = p.id) AND ( p.last_discovered_at IS NULL OR p.last_discovered_at < NOW() - make_interval(secs => $2) )",
+        None,
+    )
+}
+impl TryClaimDiscoveryStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        id: &'a uuid::Uuid,
+        min_interval_secs: &'a f64,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 2]> =
+            Some([
+                (id, postgres_types::Type::UUID),
+                (min_interval_secs, postgres_types::Type::FLOAT8),
+            ]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[id, min_interval_secs],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
+    }
+}
+impl<'a, C: GenericClient + Send + Sync>
+    crate::client::async_::Params<
+        'a,
+        'a,
+        'a,
+        TryClaimDiscoveryParams,
+        std::pin::Pin<
+            Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+        >,
+        C,
+    > for TryClaimDiscoveryStmt
+{
+    fn params(
+        &'a self,
+        client: &'a C,
+        params: &'a TryClaimDiscoveryParams,
+    ) -> std::pin::Pin<
+        Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+    > {
+        Box::pin(self.bind(client, &params.id, &params.min_interval_secs))
     }
 }
 pub struct DeleteStmt(&'static str, Option<tokio_postgres::Statement>);

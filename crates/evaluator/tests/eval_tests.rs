@@ -92,6 +92,7 @@ async fn eval_minimal_flake_returns_one_job() {
     &watch::Sender::default(),
     &jobs_tx,
     Some(worker_exe()),
+    None,
   )
   .await
   .expect("evaluation should succeed");
@@ -144,6 +145,7 @@ async fn eval_captures_per_attribute_errors_without_failing_fatally() {
     &watch::Sender::default(),
     &jobs_tx,
     Some(worker_exe()),
+    None,
   )
   .await
   .expect("fatal eval error not expected for per-attribute throws");
@@ -179,6 +181,7 @@ async fn eval_fatal_parse_error_returns_cierror_nixeval() {
     &watch::Sender::default(),
     &mpsc::unbounded_channel().0,
     Some(worker_exe()),
+    None,
   )
   .await;
 
@@ -227,6 +230,7 @@ async fn eval_zero_timeout_returns_cierror_timeout() {
     &watch::Sender::default(),
     &mpsc::unbounded_channel().0,
     Some(worker_exe()),
+    None,
   )
   .await;
 

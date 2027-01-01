@@ -291,6 +291,9 @@ fn evaluation_from_search_row(
     commit_subject:     row.commit_subject,
     attrs_done:         row.attrs_done,
     attrs_total:        row.attrs_total,
+    claim_token:        row.claim_token,
+    claimed_by:         row.claimed_by,
+    lease_expires_at:   row.lease_expires_at.map(from_pg_timestamp),
   })
 }
 
