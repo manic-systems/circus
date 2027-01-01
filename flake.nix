@@ -246,6 +246,7 @@
         evaluator-ssh = callTest ./nix/tests/evaluator-ssh.nix;
         channel-tarball = callTest ./nix/tests/channel-tarball.nix;
         distributed = callTest ./nix/tests/distributed.nix;
+        remote-evaluator = callTest ./nix/tests/remote-evaluator.nix;
         agent-dispatch = callTest ./nix/tests/agent-dispatch.nix;
         capability-scheduling = callTest ./nix/tests/capability-scheduling.nix;
         effects = callTest ./nix/tests/effects.nix;

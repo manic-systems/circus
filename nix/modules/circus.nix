@@ -139,6 +139,19 @@
         description = "Dashboard UI settings.";
       };
 
+      evaluator = mkOption {
+        type = submodule {
+          freeformType = settingsType;
+          options.gc_roots_dir = mkOption {
+            type = nullOr str;
+            default = null;
+            description = "Directory under `/nix/var/nix/gcroots` for temporary derivation roots during evaluation.";
+          };
+        };
+        default = {};
+        description = "Evaluator settings.";
+      };
+
       declarative = mkOption {
         type = submodule {
           freeformType = settingsType;
@@ -399,7 +412,7 @@
 
   serviceFiles = name: settings: let
     prepare = path: value:
-      if lib.isAttrs value
+      if lib.isAttrs value && !(lib.isDerivation value)
       then let
         children = lib.mapAttrs (key: child: prepare (path ++ [key]) child) value;
       in {
@@ -413,7 +426,7 @@
         settings = map (child: child.settings) children;
         credentials = concatMap (child: child.credentials) children;
       }
-      else if lib.hasSuffix "_file" (lib.last path) && (lib.isString value || lib.isPath value)
+      else if lib.hasSuffix "_file" (lib.last path) && (lib.isString value || lib.isPath value || lib.isDerivation value)
       then let
         credential = lib.concatStringsSep "." path;
       in {
@@ -454,6 +467,7 @@
     ((builtins.removeAttrs cfg.settings ["notifications" "queue_runner" "remote_cache"])
       // {
         ui = cfg.settings.ui // {global_channels = globalChannels;};
+        evaluator = builtins.removeAttrs (cfg.settings.evaluator or {}) ["runner"];
         cache = builtins.removeAttrs cfg.settings.cache ["secret_key_file"];
         signing = builtins.removeAttrs cfg.settings.signing ["key_file"];
         cache_upload = let
@@ -479,9 +493,13 @@
     tracing = cfg.settings.tracing or {};
   };
 
+  defaultDatabaseUrl = "postgresql:///circus?host=/run/postgresql&user=circus";
   logDirectory = cfg.settings.logs.log_dir;
   evaluatorDirectory = cfg.settings.evaluator.work_dir;
+  evaluatorGcRootsDir = cfg.settings.evaluator.gc_roots_dir;
+  evaluatorRunner = cfg.settings.evaluator.runner or null;
   remoteCacheDirectory = cfg.settings.remote_cache.root or "/var/lib/circus/remote-cache";
+  evaluatorIsRemote = !cfg.database.createLocally || evaluatorRunner != null;
 
   evaluatorSsh = cfg.evaluator.ssh;
   evaluatorSshEnabled = evaluatorSsh.privateKeyFile != null || evaluatorSsh.encryptedPrivateKeyFile != null;
@@ -699,10 +717,24 @@ in {
           upload.nix_store == null || (upload.s3 == null && upload.store_uri != null && upload.nix_store.admin_store_uri != upload.store_uri);
         message = "services.circus.settings.cache_upload.nix_store needs an ssh-ng:// store_uri for agents, a different admin_store_uri, and no cache_upload.s3.";
       }
+      {
+        assertion =
+          cfg.database.createLocally
+          || !(cfg.server.enable || cfg.evaluator.enable || cfg.queueRunner.enable)
+          || cfg.settings.database.url != defaultDatabaseUrl
+          || (cfg.settings.database.url_file or null) != null;
+        message = "services.circus.database.createLocally is false, so configure services.circus.settings.database.url or services.circus.settings.database.url_file.";
+      }
     ];
 
     warnings = let
       declarative = cfg.settings.declarative or {};
+
+      evaluatorWarnings =
+        optional (cfg.evaluator.enable && !cfg.queueRunner.enable && evaluatorRunner == null)
+        "services.circus.evaluator is enabled without services.circus.queueRunner and services.circus.settings.evaluator.runner is unset; derivations evaluated on this host will not be uploaded to a remote runner unless both hosts share a Nix store."
+        ++ optional (evaluatorRunner != null && (evaluatorRunner.token or null) != null)
+        "services.circus.settings.evaluator.runner.token is set inline - this places the secret in the world-readable Nix store. Use 'token_file' instead.";
 
       userWarnings = concatMap (
         user:
@@ -731,7 +763,7 @@ in {
           ) (project.webhooks or [])
       ) (declarative.projects or []);
     in
-      userWarnings ++ apiKeyWarnings ++ webhookWarnings;
+      userWarnings ++ apiKeyWarnings ++ webhookWarnings ++ evaluatorWarnings;
 
     nix.settings = {
       # NOTE: needed by the evaluator (evix) to access the Nix daemon.
@@ -769,8 +801,9 @@ in {
     };
 
     services.circus.settings = {
-      database.url = mkDefault "postgresql:///circus?host=/run/postgresql&user=circus";
+      database.url = mkDefault defaultDatabaseUrl;
       evaluator.work_dir = mkDefault "/var/lib/circus-evaluator";
+      evaluator.gc_roots_dir = mkDefault "/nix/var/nix/gcroots/per-user/circus-evaluator";
       logs.log_dir = mkDefault "/var/lib/circus/logs";
     };
 
@@ -784,13 +817,22 @@ in {
           };
         })
 
-        (mkIf cfg.evaluator.enable {
-          "${evaluatorDirectory}".d = {
-            user = "circus-evaluator";
-            group = "circus-evaluator";
-            mode = "0700";
-          };
-        })
+        (mkIf cfg.evaluator.enable (
+          {
+            "${evaluatorDirectory}".d = {
+              user = "circus-evaluator";
+              group = "circus-evaluator";
+              mode = "0700";
+            };
+          }
+          // lib.optionalAttrs (evaluatorGcRootsDir != null) {
+            "${evaluatorGcRootsDir}".d = {
+              user = "circus-evaluator";
+              group = "circus-evaluator";
+              mode = "0755";
+            };
+          }
+        ))
 
         (mkIf cfg.queueRunner.enable {
           "/nix/var/nix/gcroots/per-user/circus".d = {
@@ -827,13 +869,27 @@ in {
         circus-server = mkIf cfg.server.enable {
           description = "circus Server";
           wantedBy = ["multi-user.target"];
-          after = ["network.target" "circus-logs-setup.service"] ++ optional cfg.database.createLocally "postgresql.target";
+          wants = optional (!cfg.database.createLocally) "network-online.target";
+          after =
+            ["network.target" "circus-logs-setup.service"]
+            ++ optional (!cfg.database.createLocally) "network-online.target"
+            ++ optional cfg.database.createLocally "postgresql.target";
           requires = ["circus-logs-setup.service"] ++ optional cfg.database.createLocally "postgresql.target";
 
           path = [config.nix.package pkgs.git pkgs.zstd];
 
           serviceConfig = {
-            ExecStartPre = "${getExe' cfg.migratePackage "circusctl"} migrate up ${cfg.settings.database.url}";
+            ExecStartPre =
+              if (cfg.settings.database.url_file or null) != null
+              then
+                pkgs.writeShellScript "circus-migrate" ''
+                  set -eu
+                  url=$(< /run/circus-credentials/database.url_file)
+                  url="''${url#"''${url%%[![:space:]]*}"}"
+                  url="''${url%"''${url##*[![:space:]]}"}"
+                  exec ${getExe' cfg.migratePackage "circusctl"} migrate up "$url"
+                ''
+              else "${getExe' cfg.migratePackage "circusctl"} migrate up ${cfg.settings.database.url}";
             ExecStart = getExe' cfg.package "circus-server";
             Restart = "on-failure";
             RestartSec = 5;
@@ -866,7 +922,12 @@ in {
         circus-evaluator = mkIf cfg.evaluator.enable {
           description = "circus Evaluator";
           wantedBy = ["multi-user.target"];
-          after = ["network.target"] ++ optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
+          wants = optional evaluatorIsRemote "network-online.target";
+          after =
+            ["network.target"]
+            ++ optional evaluatorIsRemote "network-online.target"
+            ++ optional cfg.server.enable "circus-server.service"
+            ++ optional cfg.database.createLocally "postgresql.target";
           requires = optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
 
           path = [
@@ -884,7 +945,7 @@ in {
             StateDirectory = "circus-evaluator";
             StateDirectoryMode = "0700";
             WorkingDirectory = evaluatorDirectory;
-            ReadWritePaths = [evaluatorDirectory];
+            ReadWritePaths = [evaluatorDirectory] ++ optional (evaluatorGcRootsDir != null) evaluatorGcRootsDir;
             UMask = "0077";
             LoadCredential = evaluatorCredentials;
             LoadCredentialEncrypted = optional (evaluatorSsh.encryptedPrivateKeyFile != null) "ssh-private-key:${evaluatorSsh.encryptedPrivateKeyFile}";
@@ -912,7 +973,12 @@ in {
         circus-queue-runner = mkIf cfg.queueRunner.enable {
           description = "circus Queue Runner";
           wantedBy = ["multi-user.target"];
-          after = ["network.target" "circus-logs-setup.service"] ++ optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
+          wants = optional (!cfg.database.createLocally) "network-online.target";
+          after =
+            ["network.target" "circus-logs-setup.service"]
+            ++ optional (!cfg.database.createLocally) "network-online.target"
+            ++ optional cfg.server.enable "circus-server.service"
+            ++ optional cfg.database.createLocally "postgresql.target";
           requires = ["circus-logs-setup.service"] ++ optional cfg.server.enable "circus-server.service" ++ optional cfg.database.createLocally "postgresql.target";
 
           path = [
