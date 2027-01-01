@@ -501,7 +501,6 @@ dependencies = [
  "pound",
  "reqwest",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -509,7 +508,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "toml",
  "tracing",
@@ -612,12 +610,15 @@ dependencies = [
 name = "circus-evaluator"
 version = "0.14.0"
 dependencies = [
+ "capnp 0.28.8",
+ "capnp-rpc",
  "circus-common",
  "circus-config",
  "circus-http",
  "circus-logs",
  "circus-migrations",
  "circus-nix",
+ "circus-proto",
  "data-encoding",
  "evix",
  "futures",
@@ -723,8 +724,17 @@ name = "circus-proto"
 version = "0.14.0"
 dependencies = [
  "capnp 0.28.8",
+ "capnp-rpc",
  "capnpc 0.28.5",
+ "circus-config",
+ "misstep",
+ "rustls",
+ "rustls-native-certs",
  "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

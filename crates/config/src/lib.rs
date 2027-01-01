@@ -713,6 +713,46 @@ unsupported_timeout = "2h 30m"
     }];
     assert!(cfg.validate().is_err());
   }
+
+  #[test]
+  fn evaluator_runner_config_validates_tls_token_and_redacts_debug() {
+    assert_eq!(
+      parse_rpc_endpoint("circus://[::1]:8443").unwrap(),
+      ("::1".to_owned(), 8443, false)
+    );
+    let ok = Config::from_toml_with_defaults(
+      "[evaluator]\nsubstituters = [\"https://cache.example.org\"]\n\
+       [evaluator.runner]\nurl = \"circus+tls://runner.example:8443\"\n\
+       token = \"super-secret-eval-token\"\n",
+    )
+    .unwrap();
+    let debug = format!("{:?}", ok.evaluator.runner);
+    assert!(
+      !debug.contains("super-secret-eval-token")
+        && debug.contains("[REDACTED]")
+    );
+
+    assert!(
+      Config::from_toml_with_defaults(
+        "[evaluator.runner]\nurl = \"circus://runner.example:8443\"\ntoken = \
+         \"secret\"\nallow_plaintext = true\n"
+      )
+      .is_ok()
+    );
+
+    for invalid in [
+      "[evaluator.runner]\nurl = \"circus://runner.example:8443\"\ntoken = \
+       \"s\"\n",
+      "[evaluator.runner]\nurl = \"circus+tls://runner.example:8443\"\n",
+      "[evaluator.runner]\nurl = \"circus+tls://runner.example:8443\"\ntoken \
+       = \"s\"\n[evaluator.runner.tls]\ncert_file = \"/tmp/eval.crt\"\n",
+    ] {
+      assert!(
+        Config::from_toml_with_defaults(invalid).is_err(),
+        "{invalid}"
+      );
+    }
+  }
 }
 
 #[cfg(test)]

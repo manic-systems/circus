@@ -8,6 +8,8 @@ rust-version.workspace = true
 description            = "Nix evaluation support for Circus"
 
 [dependencies]
+capnp.workspace         = true
+capnp-rpc.workspace     = true
 data-encoding.workspace = true
 evix.workspace          = true
 futures.workspace       = true
@@ -21,7 +23,7 @@ serde_json.workspace    = true
 sha2.workspace          = true
 thiserror.workspace     = true
 tokio.workspace         = true
-tokio-util.workspace    = true
+tokio-util              = { workspace = true, features = [ "rt" ] }
 toml.workspace          = true
 tracing.workspace       = true
 url.workspace           = true
@@ -33,6 +35,7 @@ circus-config.workspace = true
 circus-http.workspace   = true
 circus-logs.workspace   = true
 circus-nix.workspace    = true
+circus-proto            = { workspace = true, features = [ "client-tls" ] }
 
 [dev-dependencies]
 circus-migrations.workspace = true

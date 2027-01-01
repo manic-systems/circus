@@ -396,6 +396,60 @@ pub struct RpcTlsConfig {
   pub require_client_cert: bool,
 }
 
+/// Client-side TLS material for connecting to the runner capnp-rpc endpoint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RpcClientTlsConfig {
+  #[serde(default)]
+  pub ca_file:   Option<PathBuf>,
+  #[serde(default)]
+  pub cert_file: Option<PathBuf>,
+  #[serde(default)]
+  pub key_file:  Option<PathBuf>,
+}
+
+/// Parse a `circus://host:port` or `circus+tls://host:port` runner endpoint.
+///
+/// Returns `(host, port, tls)` with IPv6 brackets stripped so `host` can be
+/// passed straight to `TcpStream::connect` and rustls `ServerName::try_from`.
+///
+/// # Errors
+///
+/// Returns an error when the scheme, host, port, or extra URL components are
+/// invalid.
+pub fn parse_rpc_endpoint(raw: &str) -> misstep::Result<(String, u16, bool)> {
+  let parsed = url::Url::parse(raw)
+    .map_err(|error| misstep::report!("invalid runner URL {raw:?}: {error}"))?;
+  let tls = match parsed.scheme() {
+    "circus" => false,
+    "circus+tls" => true,
+    scheme => {
+      misstep::bail!(
+        "unsupported runner URL scheme {scheme:?}; expected circus:// or \
+         circus+tls://"
+      );
+    },
+  };
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    misstep::bail!("runner URL must not include userinfo");
+  }
+  if (!parsed.path().is_empty() && parsed.path() != "/")
+    || parsed.query().is_some()
+    || parsed.fragment().is_some()
+  {
+    misstep::bail!("runner URL must not include a path, query, or fragment");
+  }
+  let host = match parsed.host() {
+    Some(url::Host::Domain(domain)) if !domain.is_empty() => domain.to_owned(),
+    Some(url::Host::Ipv4(addr)) => addr.to_string(),
+    Some(url::Host::Ipv6(addr)) => addr.to_string(),
+    _ => misstep::bail!("missing host in runner URL {raw:?}"),
+  };
+  let port = parsed
+    .port()
+    .ok_or_else(|| misstep::report!("missing port in runner URL {raw:?}"))?;
+  Ok((host, port, tls))
+}
+
 const fn default_max_rpc_conns() -> usize {
   256
 }

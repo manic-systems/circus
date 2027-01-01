@@ -9,6 +9,7 @@ use std::{
   path::{Path, PathBuf},
 };
 
+pub use circus_config::RpcClientTlsConfig as TlsConfig;
 use circus_config::{apply_env_vars, from_value};
 pub use circus_logs::TracingConfig;
 use misstep::{Result, ResultExt as _, bail};
@@ -217,16 +218,6 @@ impl Default for EphemeralConfig {
       unique_name:       true,
     }
   }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct TlsConfig {
-  #[serde(default)]
-  pub ca_file:   Option<PathBuf>,
-  #[serde(default)]
-  pub cert_file: Option<PathBuf>,
-  #[serde(default)]
-  pub key_file:  Option<PathBuf>,
 }
 
 const fn default_max_jobs() -> u32 {

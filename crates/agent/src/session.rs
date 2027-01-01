@@ -24,7 +24,7 @@ use std::{
 };
 
 use capnp::capability::Promise;
-use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
+use capnp_rpc::{RpcSystem, rpc_twoparty_capnp};
 use circus_proto::{
   PROTO_VERSION,
   agent_info,
@@ -39,17 +39,12 @@ use circus_proto::{
 };
 use misstep::{ResultExt as _, bail, report};
 use parking_lot::Mutex;
-use tokio::net::TcpStream;
-use tokio_util::{
-  compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _},
-  sync::CancellationToken,
-  task::AbortOnDropHandle,
-};
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use uuid::Uuid;
 
 use crate::{
   build,
-  config::{Agent, EffectsConfig, EphemeralConfig, TlsConfig},
+  config::{Agent, EffectsConfig, EphemeralConfig},
   effect,
   psi,
   sandbox::NixTool,
@@ -232,80 +227,27 @@ async fn drain_inflight() {
 }
 
 /// Where the runner listens, kept so uploads can open their own connections.
-struct Endpoint {
-  host: String,
-  port: u16,
-  tls:  Option<TlsConfig>,
-}
+struct Endpoint(circus_proto::tls::RpcEndpoint);
 
 impl Endpoint {
   fn from_config(cfg: &Agent) -> misstep::Result<Self> {
     let (host, port, want_tls) = parse_endpoint(&cfg.runner_url)?;
     let tls = (want_tls || cfg.tls.is_some())
       .then(|| cfg.tls.clone().unwrap_or_default());
-    Ok(Self { host, port, tls })
+    Ok(Self(circus_proto::tls::RpcEndpoint { host, port, tls }))
   }
 
   async fn dial(&self) -> misstep::Result<RpcSystem<rpc_twoparty_capnp::Side>> {
-    let Self { host, port, tls } = self;
-    tracing::info!(host = %host, port, tls = tls.is_some(), "dialing runner");
-    let socket = TcpStream::connect((host.as_str(), *port))
-      .await
-      .with_context(|| format!("connect to runner {host}:{port}"))?;
-    let _ = socket.set_nodelay(true);
-
-    // Both arms erase to the same `RpcSystem` through `Box<dyn>` and the
-    // tokio-util compat adapters, so TLS is a runtime choice.
-    let rpc = if let Some(tls) = tls {
-      let connector = crate::tls::build_client_connector(tls)?;
-      let server_name =
-        rustls::pki_types::ServerName::try_from(host.clone())
-          .map_err(|e| report!("invalid server name {host}: {e}"))?;
-      let stream = connector.connect(server_name, socket).await?;
-      let (rh, wh) = tokio::io::split(stream);
-      let network = twoparty::VatNetwork::new(
-        rh.compat(),
-        wh.compat_write(),
-        rpc_twoparty_capnp::Side::Client,
-        capnp::message::ReaderOptions::default(),
-      );
-      RpcSystem::new(Box::new(network), None)
-    } else {
-      let (read_half, write_half) = socket.into_split();
-      let network = twoparty::VatNetwork::new(
-        read_half.compat(),
-        write_half.compat_write(),
-        rpc_twoparty_capnp::Side::Client,
-        capnp::message::ReaderOptions::default(),
-      );
-      RpcSystem::new(Box::new(network), None)
-    };
-    Ok(rpc)
+    self.0.dial(None).await
   }
 }
 
 fn parse_endpoint(url: &str) -> misstep::Result<(String, u16, bool)> {
-  let has_scheme = url.contains("://");
-  let normalized = if has_scheme {
-    url.to_owned()
+  if url.contains("://") {
+    circus_config::parse_rpc_endpoint(url)
   } else {
-    format!("circus://{url}")
-  };
-  let parsed = url::Url::parse(&normalized)
-    .with_context(|| format!("invalid runner_url: {url}"))?;
-  let scheme = parsed.scheme();
-  let tls = matches!(scheme, "circus+tls");
-  if !matches!(scheme, "circus" | "circus+tls") {
-    bail!("unsupported runner_url scheme: {scheme}");
+    circus_config::parse_rpc_endpoint(&format!("circus://{url}"))
   }
-  let host = parsed
-    .host_str()
-    .ok_or_else(|| report!("missing host in runner_url"))?
-    .to_owned();
-  let port = parsed
-    .port()
-    .ok_or_else(|| report!("missing port in runner_url"))?;
-  Ok((host, port, tls))
 }
 
 pub(crate) fn validate_effect_transport(cfg: &Agent) -> misstep::Result<()> {

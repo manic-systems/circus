@@ -21,9 +21,14 @@ use circus_common::{
 use data_encoding::HEXLOWER;
 use futures::stream::{self, StreamExt};
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::{memory::MemoryLimit, nix::NixJob};
+use crate::{
+  drv_upload::{DrvUploader, normalize_substituter_url},
+  memory::MemoryLimit,
+  nix::NixJob,
+};
 
 async fn read_required_features(
   drv_path: &str,
@@ -223,6 +228,32 @@ async fn invalid_output_paths<'a>(
   invalid
 }
 
+async fn resolve_substituters(
+  memory_limit: MemoryLimit,
+  configured: Option<&[String]>,
+  uploader: Option<&DrvUploader>,
+) -> Vec<String> {
+  if let Some(configured) = configured {
+    return configured
+      .iter()
+      .filter_map(|url| normalize_substituter_url(url))
+      .collect::<Vec<String>>();
+  }
+
+  let mut list = Vec::new();
+  if let Some(uploader) = uploader
+    && let Some(runner_cache) = uploader.cache_substituter().await
+  {
+    list.push(runner_cache);
+  }
+  for url in http_substituters(memory_limit).await {
+    if !list.contains(&url) {
+      list.push(url);
+    }
+  }
+  list
+}
+
 /// The HTTP binary caches this host's Nix substitutes from.
 async fn http_substituters(memory_limit: MemoryLimit) -> Vec<String> {
   let mut command = Command::new("nix");
@@ -237,11 +268,8 @@ async fn http_substituters(memory_limit: MemoryLimit) -> Vec<String> {
     Ok(output) if output.status.success() => {
       String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
-        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-        // Query parameters are store settings like `priority`.
-        .map(|url| url.split_once('?').map_or(url, |(base, _)| base))
-        .map(|url| url.trim_end_matches('/').to_owned())
-        .collect()
+        .filter_map(normalize_substituter_url)
+        .collect::<Vec<String>>()
     },
     Ok(output) => {
       tracing::warn!(
@@ -405,8 +433,10 @@ pub(crate) struct BuildStream<'a> {
   pool:            &'a PgPool,
   eval_id:         Uuid,
   claim_token:     Uuid,
+  cancel:          CancellationToken,
   memory_limit:    MemoryLimit,
   allowed_systems: Option<&'a HashSet<String>>,
+  uploader:        Option<&'a DrvUploader>,
   drv_to_build:    HashMap<String, Uuid>,
   name_to_build:   HashMap<String, Uuid>,
   name_to_drv:     HashMap<String, String>,
@@ -424,12 +454,19 @@ pub(crate) struct BuildStream<'a> {
 impl<'a> BuildStream<'a> {
   /// An orphaned evaluation re-runs under the same id, so builds its earlier
   /// attempt recorded are picked up instead of inserted again.
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "evaluation context values passed once when opening the stream"
+  )]
   pub(crate) async fn open(
     pool: &'a PgPool,
     eval_id: Uuid,
     claim_token: Uuid,
+    cancel: CancellationToken,
     memory_limit: MemoryLimit,
     allowed_systems: Option<&'a HashSet<String>>,
+    configured_substituters: Option<&[String]>,
+    uploader: Option<&'a DrvUploader>,
   ) -> misstep::Result<Self> {
     let mut drv_to_build = HashMap::new();
     let mut name_to_build = HashMap::new();
@@ -449,19 +486,25 @@ impl<'a> BuildStream<'a> {
       name_to_drv.insert(build.job_name, build.drv_path);
     }
 
+    let substituters =
+      resolve_substituters(memory_limit, configured_substituters, uploader)
+        .await;
+
     Ok(Self {
       pool,
       eval_id,
       claim_token,
+      cancel,
       memory_limit,
       allowed_systems,
+      uploader,
       drv_to_build,
       name_to_build,
       name_to_drv,
       dependencies,
       present: HashSet::new(),
       touched: HashSet::new(),
-      substituters: http_substituters(memory_limit).await,
+      substituters,
       aggregates: Vec::new(),
       defaults: Vec::new(),
       effects: Vec::new(),
@@ -628,6 +671,9 @@ impl<'a> BuildStream<'a> {
     jobs: Vec<NixJob>,
     finish: bool,
   ) -> misstep::Result<Option<Vec<Build>>> {
+    if self.cancel.is_cancelled() {
+      return Ok(None);
+    }
     // A restart keeps running and succeeded builds, which only stand in for a
     // job whose derivation is unchanged.
     let mut stale = Vec::new();
@@ -706,6 +752,29 @@ impl<'a> BuildStream<'a> {
           BuildKind::Effect
         },
       });
+    }
+
+    let pin_guard = if let Some(uploader) = self.uploader {
+      let drv_paths = builds
+        .iter()
+        .map(|build| build.drv_path.clone())
+        .collect::<Vec<String>>();
+      if drv_paths.is_empty() {
+        None
+      } else {
+        let Some(guard) =
+          uploader.upload_and_pin(&drv_paths, &self.cancel).await?
+        else {
+          return Ok(None);
+        };
+        Some(guard)
+      }
+    } else {
+      None
+    };
+
+    if self.cancel.is_cancelled() {
+      return Ok(None);
     }
 
     let mut client = self.pool.get().await?;
@@ -818,6 +887,9 @@ impl<'a> BuildStream<'a> {
       }
     }
     tx.commit().await?;
+    if let Some(pin_guard) = pin_guard {
+      pin_guard.commit();
+    }
     Ok(Some(created))
   }
 }
@@ -1000,9 +1072,18 @@ mod tests {
     eval_id: Uuid,
     claim_token: Uuid,
   ) -> BuildStream<'_> {
-    BuildStream::open(pool, eval_id, claim_token, MemoryLimit::new(None), None)
-      .await
-      .expect("open stream")
+    BuildStream::open(
+      pool,
+      eval_id,
+      claim_token,
+      tokio_util::sync::CancellationToken::new(),
+      MemoryLimit::new(None),
+      None,
+      None,
+      None,
+    )
+    .await
+    .expect("open stream")
   }
 
   async fn seed(
