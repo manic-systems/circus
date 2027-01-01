@@ -4,6 +4,7 @@ use crate::{
   DeclarativeWebhook,
   DiscordNotificationConfig,
   EmailConfig,
+  EvaluatorRunnerConfig,
   GitHubOAuthConfig,
   GithubActionsPoolConfig,
   NotificationsConfig,
@@ -40,6 +41,14 @@ macro_rules! redact_debug {
     }
   };
 }
+
+redact_debug!(EvaluatorRunnerConfig {
+  url:             visible,
+  token:           optional_secret,
+  token_file:      visible,
+  allow_plaintext: visible,
+  tls:             visible,
+});
 
 redact_debug!(GithubActionsPoolConfig {
   workflow_repository: visible,

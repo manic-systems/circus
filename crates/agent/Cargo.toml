@@ -16,35 +16,33 @@ circus-config.workspace   = true
 circus-http.workspace     = true
 circus-logs.workspace     = true
 circus-nix.workspace      = true
-circus-proto.workspace    = true
+circus-proto              = { workspace = true, features = [ "client-tls" ] }
 circus-transfer.workspace = true
 
-async-compression.workspace   = true
-capnp.workspace               = true
-capnp-rpc.workspace           = true
-data-encoding.workspace       = true
-libc.workspace                = true
-medium.workspace              = true
-misstep.workspace             = true
-nix.workspace                 = true
-parking_lot.workspace         = true
-pound.workspace               = true
-reqwest.workspace             = true
-rustls.workspace              = true
-rustls-native-certs.workspace = true
-serde.workspace               = true
-serde_json.workspace          = true
-sha2.workspace                = true
-sysinfo.workspace             = true
-tempfile.workspace            = true
-thiserror.workspace           = true
-tokio.workspace               = true
-tokio-rustls.workspace        = true
-tokio-util                    = { workspace = true, features = [ "rt" ] }
-toml.workspace                = true
-tracing.workspace             = true
-url.workspace                 = true
-uuid.workspace                = true
+async-compression.workspace = true
+capnp.workspace             = true
+capnp-rpc.workspace         = true
+data-encoding.workspace     = true
+libc.workspace              = true
+medium.workspace            = true
+misstep.workspace           = true
+nix.workspace               = true
+parking_lot.workspace       = true
+pound.workspace             = true
+reqwest.workspace           = true
+rustls.workspace            = true
+serde.workspace             = true
+serde_json.workspace        = true
+sha2.workspace              = true
+sysinfo.workspace           = true
+tempfile.workspace          = true
+thiserror.workspace         = true
+tokio.workspace             = true
+tokio-util                  = { workspace = true, features = [ "rt" ] }
+toml.workspace              = true
+tracing.workspace           = true
+url.workspace               = true
+uuid.workspace              = true
 
 [lints]
 workspace = true

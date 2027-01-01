@@ -380,6 +380,55 @@ impl Config {
         );
       }
     }
+    if let Some(substituters) = self.evaluator.substituters.as_deref() {
+      for (idx, raw) in substituters.iter().enumerate() {
+        let parsed = Url::parse(raw).with_context(|| {
+          format!("evaluator.substituters[{idx}] is invalid")
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https")
+          || parsed.host_str().is_none()
+        {
+          bail!(
+            "evaluator.substituters[{idx}] must be an http:// or https:// URL \
+             with a host"
+          );
+        }
+      }
+    }
+    if let Some(runner) = self.evaluator.runner.as_ref() {
+      let (_host, _port, want_tls) = crate::parse_rpc_endpoint(&runner.url)
+        .context("evaluator.runner.url")?;
+      if runner
+        .token
+        .as_deref()
+        .is_some_and(|token| token.trim().is_empty())
+      {
+        bail!("evaluator.runner.token must be non-empty");
+      }
+      if runner.token.is_none() && runner.token_file.is_none() {
+        bail!("evaluator.runner requires token or token_file");
+      }
+      if let Some(tls) = runner.tls.as_ref()
+        && tls.cert_file.is_some() != tls.key_file.is_some()
+      {
+        bail!(
+          "evaluator.runner.tls requires both cert_file and key_file together"
+        );
+      }
+      if !want_tls && runner.tls.is_none() {
+        if !runner.allow_plaintext {
+          bail!(
+            "evaluator.runner requires circus+tls:// or evaluator.runner.tls \
+             when sending a bearer token. Set \
+             evaluator.runner.allow_plaintext = true on a trusted network."
+          );
+        }
+        tracing::warn!(
+          "evaluator.runner sends bearer tokens over plain TCP \
+           (allow_plaintext = true)"
+        );
+      }
+    }
 
     self.validate_global_cache()?;
     self.validate_project_caches()?;

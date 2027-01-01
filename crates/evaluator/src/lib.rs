@@ -1,5 +1,6 @@
 pub mod builds;
 pub mod cli;
+pub(crate) mod drv_upload;
 pub mod eval_loop;
 mod evaluation_state;
 mod gc_roots;

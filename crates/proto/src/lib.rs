@@ -42,6 +42,7 @@ pub mod limits {
 }
 
 pub mod nix_log;
+#[cfg(feature = "client-tls")] pub mod tls;
 
 pub mod circus_capnp {
   #![allow(

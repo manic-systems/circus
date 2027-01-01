@@ -13,9 +13,32 @@ ignored = [ "capnp" ]
 [package.metadata.cargo-shear]
 ignored = [ "capnp" ]
 
+[features]
+client-tls = [
+  "dep:capnp-rpc",
+  "dep:circus-config",
+  "dep:misstep",
+  "dep:rustls",
+  "dep:rustls-native-certs",
+  "dep:tokio",
+  "dep:tokio-rustls",
+  "dep:tokio-util",
+  "dep:tracing",
+]
+
 [dependencies]
 capnp.workspace      = true
 serde_json.workspace = true
+
+capnp-rpc           = { workspace = true, optional = true }
+circus-config       = { workspace = true, optional = true }
+misstep             = { workspace = true, optional = true }
+rustls              = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+tokio               = { workspace = true, optional = true }
+tokio-rustls        = { workspace = true, optional = true }
+tokio-util          = { workspace = true, optional = true }
+tracing             = { workspace = true, optional = true }
 
 [build-dependencies]
 capnpc.workspace = true

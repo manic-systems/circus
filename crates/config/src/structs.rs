@@ -365,6 +365,31 @@ pub struct EvaluatorConfig {
   /// Directory under `/nix/var/nix/gcroots` for temporary derivation GC roots
   /// held while an evaluation is in progress.
   pub gc_roots_dir: Option<PathBuf>,
+
+  /// Substituter URLs checked when skipping already-cached dependency builds.
+  /// Defaults to the runner's `cache_substituter` merged with the local Nix
+  /// substituters.
+  pub substituters: Option<Vec<String>>,
+
+  /// Remote runner RPC endpoint for uploading derivation closures before
+  /// recording builds. Leave unset when sharing the runner's Nix store.
+  pub runner: Option<EvaluatorRunnerConfig>,
+}
+
+/// Connection settings for uploading derivation closures to a remote runner.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvaluatorRunnerConfig {
+  /// Runner RPC endpoint (`circus+tls://host:port` or `circus://host:port`).
+  pub url:             String,
+  /// Bearer token matching an entry in `queue_runner.rpc.evaluator_tokens`.
+  pub token:           Option<String>,
+  /// File containing the bearer token. Used when `token` is unset.
+  pub token_file:      Option<PathBuf>,
+  /// Allow sending `token` over plain TCP (`circus://`) without TLS.
+  pub allow_plaintext: bool,
+  /// Optional TLS trust and mTLS client identity material.
+  pub tls:             Option<crate::RpcClientTlsConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1097,6 +1122,8 @@ impl Default for EvaluatorConfig {
       systems:              None,
       name:                 None,
       gc_roots_dir:         None,
+      substituters:         None,
+      runner:               None,
     }
   }
 }

@@ -183,11 +183,22 @@ pub async fn run(
   if let Some(root) = config.gc_roots_dir.as_deref() {
     crate::gc_roots::cleanup_stale(root, &evaluator_name);
   }
+  let uploader = config
+    .runner
+    .as_ref()
+    .map(|runner| {
+      crate::drv_upload::DrvUploader::new(
+        evaluator_name.clone(),
+        runner.clone(),
+      )
+    })
+    .transpose()?;
   let poll_interval = Duration::from_secs(config.poll_interval);
   let ctx = EvalContext {
     pool: &pool,
     config: &config,
     evaluator_name: &evaluator_name,
+    uploader: uploader.as_ref(),
     poll_interval,
     nix_timeout: Duration::from_secs(config.nix_timeout),
     git_timeout: Duration::from_secs(config.git_timeout),
@@ -243,6 +254,7 @@ struct EvalContext<'a> {
   pool:           &'a PgPool,
   config:         &'a EvaluatorConfig,
   evaluator_name: &'a str,
+  uploader:       Option<&'a crate::drv_upload::DrvUploader>,
   poll_interval:  Duration,
   nix_timeout:    Duration,
   git_timeout:    Duration,
@@ -809,20 +821,25 @@ async fn run_nix_and_record_builds(
     circus_common::systems::resolve_allowed_systems(pool, config).await,
     jobset.systems.as_deref(),
   );
+  let eval_stop = lease_cancel.child_token();
   let mut stream = BuildStream::open(
     pool,
     eval.id,
     claim_token,
+    eval_stop.clone(),
     MemoryLimit::from(config),
     allowed_systems.as_ref(),
+    config.substituters.as_deref(),
+    ctx.uploader,
   )
   .await?;
 
-  let cancel = lease_cancel.child_token();
+  let helpers_done = eval_stop.child_token();
   let watcher = tokio::spawn(watch_evaluation_cancellation(
     pool.clone(),
     eval.id,
-    cancel.clone(),
+    eval_stop.clone(),
+    helpers_done.clone(),
   ));
   let (progress_tx, progress_rx) = watch::channel(EvalProgress::default());
   let (jobs_tx, jobs_rx) = mpsc::unbounded_channel();
@@ -837,7 +854,7 @@ async fn run_nix_and_record_builds(
         nix_timeout,
         config,
         inputs,
-        &cancel,
+        &eval_stop,
         &progress_tx,
         &jobs_tx,
         None,
@@ -845,12 +862,12 @@ async fn run_nix_and_record_builds(
       )
       .await;
       drop(jobs_tx);
-      cancel.cancel();
+      helpers_done.cancel();
       result
     },
-    watch_branch_history(pool, jobset, eval, config, &cancel),
-    record_progress(pool, eval.id, claim_token, progress_rx, &cancel),
-    stream_builds(&mut stream, jobs_rx, &cancel),
+    watch_branch_history(pool, jobset, eval, config, &eval_stop, &helpers_done),
+    record_progress(pool, eval.id, claim_token, progress_rx, &helpers_done),
+    stream_builds(&mut stream, jobs_rx, &eval_stop),
   );
   if let Err(error) = watcher.await {
     tracing::warn!(eval_id = %eval.id, "Evaluation cancellation watcher stopped: {error}");
@@ -947,6 +964,10 @@ async fn stream_builds(
       }
     }
 
+    if cancel.is_cancelled() {
+      return Ok(false);
+    }
+
     match stream.insert(batch).await {
       Ok(Some(_)) => {},
       Ok(None) => {
@@ -959,21 +980,22 @@ async fn stream_builds(
       },
     }
   }
-  Ok(true)
+  Ok(!cancel.is_cancelled())
 }
 
 async fn watch_evaluation_cancellation(
   pool: PgPool,
   evaluation_id: Uuid,
-  cancel: CancellationToken,
+  eval_stop: CancellationToken,
+  helpers_done: CancellationToken,
 ) {
   let mut interval = tokio::time::interval(Duration::from_millis(500));
   loop {
     tokio::select! {
-      () = cancel.cancelled() => return,
+      () = helpers_done.cancelled() => return,
       _ = interval.tick() => match repo::evaluations::is_cancelled(&pool, evaluation_id).await {
         Ok(true) => {
-          cancel.cancel();
+          eval_stop.cancel();
           return;
         },
         Ok(false) => {},
@@ -1043,7 +1065,8 @@ async fn watch_branch_history(
   jobset: &ActiveJobset,
   eval: &Evaluation,
   config: &EvaluatorConfig,
-  cancel: &CancellationToken,
+  eval_stop: &CancellationToken,
+  helpers_done: &CancellationToken,
 ) {
   let Some(branch) = eval
     .source_scope
@@ -1062,7 +1085,7 @@ async fn watch_branch_history(
 
   loop {
     tokio::select! {
-      () = cancel.cancelled() => return,
+      () = helpers_done.cancelled() => return,
       () = tokio::time::sleep(interval) => {},
     }
 
@@ -1087,7 +1110,7 @@ async fn watch_branch_history(
     });
     let finished = tokio::select! {
       result = &mut task => Some(result),
-      () = cancel.cancelled() => None,
+      () = helpers_done.cancelled() => None,
       () = tokio::time::sleep(git_timeout) => None,
     };
     let Some(check) = finished else {
@@ -1096,7 +1119,7 @@ async fn watch_branch_history(
       if let Err(error) = task.await {
         tracing::warn!(eval_id = %eval.id, "Branch history check panicked: {error}");
       }
-      if cancel.is_cancelled() {
+      if helpers_done.is_cancelled() {
         return;
       }
       tracing::warn!(eval_id = %eval.id, "Branch history check timed out after {git_timeout:?}");
@@ -1119,7 +1142,7 @@ async fn watch_branch_history(
         .await
         {
           Ok(()) => {
-            cancel.cancel();
+            eval_stop.cancel();
             return;
           },
           Err(error) => {
