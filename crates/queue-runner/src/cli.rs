@@ -255,6 +255,8 @@ where
   );
 
   let active_builds = Arc::clone(worker_pool.active_builds());
+  let drv_roots = drv_roots_dir(&gc_config_for_loop);
+  let inflight_roots = Arc::new(rpc::drv_upload::InflightDrvRoots::default());
 
   // capnp-rpc lives in its own thread because its capabilities are
   // !Send; the rest of the queue-runner stays on the multi-threaded
@@ -266,6 +268,11 @@ where
     .map(|app| circus_common::github_app::GithubApp::new(app).map(Arc::new))
     .transpose()?;
   let rpc_failure = if let Some(rpc_cfg) = qr_config.rpc.clone() {
+    let drv_upload = Arc::new(rpc::drv_upload::DrvUploadContext::new(
+      Arc::clone(&inflight_roots),
+      drv_roots,
+      store_dir_for_gc.clone(),
+    ));
     Some(spawn_rpc_thread(
       rpc_cfg,
       work_dir,
@@ -273,6 +280,7 @@ where
       signing_config_for_rpc,
       nix_store.clone(),
       github_app,
+      drv_upload,
       Arc::clone(&agent_pool),
       db.pool().clone(),
     )?)
@@ -294,7 +302,7 @@ where
               tracing::error!("Runner loop failed: {e}");
           }
       }
-      () = gc_loops(gc_config_for_loop, store_dir_for_gc, cache_gc_config, cache_upload_for_gc, nix_store, database_url.clone(), db.pool().clone()) => {}
+      () = gc_loops(gc_config_for_loop, store_dir_for_gc, inflight_roots, cache_gc_config, cache_upload_for_gc, nix_store, database_url.clone(), db.pool().clone()) => {}
       () = failed_paths_cleanup_loop(db.pool().clone(), Arc::clone(&hot_config), failed_paths_cache) => {}
       () = cancel_checker_loop(db.pool().clone(), active_builds) => {}
       () = notification_retry_loop(db.pool().clone(), Arc::clone(&hot_config)) => {}
@@ -419,9 +427,14 @@ fn start_autoscalers(
     .collect()
 }
 
+#[expect(
+  clippy::too_many_arguments,
+  reason = "bundles independent GC loop configs"
+)]
 async fn gc_loops(
   roots: GcConfig,
   store_dir: PathBuf,
+  inflight_roots: Arc<rpc::drv_upload::InflightDrvRoots>,
   cache: CacheGcConfig,
   upload: CacheUploadConfig,
   nix_store: Option<Arc<NixStoreCache>>,
@@ -431,8 +444,21 @@ async fn gc_loops(
   let drv_roots = drv_roots_dir(&roots);
   let max_age = Duration::from_secs(roots.max_age_days * 86400);
   tokio::join!(
-    drv_roots_loop(pool.clone(), drv_roots.clone(), store_dir.clone(), max_age),
-    gc_loop(roots, drv_roots, store_dir, database_url, pool.clone()),
+    drv_roots_loop(
+      pool.clone(),
+      drv_roots.clone(),
+      store_dir.clone(),
+      max_age,
+      Arc::clone(&inflight_roots),
+    ),
+    gc_loop(
+      roots,
+      drv_roots,
+      store_dir,
+      inflight_roots,
+      database_url,
+      pool.clone(),
+    ),
     crate::cache_gc::run(cache, upload, nix_store, pool),
   );
 }
@@ -453,12 +479,20 @@ async fn drv_roots_loop(
   roots_dir: PathBuf,
   store_dir: PathBuf,
   max_age: Duration,
+  inflight_roots: Arc<rpc::drv_upload::InflightDrvRoots>,
 ) {
   #![expect(clippy::infinite_loop, reason = "runs for the runner's lifetime")]
   let mut ticker = tokio::time::interval(DRV_ROOTS_INTERVAL);
   loop {
     ticker.tick().await;
-    reconcile_drv_roots(&pool, &roots_dir, &store_dir, max_age).await;
+    reconcile_drv_roots(
+      &pool,
+      &roots_dir,
+      &store_dir,
+      max_age,
+      &inflight_roots,
+    )
+    .await;
   }
 }
 
@@ -469,37 +503,43 @@ async fn reconcile_drv_roots(
   roots_dir: &Path,
   store_dir: &Path,
   max_age: Duration,
+  inflight_roots: &Arc<rpc::drv_upload::InflightDrvRoots>,
 ) {
   static RECONCILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
   let _guard = RECONCILE.lock().await;
-  let active = match repo::builds::list_rooted_drv_paths(pool, max_age).await {
-    Ok(active) => active,
-    Err(e) => {
-      tracing::warn!("Failed to list pending derivations for GC roots: {e}");
-      return;
-    },
-  };
-  match gc_roots::reconcile_drv_roots(roots_dir, store_dir, &active) {
-    Ok((added, removed)) if added + removed > 0 => {
+  // Snapshot time before the DB query so commits that release an in-flight pin
+  // after this point remain protected across this pass.
+  let query_started = std::time::Instant::now();
+  let mut active =
+    match repo::builds::list_rooted_drv_paths(pool, max_age).await {
+      Ok(active) => active,
+      Err(e) => {
+        tracing::warn!("Failed to list pending derivations for GC roots: {e}");
+        return;
+      },
+    };
+  let inflight = Arc::clone(inflight_roots);
+  let roots_dir = roots_dir.to_path_buf();
+  let store_dir = store_dir.to_path_buf();
+  let res = tokio::task::spawn_blocking(move || {
+    inflight.reconcile_with(&roots_dir, &store_dir, query_started, &mut active)
+  })
+  .await;
+  match res {
+    Ok(Ok((added, removed))) if added + removed > 0 => {
       tracing::info!(added, removed, "Reconciled pending derivation GC roots");
     },
-    Ok(_) => {},
-    Err(e) => {
+    Ok(Ok(_)) => {},
+    Ok(Err(e)) => {
       tracing::warn!("Failed to reconcile pending derivation GC roots: {e}");
+    },
+    Err(e) => {
+      tracing::warn!("Derivation GC root reconciliation task failed: {e}");
     },
   }
 }
 
-/// Spawn the capnp-rpc agent listener on its own current-thread runtime.
-///
-/// capnp-rpc capabilities are reference-counted with `Rc`, so all task
-/// driving the RPC system must live on a single thread. We isolate that
-/// to one OS thread; the main multi-threaded runtime is untouched. Cross
-/// the boundary via `Arc<AgentPool>` (channels inside).
-///
-/// The returned receiver resolves when the listener stops for any reason.
-/// A runner without its listener keeps polling the queue while every agent
-/// fails to connect, so the caller treats that as fatal.
+#[expect(clippy::too_many_arguments, reason = "RPC thread startup wiring")]
 fn spawn_rpc_thread(
   cfg: RpcConfig,
   work_dir: PathBuf,
@@ -507,6 +547,7 @@ fn spawn_rpc_thread(
   signing_cfg: SigningConfig,
   nix_store: Option<Arc<NixStoreCache>>,
   github_app: Option<Arc<circus_common::github_app::GithubApp>>,
+  drv_upload: Arc<rpc::drv_upload::DrvUploadContext>,
   pool: Arc<AgentPool>,
   db_pool: circus_common::PgPool,
 ) -> misstep::Result<oneshot::Receiver<misstep::Report>> {
@@ -521,6 +562,7 @@ fn spawn_rpc_thread(
         signing_cfg,
         nix_store,
         github_app,
+        drv_upload,
         pool,
         db_pool,
       ) {
@@ -533,6 +575,7 @@ fn spawn_rpc_thread(
   Ok(failed_rx)
 }
 
+#[expect(clippy::too_many_arguments, reason = "RPC thread startup wiring")]
 fn run_rpc_thread(
   cfg: &RpcConfig,
   work_dir: &Path,
@@ -540,6 +583,7 @@ fn run_rpc_thread(
   signing_cfg: SigningConfig,
   nix_store: Option<Arc<NixStoreCache>>,
   github_app: Option<Arc<circus_common::github_app::GithubApp>>,
+  drv_upload: Arc<rpc::drv_upload::DrvUploadContext>,
   pool: Arc<AgentPool>,
   db_pool: circus_common::PgPool,
 ) -> misstep::Result<()> {
@@ -557,7 +601,8 @@ fn run_rpc_thread(
         .flatten(),
     )
     .with_nix_store(nix_store)
-    .with_github_app(github_app);
+    .with_github_app(github_app)
+    .with_drv_upload(drv_upload);
   let local = tokio::task::LocalSet::new();
   rt.block_on(local.run_until(rpc::serve(server_cfg, pool, db_pool)))
 }
@@ -603,6 +648,7 @@ async fn gc_loop(
   gc_config: GcConfig,
   drv_roots: PathBuf,
   store_dir: PathBuf,
+  inflight_roots: Arc<rpc::drv_upload::InflightDrvRoots>,
   database_url: String,
   pool: circus_common::PgPool,
 ) {
@@ -722,7 +768,14 @@ async fn gc_loop(
     // A scheduled cycle only runs Nix GC when roots were removed.
     // A manual request always runs it.
     if removed_roots > 0 || forced {
-      reconcile_drv_roots(&pool, &drv_roots, &store_dir, max_age).await;
+      reconcile_drv_roots(
+        &pool,
+        &drv_roots,
+        &store_dir,
+        max_age,
+        &inflight_roots,
+      )
+      .await;
       match tokio::process::Command::new("nix-collect-garbage")
         .output()
         .await

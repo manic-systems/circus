@@ -478,6 +478,23 @@ impl Config {
         }
       }
 
+      let mut evaluator_names = HashSet::new();
+      for eval in &rpc.evaluator_tokens {
+        validate_identifier(
+          "queue_runner.rpc.evaluator_tokens.name",
+          &eval.name,
+        )?;
+        if !evaluator_names.insert(&eval.name) {
+          bail!("queue_runner.rpc.evaluator_tokens repeats a name");
+        }
+        if !token_hashes.insert(eval.token_hash) {
+          bail!(
+            "queue_runner.rpc.evaluator_tokens reuses a token from another \
+             credential entry"
+          );
+        }
+      }
+
       if let Some(oidc) = rpc.oidc.as_ref() {
         if !oidc.issuer.starts_with("https://") {
           bail!("queue_runner.rpc.oidc.issuer must be an https URL");
@@ -515,13 +532,15 @@ impl Config {
       if rpc.tls.is_none()
         && (rpc.oidc.is_some()
           || !rpc.auth_tokens.is_empty()
-          || !rpc.join_tokens.is_empty())
+          || !rpc.join_tokens.is_empty()
+          || !rpc.evaluator_tokens.is_empty())
       {
         if !rpc.allow_plaintext {
           bail!(
             "queue_runner.rpc.tls is required when auth_tokens, join_tokens, \
-             or oidc are set. Set queue_runner.rpc.allow_plaintext = true to \
-             accept credentials over plain TCP on a trusted network."
+             evaluator_tokens, or oidc are set. Set \
+             queue_runner.rpc.allow_plaintext = true to accept credentials \
+             over plain TCP on a trusted network."
           );
         }
         tracing::warn!(

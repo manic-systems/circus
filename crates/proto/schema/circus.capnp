@@ -55,6 +55,28 @@ interface Runner {
   signStoreUploads @7 (machineId :Text, buildId :Text,
                        paths :List(StorePathInfo))
                    -> (signatures :List(StorePathSignature));
+
+  # Authenticate a remote evaluator and open a session for uploading
+  # derivation closures into the runner's Nix store.
+  openDrvUpload @8 (auth :EvaluatorAuth)
+                -> (session :EvaluatorSession, cacheSubstituter :Text);
+}
+
+struct EvaluatorAuth {
+  name         @0 :Text;
+  authToken    @1 :Text;
+  protoVersion @2 :Text;
+}
+
+# Authenticated evaluator session on the runner. Each batch lazily opens a
+# local nix-daemon connection on its first RPC and drops it in `pinRoots` (or
+# on error/idle timeout) so temp roots never linger.
+interface EvaluatorSession {
+  missing    @0 (paths :List(Text)) -> (missing :List(Text));
+  beginPath  @1 (info :StorePathInfo) -> (skip :Bool);
+  writeChunk @2 (chunk :Data) -> ();
+  pinRoots   @3 (drvPaths :List(Text)) -> (pinId :Text);
+  releasePin @4 (pinId :Text, committed :Bool) -> ();
 }
 
 # Capability the agent passes to the runner during register. The runner calls

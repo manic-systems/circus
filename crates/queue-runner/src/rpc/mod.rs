@@ -8,6 +8,7 @@
 //!
 //! See `docs/DISTRIBUTED.md` for the protocol overview.
 
+pub mod drv_upload;
 mod import_sandbox;
 mod import_store;
 pub mod log_sink;

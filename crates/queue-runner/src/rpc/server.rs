@@ -25,6 +25,7 @@ use circus_config::{
   NixStoreVerify,
   RpcAgentToken,
   RpcConfig,
+  RpcEvaluatorToken,
   RpcJoinToken,
   TokenHash,
 };
@@ -36,6 +37,7 @@ use circus_proto::{
   build_assignment,
   builder,
   drv_sink,
+  evaluator_session,
   limits,
   log_sink,
   output_sink,
@@ -151,6 +153,8 @@ pub struct ServerConfig {
   /// Shared tokens that mint a machine ID and session token on
   /// [`runner::Server::join`].
   pub join_tokens:        Vec<RpcJoinToken>,
+  /// Bearer credentials for remote evaluators uploading derivation closures.
+  pub evaluator_tokens:   Vec<RpcEvaluatorToken>,
   pub max_connections:    usize,
   pub max_conns_per_ip:   usize,
   /// Optional TLS. `None` means plain TCP.
@@ -181,6 +185,7 @@ pub struct ServerConfig {
   nix_store:              Option<Arc<NixStoreCache>>,
   /// Mints `GitToken` secrets for effects that request one.
   pub github_app:         Option<Arc<circus_common::github_app::GithubApp>>,
+  drv_upload:             Option<Arc<super::drv_upload::DrvUploadContext>>,
   /// `build_id` -> (`outputToken`, sink) for builds streaming outputs back.
   output_sinks:
     Arc<parking_lot::Mutex<HashMap<Uuid, (String, OutputSinkImpl)>>>,
@@ -411,6 +416,7 @@ impl ServerConfig {
       import_sandbox,
       auth_tokens: cfg.auth_tokens.clone(),
       join_tokens: cfg.join_tokens.clone(),
+      evaluator_tokens: cfg.evaluator_tokens.clone(),
       max_connections: cfg.max_connections,
       max_conns_per_ip: cfg.max_connections_per_ip,
       tls,
@@ -425,6 +431,7 @@ impl ServerConfig {
       uploads: Arc::new(parking_lot::Mutex::new(HashMap::new())),
       nix_store: None,
       github_app: None,
+      drv_upload: None,
       output_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
     })
   }
@@ -471,6 +478,15 @@ impl ServerConfig {
   #[must_use]
   pub fn with_nix_store(mut self, cache: Option<Arc<NixStoreCache>>) -> Self {
     self.nix_store = cache;
+    self
+  }
+
+  #[must_use]
+  pub fn with_drv_upload(
+    mut self,
+    ctx: Arc<super::drv_upload::DrvUploadContext>,
+  ) -> Self {
+    self.drv_upload = Some(ctx);
     self
   }
 
@@ -612,7 +628,7 @@ async fn serve_one(
     db_pool.clone(),
     Arc::clone(&registered_machine),
     closed.clone(),
-    sink_opened,
+    sink_opened.clone(),
   )
   .await;
   closed.cancel();
@@ -639,7 +655,7 @@ async fn serve_one(
     }
   }
   rpc_result.map_err(|e| {
-    if registered.is_some() {
+    if registered.is_some() || sink_opened.is_cancelled() {
       SessionEnd::Registered(e)
     } else {
       SessionEnd::Unregistered(e)
@@ -1705,6 +1721,63 @@ impl runner::Server for RunnerImpl {
       results
         .get()
         .set_sink(capnp_rpc::new_client::<output_sink::Client, _>(sink));
+      Ok(())
+    })
+  }
+
+  fn open_drv_upload(
+    self: capnp::capability::Rc<Self>,
+    params: runner::OpenDrvUploadParams,
+    mut results: runner::OpenDrvUploadResults,
+  ) -> Promise<(), capnp::Error> {
+    Promise::from_future(async move {
+      let auth = params.get()?.get_auth()?;
+      let proto = auth.get_proto_version()?.to_str()?;
+      if proto != PROTO_VERSION {
+        return Err(capnp::Error::failed(format!(
+          "proto mismatch: evaluator={proto} runner={PROTO_VERSION}"
+        )));
+      }
+      let name = auth.get_name()?.to_str()?.to_owned();
+      let token = auth.get_auth_token()?.to_str()?;
+      validate_text_len(
+        "evaluator.name",
+        &name,
+        1,
+        limits::MAX_EVALUATOR_NAME_LEN,
+      )?;
+      validate_text_len(
+        "evaluator.auth_token",
+        token,
+        1,
+        limits::MAX_AUTH_TOKEN_LEN,
+      )?;
+
+      let cred =
+        matching_token(&self.cfg.evaluator_tokens, token, |e| &e.token_hash)
+          .filter(|e| e.name == name)
+          .ok_or_else(|| {
+            tracing::warn!(%name, "evaluator drv-upload auth failed");
+            capnp::Error::failed("auth failed".into())
+          })?;
+      check_pinned_name(&self.cfg, &self.peer_cert, &cred.name)?;
+      let ctx = self.cfg.drv_upload.as_ref().ok_or_else(|| {
+        capnp::Error::failed("derivation upload not enabled on runner".into())
+      })?;
+
+      self.sink_opened.cancel();
+      let mut res = results.get();
+      res.set_session(capnp_rpc::new_client::<evaluator_session::Client, _>(
+        super::drv_upload::EvaluatorSessionImpl::new(
+          cred.name.clone(),
+          Arc::clone(ctx),
+          self.closed.clone(),
+        ),
+      ));
+      if let Some(sub) = self.cfg.cache_substituter.as_deref() {
+        res.set_cache_substituter(sub);
+      }
+      tracing::info!(evaluator = %cred.name, "evaluator drv-upload session opened");
       Ok(())
     })
   }
@@ -3068,7 +3141,6 @@ mod tests {
     assert!(validate_store_path("/nix/store/abc..def").is_err());
     assert!(validate_store_path("/tmp/not-store").is_err());
   }
-
   #[test]
   fn effect_assignment_serializes_the_full_runtime_context() {
     let effect = crate::rpc::pool::EffectContext {
@@ -3114,5 +3186,91 @@ mod tests {
     assert_eq!(opts.get_branch().expect("branch"), effect.branch);
     assert_eq!(opts.get_tag().expect("tag"), effect.tag);
     assert!(opts.get_is_default_branch());
+  }
+
+  #[tokio::test(flavor = "current_thread")]
+  #[expect(clippy::unwrap_used, reason = "Fine in tests")]
+  async fn open_drv_upload_isolates_evaluator_tokens_and_cancels_deadline() {
+    tokio::task::LocalSet::new()
+      .run_until(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let (eval_token, agent_token) = ("evaluator-secret", "agent-secret");
+        let hash =
+          |s: &str| <[u8; 32]>::from(Sha256::digest(s.as_bytes())).into();
+        let rpc_cfg = RpcConfig {
+          bind:                   "127.0.0.1:0".to_owned(),
+          auth_tokens:            vec![RpcAgentToken {
+            machine_id: Uuid::new_v4(),
+            name:       "agent-1".to_owned(),
+            token_hash: hash(agent_token),
+          }],
+          join_tokens:            Vec::new(),
+          evaluator_tokens:       vec![RpcEvaluatorToken {
+            name:       "eval-1".to_owned(),
+            token_hash: hash(eval_token),
+          }],
+          max_connections:        16,
+          max_connections_per_ip: 16,
+          presign_expiry_secs:    3600,
+          tls:                    None,
+          allow_plaintext:        true,
+          heartbeat_ttl_secs:     60,
+          cache_substituter:      Some("https://cache.example.test".to_owned()),
+          cache_public_key:       None,
+          api_base_url:           None,
+          oidc:                   None,
+        };
+        let ctx = Arc::new(crate::rpc::drv_upload::DrvUploadContext::new(
+          Arc::new(crate::rpc::drv_upload::InflightDrvRoots::default()),
+          tmp.path().join("roots"),
+          tmp.path().join("store"),
+        ));
+        let server_cfg = Arc::new(
+          ServerConfig::from_user(&rpc_cfg, tmp.path())
+            .unwrap()
+            .with_drv_upload(ctx),
+        );
+        let sink_opened = CancellationToken::new();
+        let runner_cap: runner::Client = capnp_rpc::new_client(RunnerImpl {
+          cfg:                server_cfg,
+          pool:               AgentPool::new(),
+          db_pool:            circus_common::db::build_pool(
+            "postgres://localhost/unused",
+            1,
+          )
+          .unwrap(),
+          registered_machine: Arc::new(parking_lot::Mutex::new(None)),
+          peer_cert:          PeerCertIdentity::default(),
+          closed:             CancellationToken::new(),
+          sink_opened:        sink_opened.clone(),
+        });
+        let open = |name: &str, token: &str, proto: &str| {
+          let mut req = runner_cap.open_drv_upload_request();
+          let mut auth = req.get().init_auth();
+          auth.set_name(name);
+          auth.set_auth_token(token);
+          auth.set_proto_version(proto);
+          req.send().promise
+        };
+
+        assert!(open("agent-1", agent_token, PROTO_VERSION).await.is_err());
+        assert!(open("wrong-name", eval_token, PROTO_VERSION).await.is_err());
+        assert!(open("eval-1", eval_token, "circus-proto/0").await.is_err());
+        assert!(!sink_opened.is_cancelled());
+
+        let resp = open("eval-1", eval_token, PROTO_VERSION).await.unwrap();
+        assert_eq!(
+          resp
+            .get()
+            .unwrap()
+            .get_cache_substituter()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+          "https://cache.example.test"
+        );
+        assert!(sink_opened.is_cancelled());
+      })
+      .await;
   }
 }
