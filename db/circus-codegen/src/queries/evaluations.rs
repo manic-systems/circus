@@ -10,6 +10,7 @@ pub struct CreateWithKindParams<
     T6: crate::StringSql,
     T7: crate::StringSql,
     T8: crate::StringSql,
+    T9: crate::StringSql,
 > {
     pub jobset_id: uuid::Uuid,
     pub commit_hash: T1,
@@ -21,6 +22,9 @@ pub struct CreateWithKindParams<
     pub pr_action: Option<T6>,
     pub source_scope: Option<T7>,
     pub source_base_commit: Option<T8>,
+    pub claim_token: Option<uuid::Uuid>,
+    pub claimed_by: Option<T9>,
+    pub lease_secs: Option<f64>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct GetVisibleParams {
@@ -49,6 +53,20 @@ pub struct SetHiddenParams {
     pub id: uuid::Uuid,
 }
 #[derive(Debug)]
+pub struct TryClaimParams<T1: crate::StringSql> {
+    pub claim_token: uuid::Uuid,
+    pub claimed_by: T1,
+    pub lease_secs: f64,
+    pub id: uuid::Uuid,
+    pub allow_empty_completed: bool,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct RenewLeaseParams {
+    pub lease_secs: f64,
+    pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
+}
+#[derive(Debug)]
 pub struct UpdateStatusParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub status: T1,
     pub error_message: Option<T2>,
@@ -58,17 +76,20 @@ pub struct UpdateStatusParams<T1: crate::StringSql, T2: crate::StringSql> {
 pub struct SetInputsHashParams<T1: crate::StringSql> {
     pub inputs_hash: T1,
     pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
 }
 #[derive(Debug)]
 pub struct SetCommitSubjectParams<T1: crate::StringSql> {
     pub commit_subject: T1,
     pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SetProgressParams {
     pub attrs_done: Option<i32>,
     pub attrs_total: Option<i32>,
     pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
 }
 #[derive(Debug)]
 pub struct GetByInputsHashParams<T1: crate::StringSql> {
@@ -97,6 +118,12 @@ pub struct FinishRunningParams<T1: crate::StringSql, T2: crate::StringSql> {
     pub status: T1,
     pub error_message: Option<T2>,
     pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct DiscardFilteredRunningParams {
+    pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
 }
 #[derive(Debug)]
 pub struct SupersedeSourceEvaluationsParams<T1: crate::StringSql> {
@@ -124,6 +151,11 @@ pub struct CancelWithReasonParams<T1: crate::StringSql> {
 pub struct CancelUnfinishedBuildsParams<T1: crate::StringSql> {
     pub reason: T1,
     pub id: uuid::Uuid,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct LockRunningParams {
+    pub id: uuid::Uuid,
+    pub claim_token: uuid::Uuid,
 }
 #[derive(Debug)]
 pub struct ListPageFilteredParams<
@@ -177,6 +209,9 @@ pub struct EvaluationRow {
     pub commit_subject: Option<String>,
     pub attrs_done: Option<i32>,
     pub attrs_total: Option<i32>,
+    pub claim_token: Option<uuid::Uuid>,
+    pub claimed_by: Option<String>,
+    pub lease_expires_at: Option<jiff::Timestamp>,
 }
 pub struct EvaluationRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -201,6 +236,9 @@ pub struct EvaluationRowBorrowed<'a> {
     pub commit_subject: Option<&'a str>,
     pub attrs_done: Option<i32>,
     pub attrs_total: Option<i32>,
+    pub claim_token: Option<uuid::Uuid>,
+    pub claimed_by: Option<&'a str>,
+    pub lease_expires_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<EvaluationRowBorrowed<'a>> for EvaluationRow {
     fn from(
@@ -227,6 +265,9 @@ impl<'a> From<EvaluationRowBorrowed<'a>> for EvaluationRow {
             commit_subject,
             attrs_done,
             attrs_total,
+            claim_token,
+            claimed_by,
+            lease_expires_at,
         }: EvaluationRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -252,6 +293,9 @@ impl<'a> From<EvaluationRowBorrowed<'a>> for EvaluationRow {
             commit_subject: commit_subject.map(|v| v.into()),
             attrs_done,
             attrs_total,
+            claim_token,
+            claimed_by: claimed_by.map(|v| v.into()),
+            lease_expires_at,
         }
     }
 }
@@ -799,7 +843,7 @@ where
 pub struct CreateWithKindStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn create_with_kind() -> CreateWithKindStmt {
     CreateWithKindStmt(
-        "INSERT INTO evaluations ( jobset_id, commit_hash, status, trigger_kind, pr_number, pr_head_branch, pr_base_branch, pr_action, started_at, source_scope, source_base_commit ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $3::text = 'running' THEN NOW() END, $9, $10 ) RETURNING *",
+        "INSERT INTO evaluations ( jobset_id, commit_hash, status, trigger_kind, pr_number, pr_head_branch, pr_base_branch, pr_action, started_at, source_scope, source_base_commit, claim_token, claimed_by, lease_expires_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $3::text = 'running' THEN NOW() END, $9, $10, $11, $12, NOW() + make_interval(secs => $13) ) RETURNING *",
         None,
     )
 }
@@ -824,6 +868,7 @@ impl CreateWithKindStmt {
         T6: crate::StringSql,
         T7: crate::StringSql,
         T8: crate::StringSql,
+        T9: crate::StringSql,
     >(
         &'s self,
         client: &'c C,
@@ -837,7 +882,10 @@ impl CreateWithKindStmt {
         pr_action: &'a Option<T6>,
         source_scope: &'a Option<T7>,
         source_base_commit: &'a Option<T8>,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 10> {
+        claim_token: &'a Option<uuid::Uuid>,
+        claimed_by: &'a Option<T9>,
+        lease_secs: &'a Option<f64>,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 13> {
         EvaluationRowQuery {
             client,
             params: [
@@ -851,6 +899,9 @@ impl CreateWithKindStmt {
                 pr_action,
                 source_scope,
                 source_base_commit,
+                claim_token,
+                claimed_by,
+                lease_secs,
             ],
             typed_params: Some([
                 (jobset_id, postgres_types::Type::UUID),
@@ -863,6 +914,9 @@ impl CreateWithKindStmt {
                 (pr_action, postgres_types::Type::TEXT),
                 (source_scope, postgres_types::Type::TEXT),
                 (source_base_commit, postgres_types::Type::VARCHAR),
+                (claim_token, postgres_types::Type::UUID),
+                (claimed_by, postgres_types::Type::TEXT),
+                (lease_secs, postgres_types::Type::FLOAT8),
             ]),
             query: self.0,
             cached: self.1.as_ref(),
@@ -891,6 +945,9 @@ impl CreateWithKindStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -910,21 +967,22 @@ impl<
     T6: crate::StringSql,
     T7: crate::StringSql,
     T8: crate::StringSql,
+    T9: crate::StringSql,
 >
     crate::client::async_::Params<
         'c,
         'a,
         's,
-        CreateWithKindParams<T1, T2, T3, T4, T5, T6, T7, T8>,
-        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 10>,
+        CreateWithKindParams<T1, T2, T3, T4, T5, T6, T7, T8, T9>,
+        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 13>,
         C,
     > for CreateWithKindStmt
 {
     fn params(
         &'s self,
         client: &'c C,
-        params: &'a CreateWithKindParams<T1, T2, T3, T4, T5, T6, T7, T8>,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 10> {
+        params: &'a CreateWithKindParams<T1, T2, T3, T4, T5, T6, T7, T8, T9>,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 13> {
         self.bind(
             client,
             &params.jobset_id,
@@ -937,6 +995,9 @@ impl<
             &params.pr_action,
             &params.source_scope,
             &params.source_base_commit,
+            &params.claim_token,
+            &params.claimed_by,
+            &params.lease_secs,
         )
     }
 }
@@ -988,6 +1049,9 @@ impl GetStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1049,6 +1113,9 @@ impl GetVisibleStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1124,6 +1191,9 @@ impl ListForJobsetStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1200,6 +1270,9 @@ impl ListFilteredWithVisibilityStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1350,6 +1423,9 @@ impl SetHiddenStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1374,14 +1450,14 @@ impl<'c, 'a, 's, C: GenericClient>
         self.bind(client, &params.hidden, &params.id)
     }
 }
-pub struct TryClaimPendingStmt(&'static str, Option<tokio_postgres::Statement>);
-pub fn try_claim_pending() -> TryClaimPendingStmt {
-    TryClaimPendingStmt(
-        "UPDATE evaluations SET status = 'running', started_at = NOW() WHERE id = $1 AND status = 'pending' RETURNING *",
+pub struct TryClaimStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn try_claim() -> TryClaimStmt {
+    TryClaimStmt(
+        "UPDATE evaluations SET status = 'running', started_at = NOW(), error_message = NULL, claim_token = $1, claimed_by = $2, lease_expires_at = NOW() + make_interval(secs => $3) WHERE id = $4 AND ( status = 'pending' OR ( $5 AND status = 'completed' AND NOT EXISTS (SELECT 1 FROM builds WHERE evaluation_id = evaluations.id) ) ) RETURNING *",
         None,
     )
 }
-impl TryClaimPendingStmt {
+impl TryClaimStmt {
     pub async fn prepare<'a, C: GenericClient>(
         mut self,
         client: &'a C,
@@ -1389,15 +1465,31 @@ impl TryClaimPendingStmt {
         self.1 = Some(client.prepare(self.0).await?);
         Ok(self)
     }
-    pub fn bind<'c, 'a, 's, C: GenericClient>(
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
         &'s self,
         client: &'c C,
+        claim_token: &'a uuid::Uuid,
+        claimed_by: &'a T1,
+        lease_secs: &'a f64,
         id: &'a uuid::Uuid,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 1> {
+        allow_empty_completed: &'a bool,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 5> {
         EvaluationRowQuery {
             client,
-            params: [id],
-            typed_params: Some([(id, postgres_types::Type::UUID)]),
+            params: [
+                claim_token,
+                claimed_by,
+                lease_secs,
+                id,
+                allow_empty_completed,
+            ],
+            typed_params: Some([
+                (claim_token, postgres_types::Type::UUID),
+                (claimed_by, postgres_types::Type::TEXT),
+                (lease_secs, postgres_types::Type::FLOAT8),
+                (id, postgres_types::Type::UUID),
+                (allow_empty_completed, postgres_types::Type::BOOL),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor:
@@ -1425,10 +1517,98 @@ impl TryClaimPendingStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
         }
+    }
+}
+impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
+    crate::client::async_::Params<
+        'c,
+        'a,
+        's,
+        TryClaimParams<T1>,
+        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 5>,
+        C,
+    > for TryClaimStmt
+{
+    fn params(
+        &'s self,
+        client: &'c C,
+        params: &'a TryClaimParams<T1>,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 5> {
+        self.bind(
+            client,
+            &params.claim_token,
+            &params.claimed_by,
+            &params.lease_secs,
+            &params.id,
+            &params.allow_empty_completed,
+        )
+    }
+}
+pub struct RenewLeaseStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn renew_lease() -> RenewLeaseStmt {
+    RenewLeaseStmt(
+        "UPDATE evaluations SET lease_expires_at = NOW() + make_interval(secs => $1) WHERE id = $2 AND status = 'running' AND claim_token = $3",
+        None,
+    )
+}
+impl RenewLeaseStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        lease_secs: &'a f64,
+        id: &'a uuid::Uuid,
+        claim_token: &'a uuid::Uuid,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 3]> =
+            Some([
+                (lease_secs, postgres_types::Type::FLOAT8),
+                (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
+            ]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[lease_secs, id, claim_token],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
+    }
+}
+impl<'a, C: GenericClient + Send + Sync>
+    crate::client::async_::Params<
+        'a,
+        'a,
+        'a,
+        RenewLeaseParams,
+        std::pin::Pin<
+            Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+        >,
+        C,
+    > for RenewLeaseStmt
+{
+    fn params(
+        &'a self,
+        client: &'a C,
+        params: &'a RenewLeaseParams,
+    ) -> std::pin::Pin<
+        Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+    > {
+        Box::pin(self.bind(client, &params.lease_secs, &params.id, &params.claim_token))
     }
 }
 pub struct UpdateStatusStmt(&'static str, Option<tokio_postgres::Statement>);
@@ -1488,6 +1668,9 @@ impl UpdateStatusStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1563,6 +1746,9 @@ impl GetLatestStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1572,7 +1758,7 @@ impl GetLatestStmt {
 pub struct SetInputsHashStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn set_inputs_hash() -> SetInputsHashStmt {
     SetInputsHashStmt(
-        "UPDATE evaluations SET inputs_hash = $1 WHERE id = $2",
+        "UPDATE evaluations SET inputs_hash = $1 WHERE id = $2 AND status = 'running' AND claim_token = $3",
         None,
     )
 }
@@ -1589,16 +1775,18 @@ impl SetInputsHashStmt {
         client: &'c C,
         inputs_hash: &'a T1,
         id: &'a uuid::Uuid,
+        claim_token: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 2]> =
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 3]> =
             Some([
                 (inputs_hash, postgres_types::Type::VARCHAR),
                 (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
             ]);
         crate::client::async_::execute(
             client,
             self.0,
-            &[inputs_hash, id],
+            &[inputs_hash, id, claim_token],
             typed_params.as_ref().map(|params| params.as_slice()),
             self.1.as_ref(),
         )
@@ -1624,13 +1812,13 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql>
     ) -> std::pin::Pin<
         Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
     > {
-        Box::pin(self.bind(client, &params.inputs_hash, &params.id))
+        Box::pin(self.bind(client, &params.inputs_hash, &params.id, &params.claim_token))
     }
 }
 pub struct SetCommitSubjectStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn set_commit_subject() -> SetCommitSubjectStmt {
     SetCommitSubjectStmt(
-        "UPDATE evaluations SET commit_subject = $1 WHERE id = $2",
+        "UPDATE evaluations SET commit_subject = $1 WHERE id = $2 AND status = 'running' AND claim_token = $3",
         None,
     )
 }
@@ -1647,16 +1835,18 @@ impl SetCommitSubjectStmt {
         client: &'c C,
         commit_subject: &'a T1,
         id: &'a uuid::Uuid,
+        claim_token: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 2]> =
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 3]> =
             Some([
                 (commit_subject, postgres_types::Type::TEXT),
                 (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
             ]);
         crate::client::async_::execute(
             client,
             self.0,
-            &[commit_subject, id],
+            &[commit_subject, id, claim_token],
             typed_params.as_ref().map(|params| params.as_slice()),
             self.1.as_ref(),
         )
@@ -1682,13 +1872,18 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql>
     ) -> std::pin::Pin<
         Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
     > {
-        Box::pin(self.bind(client, &params.commit_subject, &params.id))
+        Box::pin(self.bind(
+            client,
+            &params.commit_subject,
+            &params.id,
+            &params.claim_token,
+        ))
     }
 }
 pub struct SetProgressStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn set_progress() -> SetProgressStmt {
     SetProgressStmt(
-        "UPDATE evaluations SET attrs_done = $1, attrs_total = $2 WHERE id = $3",
+        "UPDATE evaluations SET attrs_done = $1, attrs_total = $2 WHERE id = $3 AND status = 'running' AND claim_token = $4",
         None,
     )
 }
@@ -1706,17 +1901,19 @@ impl SetProgressStmt {
         attrs_done: &'a Option<i32>,
         attrs_total: &'a Option<i32>,
         id: &'a uuid::Uuid,
+        claim_token: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 3]> =
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 4]> =
             Some([
                 (attrs_done, postgres_types::Type::INT4),
                 (attrs_total, postgres_types::Type::INT4),
                 (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
             ]);
         crate::client::async_::execute(
             client,
             self.0,
-            &[attrs_done, attrs_total, id],
+            &[attrs_done, attrs_total, id, claim_token],
             typed_params.as_ref().map(|params| params.as_slice()),
             self.1.as_ref(),
         )
@@ -1742,7 +1939,13 @@ impl<'a, C: GenericClient + Send + Sync>
     ) -> std::pin::Pin<
         Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
     > {
-        Box::pin(self.bind(client, &params.attrs_done, &params.attrs_total, &params.id))
+        Box::pin(self.bind(
+            client,
+            &params.attrs_done,
+            &params.attrs_total,
+            &params.id,
+            &params.claim_token,
+        ))
     }
 }
 pub struct GetByInputsHashStmt(&'static str, Option<tokio_postgres::Statement>);
@@ -1800,6 +2003,9 @@ impl GetByInputsHashStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -1901,6 +2107,9 @@ impl ListPendingStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2119,6 +2328,9 @@ impl GetByJobsetAndCommitStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2187,7 +2399,7 @@ impl GetBuildContextsStmt {
 pub struct FinishRunningStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn finish_running() -> FinishRunningStmt {
     FinishRunningStmt(
-        "UPDATE evaluations SET status = $1, error_message = $2 WHERE id = $3 AND status = 'running' RETURNING *",
+        "UPDATE evaluations SET status = $1, error_message = $2, claim_token = NULL, lease_expires_at = NULL WHERE id = $3 AND status = 'running' AND claim_token = $4 RETURNING *",
         None,
     )
 }
@@ -2205,14 +2417,16 @@ impl FinishRunningStmt {
         status: &'a T1,
         error_message: &'a Option<T2>,
         id: &'a uuid::Uuid,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 3> {
+        claim_token: &'a uuid::Uuid,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 4> {
         EvaluationRowQuery {
             client,
-            params: [status, error_message, id],
+            params: [status, error_message, id, claim_token],
             typed_params: Some([
                 (status, postgres_types::Type::TEXT),
                 (error_message, postgres_types::Type::TEXT),
                 (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
             ]),
             query: self.0,
             cached: self.1.as_ref(),
@@ -2241,6 +2455,9 @@ impl FinishRunningStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2253,7 +2470,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         'a,
         's,
         FinishRunningParams<T1, T2>,
-        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 3>,
+        EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 4>,
         C,
     > for FinishRunningStmt
 {
@@ -2261,14 +2478,20 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql, T2: crate::StringSql>
         &'s self,
         client: &'c C,
         params: &'a FinishRunningParams<T1, T2>,
-    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 3> {
-        self.bind(client, &params.status, &params.error_message, &params.id)
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 4> {
+        self.bind(
+            client,
+            &params.status,
+            &params.error_message,
+            &params.id,
+            &params.claim_token,
+        )
     }
 }
 pub struct DiscardFilteredRunningStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn discard_filtered_running() -> DiscardFilteredRunningStmt {
     DiscardFilteredRunningStmt(
-        "DELETE FROM evaluations WHERE id = $1 AND status = 'running' AND NOT EXISTS ( SELECT 1 FROM builds WHERE evaluation_id = evaluations.id )",
+        "DELETE FROM evaluations WHERE id = $1 AND status = 'running' AND claim_token = $2 AND NOT EXISTS ( SELECT 1 FROM builds WHERE evaluation_id = evaluations.id )",
         None,
     )
 }
@@ -2284,23 +2507,49 @@ impl DiscardFilteredRunningStmt {
         &'s self,
         client: &'c C,
         id: &'a uuid::Uuid,
+        claim_token: &'a uuid::Uuid,
     ) -> Result<u64, tokio_postgres::Error> {
-        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 1]> =
-            Some([(id, postgres_types::Type::UUID)]);
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 2]> =
+            Some([
+                (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
+            ]);
         crate::client::async_::execute(
             client,
             self.0,
-            &[id],
+            &[id, claim_token],
             typed_params.as_ref().map(|params| params.as_slice()),
             self.1.as_ref(),
         )
         .await
     }
 }
+impl<'a, C: GenericClient + Send + Sync>
+    crate::client::async_::Params<
+        'a,
+        'a,
+        'a,
+        DiscardFilteredRunningParams,
+        std::pin::Pin<
+            Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+        >,
+        C,
+    > for DiscardFilteredRunningStmt
+{
+    fn params(
+        &'a self,
+        client: &'a C,
+        params: &'a DiscardFilteredRunningParams,
+    ) -> std::pin::Pin<
+        Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+    > {
+        Box::pin(self.bind(client, &params.id, &params.claim_token))
+    }
+}
 pub struct CancelStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn cancel() -> CancelStmt {
     CancelStmt(
-        "UPDATE evaluations SET status = 'cancelled', error_message = NULL WHERE id = $1 AND status IN ('pending', 'running') RETURNING *",
+        "UPDATE evaluations SET status = 'cancelled', error_message = NULL, claim_token = NULL, lease_expires_at = NULL WHERE id = $1 AND status IN ('pending', 'running') RETURNING *",
         None,
     )
 }
@@ -2348,6 +2597,9 @@ impl CancelStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2357,7 +2609,7 @@ impl CancelStmt {
 pub struct SweepOrphanedStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn sweep_orphaned() -> SweepOrphanedStmt {
     SweepOrphanedStmt(
-        "UPDATE evaluations SET status = CASE WHEN orphaned_count >= 2 THEN 'failed' ELSE 'pending' END, error_message = CASE WHEN orphaned_count >= 2 THEN 'evaluation orphaned repeatedly, giving up' END, orphaned_count = orphaned_count + 1, started_at = NULL, inputs_hash = NULL, evaluation_time = NOW() WHERE status = 'running' AND COALESCE(started_at, evaluation_time) < NOW() - make_interval(secs => $1) RETURNING *",
+        "UPDATE evaluations SET status = CASE WHEN orphaned_count >= 2 THEN 'failed' ELSE 'pending' END, error_message = CASE WHEN orphaned_count >= 2 THEN 'evaluation orphaned repeatedly, giving up' END, orphaned_count = orphaned_count + 1, started_at = NULL, inputs_hash = NULL, claim_token = NULL, claimed_by = NULL, lease_expires_at = NULL, evaluation_time = NOW() WHERE status = 'running' AND ( (lease_expires_at IS NOT NULL AND lease_expires_at < NOW()) OR ( lease_expires_at IS NULL AND COALESCE(started_at, evaluation_time) < NOW() - make_interval(secs => $1) ) ) RETURNING *",
         None,
     )
 }
@@ -2405,6 +2657,9 @@ impl SweepOrphanedStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2414,7 +2669,7 @@ impl SweepOrphanedStmt {
 pub struct SupersedeSourceEvaluationsStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn supersede_source_evaluations() -> SupersedeSourceEvaluationsStmt {
     SupersedeSourceEvaluationsStmt(
-        "UPDATE evaluations SET status = CASE WHEN status IN ('pending', 'running') THEN 'cancelled' ELSE status END, error_message = CASE WHEN status IN ('pending', 'running') THEN 'superseded by evaluation ' || $1::text ELSE error_message END, superseded_by = $1 WHERE jobset_id = $2 AND id <> $1 AND trigger_kind = 'source_change' AND source_scope = $3 AND (status IN ('pending', 'running') OR EXISTS ( SELECT 1 FROM builds b WHERE b.evaluation_id = evaluations.id AND b.status IN ('pending', 'running') ))",
+        "UPDATE evaluations SET status = CASE WHEN status IN ('pending', 'running') THEN 'cancelled' ELSE status END, error_message = CASE WHEN status IN ('pending', 'running') THEN 'superseded by evaluation ' || $1::text ELSE error_message END, claim_token = CASE WHEN status IN ('pending', 'running') THEN NULL ELSE claim_token END, lease_expires_at = CASE WHEN status IN ('pending', 'running') THEN NULL ELSE lease_expires_at END, superseded_by = $1 WHERE jobset_id = $2 AND id <> $1 AND trigger_kind = 'source_change' AND source_scope = $3 AND (status IN ('pending', 'running') OR EXISTS ( SELECT 1 FROM builds b WHERE b.evaluation_id = evaluations.id AND b.status IN ('pending', 'running') ))",
         None,
     )
 }
@@ -2596,6 +2851,9 @@ impl ListUnfinishedSourceStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2623,7 +2881,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct CancelWithReasonStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn cancel_with_reason() -> CancelWithReasonStmt {
     CancelWithReasonStmt(
-        "UPDATE evaluations SET status = 'cancelled', error_message = $1 WHERE id = $2 AND status IN ('pending', 'running')",
+        "UPDATE evaluations SET status = 'cancelled', error_message = $1, claim_token = NULL, lease_expires_at = NULL WHERE id = $2 AND status IN ('pending', 'running')",
         None,
     )
 }
@@ -2739,7 +2997,7 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql>
 pub struct RestartRequeueStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn restart_requeue() -> RestartRequeueStmt {
     RestartRequeueStmt(
-        "UPDATE evaluations e SET status = 'pending', evaluation_time = NOW(), error_message = NULL, inputs_hash = NULL, started_at = NULL, orphaned_count = 0, superseded_by = NULL, trigger_kind = CASE WHEN e.trigger_kind = 'source_change' THEN 'manual' ELSE e.trigger_kind END, source_scope = NULL, source_base_commit = NULL FROM jobsets j WHERE e.id = $1 AND e.jobset_id = j.id AND (e.status IN ('cancelled', 'failed', 'timed_out') OR (e.status = 'completed' AND EXISTS ( SELECT 1 FROM builds b WHERE b.evaluation_id = e.id AND b.status NOT IN ('pending', 'running', 'succeeded')))) AND (j.state = 'one_shot' OR (j.enabled AND j.state IN ('enabled', 'one_at_a_time'))) RETURNING e.*",
+        "UPDATE evaluations e SET status = 'pending', evaluation_time = NOW(), error_message = NULL, inputs_hash = NULL, started_at = NULL, orphaned_count = 0, superseded_by = NULL, claim_token = NULL, claimed_by = NULL, lease_expires_at = NULL, trigger_kind = CASE WHEN e.trigger_kind = 'source_change' THEN 'manual' ELSE e.trigger_kind END, source_scope = NULL, source_base_commit = NULL FROM jobsets j WHERE e.id = $1 AND e.jobset_id = j.id AND (e.status IN ('cancelled', 'failed', 'timed_out') OR (e.status = 'completed' AND EXISTS ( SELECT 1 FROM builds b WHERE b.evaluation_id = e.id AND b.status NOT IN ('pending', 'running', 'succeeded')))) AND (j.state = 'one_shot' OR (j.enabled AND j.state IN ('enabled', 'one_at_a_time'))) RETURNING e.*",
         None,
     )
 }
@@ -2787,6 +3045,9 @@ impl RestartRequeueStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),
@@ -2924,7 +3185,7 @@ impl RestartForgetVerdictStmt {
 pub struct LockRunningStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn lock_running() -> LockRunningStmt {
     LockRunningStmt(
-        "SELECT id FROM evaluations WHERE id = $1 AND status = 'running' FOR UPDATE",
+        "SELECT id FROM evaluations WHERE id = $1 AND status = 'running' AND claim_token = $2 FOR UPDATE",
         None,
     )
 }
@@ -2940,16 +3201,38 @@ impl LockRunningStmt {
         &'s self,
         client: &'c C,
         id: &'a uuid::Uuid,
-    ) -> UuidUuidQuery<'c, 'a, 's, C, uuid::Uuid, 1> {
+        claim_token: &'a uuid::Uuid,
+    ) -> UuidUuidQuery<'c, 'a, 's, C, uuid::Uuid, 2> {
         UuidUuidQuery {
             client,
-            params: [id],
-            typed_params: Some([(id, postgres_types::Type::UUID)]),
+            params: [id, claim_token],
+            typed_params: Some([
+                (id, postgres_types::Type::UUID),
+                (claim_token, postgres_types::Type::UUID),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |row| Ok(row.try_get(0)?),
             mapper: |it| it,
         }
+    }
+}
+impl<'c, 'a, 's, C: GenericClient>
+    crate::client::async_::Params<
+        'c,
+        'a,
+        's,
+        LockRunningParams,
+        UuidUuidQuery<'c, 'a, 's, C, uuid::Uuid, 2>,
+        C,
+    > for LockRunningStmt
+{
+    fn params(
+        &'s self,
+        client: &'c C,
+        params: &'a LockRunningParams,
+    ) -> UuidUuidQuery<'c, 'a, 's, C, uuid::Uuid, 2> {
+        self.bind(client, &params.id, &params.claim_token)
     }
 }
 pub struct StatusOfStmt(&'static str, Option<tokio_postgres::Statement>);
@@ -3062,6 +3345,9 @@ impl ListPageFilteredStmt {
                         commit_subject: row.try_get(19)?,
                         attrs_done: row.try_get(20)?,
                         attrs_total: row.try_get(21)?,
+                        claim_token: row.try_get(22)?,
+                        claimed_by: row.try_get(23)?,
+                        lease_expires_at: row.try_get(24)?,
                     })
                 },
             mapper: |it| EvaluationRow::from(it),

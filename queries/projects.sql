@@ -1,4 +1,4 @@
---: ProjectRow(description?, cache_url?, allow_runtime_mutation?)
+--: ProjectRow(description?, cache_url?, allow_runtime_mutation?, last_discovered_at?)
 
 --! create (description?, cache_url?) : ProjectRow
 INSERT INTO projects (name, description, repository_url, cache_enabled, cache_url, cache_upstreams)
@@ -62,6 +62,16 @@ WHERE managed_declaratively = true
 SELECT p.*
 FROM projects p
 WHERE NOT EXISTS (SELECT 1 FROM jobsets j WHERE j.project_id = p.id);
+
+--! try_claim_discovery
+UPDATE projects p
+SET last_discovered_at = NOW()
+WHERE p.id = :id
+  AND NOT EXISTS (SELECT 1 FROM jobsets j WHERE j.project_id = p.id)
+  AND (
+    p.last_discovered_at IS NULL
+    OR p.last_discovered_at < NOW() - make_interval(secs => :min_interval_secs)
+  );
 
 --! delete
 DELETE FROM projects WHERE id = :id;

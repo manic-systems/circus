@@ -54,6 +54,27 @@ UPDATE jobsets SET enabled = false WHERE id = :id AND state = 'one_shot';
 --! update_last_checked
 UPDATE jobsets SET last_checked_at = NOW() WHERE id = :id;
 
+--! try_claim_poll
+UPDATE jobsets j
+SET last_checked_at = NOW()
+WHERE j.id = :id
+  AND j.enabled = true
+  AND j.state IN ('enabled', 'one_shot', 'one_at_a_time')
+  AND (
+    j.last_checked_at IS NULL
+    OR j.last_checked_at < NOW() - make_interval(secs => GREATEST(j.check_interval, 1))
+  )
+  AND (
+    j.trigger_mode <> 'interval'
+    OR NOT EXISTS (
+      SELECT 1
+      FROM evaluations e
+      LEFT JOIN builds b ON b.evaluation_id = e.id
+      WHERE e.jobset_id = j.id
+        AND (e.status IN ('pending', 'running') OR b.status IN ('pending', 'running'))
+    )
+  );
+
 --! has_running_builds
 SELECT COUNT(*) FROM builds b JOIN evaluations e ON b.evaluation_id = e.id WHERE e.jobset_id = :jobset_id AND b.status = 'running';
 

@@ -407,6 +407,19 @@ pub async fn mark_one_shot_complete(pool: &PgPool, id: Uuid) -> Result<()> {
   Ok(())
 }
 
+/// Atomically claim a due jobset poll by advancing `last_checked_at`.
+///
+/// Interval jobsets are skipped while an earlier evaluation or build is still
+/// unfinished.
+///
+/// # Errors
+///
+/// Returns error if database update fails.
+pub async fn try_claim_poll(pool: &PgPool, id: Uuid) -> Result<bool> {
+  let client = pool.get().await?;
+  Ok(q::try_claim_poll().bind(&client, &id).await? == 1)
+}
+
 /// Update the `last_checked_at` timestamp for a jobset.
 ///
 /// # Errors

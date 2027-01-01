@@ -90,6 +90,7 @@ const MIGRATIONS: &[Migration] = migrations![
   (61, "0061_nix_store_cache"),
   (62, "0062_notifications_configs_discord"),
   (63, "0063_build_created_notified_at"),
+  (64, "0064_distributed_evaluator"),
 ];
 
 /// Runs all migrations, creating the database first if it doesn't exist.

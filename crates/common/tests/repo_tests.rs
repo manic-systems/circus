@@ -660,24 +660,34 @@ async fn test_interval_evaluations_can_repeat_commit() {
   .expect("create interval jobset");
 
   let commit_hash = format!("abc123{}", uuid::Uuid::new_v4().simple());
-  let first = repo::evaluations::create_interval(&pool, CreateEvaluation {
-    jobset_id:      jobset.id,
-    commit_hash:    commit_hash.clone(),
-    pr_number:      None,
-    pr_head_branch: None,
-    pr_base_branch: None,
-    pr_action:      None,
-  })
+  let first = repo::evaluations::create_interval(
+    &pool,
+    CreateEvaluation {
+      jobset_id:      jobset.id,
+      commit_hash:    commit_hash.clone(),
+      pr_number:      None,
+      pr_head_branch: None,
+      pr_base_branch: None,
+      pr_action:      None,
+    },
+    "eval-test",
+    90.0,
+  )
   .await
   .expect("create first interval evaluation");
-  let second = repo::evaluations::create_interval(&pool, CreateEvaluation {
-    jobset_id:      jobset.id,
-    commit_hash:    commit_hash.clone(),
-    pr_number:      None,
-    pr_head_branch: None,
-    pr_base_branch: None,
-    pr_action:      None,
-  })
+  let second = repo::evaluations::create_interval(
+    &pool,
+    CreateEvaluation {
+      jobset_id:      jobset.id,
+      commit_hash:    commit_hash.clone(),
+      pr_number:      None,
+      pr_head_branch: None,
+      pr_base_branch: None,
+      pr_action:      None,
+    },
+    "eval-test",
+    90.0,
+  )
   .await
   .expect("create second interval evaluation");
 
@@ -750,12 +760,15 @@ async fn test_discarding_filtered_evaluation_preserves_source_head() {
     &pool,
     source_evaluation(jobset.id),
     "branch:main",
+    "eval-test",
+    90.0,
   )
   .await
   .expect("create source evaluation");
+  let claim_token = skipped.claim_token.expect("claim token");
 
   assert!(
-    repo::evaluations::discard_filtered_running(&pool, skipped.id)
+    repo::evaluations::discard_filtered_running(&pool, skipped.id, claim_token)
       .await
       .expect("discard filtered evaluation")
   );
@@ -1356,14 +1369,12 @@ async fn test_cancellation_cannot_interleave_build_persistence() {
   let project = create_test_project(&pool, "cancel-persistence").await;
   let jobset = create_test_jobset(&pool, project.id).await;
   let eval = create_test_eval(&pool, jobset.id).await;
-  repo::evaluations::update_status(
-    &pool,
-    eval.id,
-    EvaluationStatus::Running,
-    None,
-  )
-  .await
-  .expect("start evaluation");
+  let claimed =
+    repo::evaluations::try_claim(&pool, eval.id, "eval-test", 90.0, false)
+      .await
+      .expect("start evaluation")
+      .expect("claimed evaluation");
+  let claim_token = claimed.claim_token.expect("claim token");
 
   let mut tx_client = pool.get().await.expect("get result client");
   let tx = tx_client
@@ -1371,7 +1382,7 @@ async fn test_cancellation_cannot_interleave_build_persistence() {
     .await
     .expect("begin result transaction");
   assert!(
-    repo::evaluations::lock_running(&tx, eval.id)
+    repo::evaluations::lock_running(&tx, eval.id, claim_token)
       .await
       .expect("lock evaluation")
   );
@@ -1397,6 +1408,7 @@ async fn test_cancellation_cannot_interleave_build_persistence() {
     repo::evaluations::finish_running_in_transaction(
       &tx,
       eval.id,
+      claim_token,
       EvaluationStatus::Completed,
       None,
     )
@@ -1427,14 +1439,12 @@ async fn test_cancellation_cannot_interleave_build_persistence() {
   );
 
   let cancelled = create_test_eval(&pool, jobset.id).await;
-  repo::evaluations::update_status(
-    &pool,
-    cancelled.id,
-    EvaluationStatus::Running,
-    None,
-  )
-  .await
-  .expect("start cancelled evaluation");
+  let cancelled_claimed =
+    repo::evaluations::try_claim(&pool, cancelled.id, "eval-test", 90.0, false)
+      .await
+      .expect("start cancelled evaluation")
+      .expect("claimed cancelled evaluation");
+  let cancelled_token = cancelled_claimed.claim_token.expect("claim token");
   assert!(
     repo::evaluations::cancel(&pool, cancelled.id)
       .await
@@ -1447,9 +1457,13 @@ async fn test_cancellation_cannot_interleave_build_persistence() {
     .await
     .expect("begin cancelled transaction");
   assert!(
-    !repo::evaluations::lock_running(&cancelled_tx, cancelled.id)
-      .await
-      .expect("check cancelled evaluation")
+    !repo::evaluations::lock_running(
+      &cancelled_tx,
+      cancelled.id,
+      cancelled_token
+    )
+    .await
+    .expect("check cancelled evaluation")
   );
   assert_eq!(
     repo::builds::count_filtered(
@@ -3765,4 +3779,126 @@ async fn test_claim_unnotified_created_handles_top_level_and_adopted_deps() {
     (dep.id, "lib", BuildStatus::Succeeded)
   );
   let _ = repo::projects::delete(&pool, project.id).await;
+}
+
+#[tokio::test]
+async fn test_distributed_eval_leases_fencing_and_poll_claims() {
+  use repo::{evaluations as ev, jobsets, projects};
+  let Some(pool) = get_pool().await else { return };
+  let p = create_test_project(&pool, "dist-eval").await;
+
+  assert!(
+    projects::try_claim_discovery(&pool, p.id, 60.0)
+      .await
+      .unwrap()
+  );
+  assert!(
+    !projects::try_claim_discovery(&pool, p.id, 60.0)
+      .await
+      .unwrap()
+  );
+
+  let base = create_test_jobset(&pool, p.id).await;
+  let js = jobsets::update(&pool, base.id, UpdateJobset {
+    check_interval: Some(60),
+    trigger_mode: Some(JobsetTriggerMode::Interval),
+    path_filters: None,
+    ..Default::default()
+  })
+  .await
+  .unwrap();
+
+  let (c1, c2) = tokio::join!(
+    jobsets::try_claim_poll(&pool, js.id),
+    jobsets::try_claim_poll(&pool, js.id),
+  );
+  assert_eq!(usize::from(c1.unwrap()) + usize::from(c2.unwrap()), 1);
+
+  let id = create_test_eval(&pool, js.id).await.id;
+  let c = pool.get().await.unwrap();
+  c.execute(
+    "UPDATE jobsets SET last_checked_at = NOW() - INTERVAL '1 hour' WHERE id \
+     = $1",
+    &[&js.id],
+  )
+  .await
+  .unwrap();
+  assert!(!jobsets::try_claim_poll(&pool, js.id).await.unwrap());
+
+  let (a, b) = tokio::join!(
+    ev::try_claim(&pool, id, "eval-a", 90.0, false),
+    ev::try_claim(&pool, id, "eval-b", 90.0, false),
+  );
+  let winners = [a.unwrap(), b.unwrap()]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+  assert_eq!(winners.len(), 1);
+  let t1 = winners[0].claim_token.unwrap();
+  assert!(winners[0].claimed_by.is_some());
+
+  let bad = uuid::Uuid::new_v4();
+  assert!(!ev::renew_lease(&pool, id, bad, 90.0).await.unwrap());
+  assert!(!ev::set_inputs_hash(&pool, id, bad, "bad").await.unwrap());
+  assert!(!ev::set_commit_subject(&pool, id, bad, "bad").await.unwrap());
+  assert!(
+    !ev::set_progress(&pool, id, bad, Some(1), Some(2))
+      .await
+      .unwrap()
+  );
+  let stale_fin =
+    ev::finish_running(&pool, id, bad, EvaluationStatus::Failed, Some("s"))
+      .await
+      .unwrap();
+  assert!(stale_fin.is_none());
+  assert!(!ev::discard_filtered_running(&pool, id, bad).await.unwrap());
+  assert!(ev::renew_lease(&pool, id, t1, 90.0).await.unwrap());
+  assert!(ev::set_inputs_hash(&pool, id, t1, "good").await.unwrap());
+
+  c.execute(
+    "UPDATE evaluations SET lease_expires_at = NOW() - INTERVAL '5 seconds' \
+     WHERE id = $1",
+    &[&id],
+  )
+  .await
+  .unwrap();
+  drop(c);
+  let swept = ev::sweep_orphaned(&pool, 86400.0).await.unwrap();
+  assert!(
+    swept
+      .iter()
+      .any(|e| e.id == id && e.status == EvaluationStatus::Pending)
+  );
+
+  let t2 = ev::try_claim(&pool, id, "eval-c", 90.0, false)
+    .await
+    .unwrap()
+    .unwrap()
+    .claim_token
+    .unwrap();
+  assert_ne!(t1, t2);
+
+  let mut c = pool.get().await.unwrap();
+  let tx = c.transaction().await.unwrap();
+  assert!(!ev::lock_running(&tx, id, t1).await.unwrap());
+  assert!(ev::lock_running(&tx, id, t2).await.unwrap());
+  assert!(
+    ev::finish_running_in_transaction(
+      &tx,
+      id,
+      t2,
+      EvaluationStatus::Completed,
+      None
+    )
+    .await
+    .unwrap()
+  );
+  tx.commit().await.unwrap();
+
+  let (e1, e2) = tokio::join!(
+    ev::try_claim(&pool, id, "eval-a", 90.0, true),
+    ev::try_claim(&pool, id, "eval-b", 90.0, true),
+  );
+  assert_eq!([e1.unwrap(), e2.unwrap()].into_iter().flatten().count(), 1);
+  let _ = projects::delete(&pool, p.id).await;
 }

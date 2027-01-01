@@ -358,6 +358,13 @@ pub struct EvaluatorConfig {
   /// `"auto"` keeps what connected agents advertise, and [`None`] keeps
   /// everything.
   pub systems: Option<EvaluatorSystems>,
+
+  /// Identity recorded on claimed evaluations. Defaults to the host name.
+  pub name: Option<String>,
+
+  /// Directory under `/nix/var/nix/gcroots` for temporary derivation GC roots
+  /// held while an evaluation is in progress.
+  pub gc_roots_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1097,6 +1104,8 @@ impl Default for EvaluatorConfig {
       eval_workers:         4,
       memory_limit_mb:      None,
       systems:              None,
+      name:                 None,
+      gc_roots_dir:         None,
     }
   }
 }

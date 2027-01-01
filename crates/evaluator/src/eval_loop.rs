@@ -33,7 +33,7 @@ use tokio::{
   sync::{Notify, mpsc, watch},
   time::Instant,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use tracing::info;
 use uuid::Uuid;
 
@@ -49,6 +49,127 @@ use crate::{
 const BATCH_MIN_JOBS: usize = 256;
 const BATCH_MAX_JOBS: usize = 4096;
 const BATCH_WINDOW: Duration = Duration::from_secs(5);
+const EVAL_LEASE_TTL: Duration = Duration::from_secs(90);
+const EVAL_LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(20);
+
+fn resolve_evaluator_name(configured: Option<&str>) -> String {
+  if let Some(name) = configured {
+    return name.trim().to_owned();
+  }
+  std::fs::read_to_string("/proc/sys/kernel/hostname")
+    .ok()
+    .or_else(|| std::env::var("HOSTNAME").ok())
+    .map(|name| name.trim().to_owned())
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| "evaluator".to_owned())
+}
+
+struct EvalLease {
+  cancel: CancellationToken,
+  _task:  AbortOnDropHandle<()>,
+}
+
+impl EvalLease {
+  fn start(pool: PgPool, eval_id: Uuid, claim_token: Uuid) -> Self {
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let task = AbortOnDropHandle::new(tokio::spawn(async move {
+      let mut deadline = Instant::now() + EVAL_LEASE_TTL;
+      loop {
+        let next = (Instant::now() + EVAL_LEASE_RENEW_INTERVAL).min(deadline);
+        tokio::select! {
+          biased;
+          () = task_cancel.cancelled() => return,
+          () = tokio::time::sleep_until(next) => {},
+        }
+        let started = Instant::now();
+        if started >= deadline {
+          tracing::warn!(%eval_id, "Evaluation lease expired during database outage, stopping local work");
+          task_cancel.cancel();
+          return;
+        }
+        let renewed = tokio::select! {
+          biased;
+          () = task_cancel.cancelled() => return,
+          res = tokio::time::timeout_at(
+            deadline,
+            repo::evaluations::renew_lease(
+              &pool,
+              eval_id,
+              claim_token,
+              EVAL_LEASE_TTL.as_secs_f64(),
+            ),
+          ) => res,
+        };
+        match renewed {
+          Ok(Ok(true)) => deadline = started + EVAL_LEASE_TTL,
+          Ok(Ok(false)) => {
+            tracing::warn!(%eval_id, "Evaluation lease lost or cancelled, stopping local work");
+            task_cancel.cancel();
+            return;
+          },
+          Ok(Err(error)) => {
+            tracing::warn!(%eval_id, "Failed to renew evaluation lease: {error}");
+            if Instant::now() >= deadline {
+              tracing::warn!(%eval_id, "Evaluation lease expired during database outage, stopping local work");
+              task_cancel.cancel();
+              return;
+            }
+          },
+          Err(_) => {
+            tracing::warn!(%eval_id, "Evaluation lease expired during database outage, stopping local work");
+            task_cancel.cancel();
+            return;
+          },
+        }
+      }
+    }));
+    Self {
+      cancel,
+      _task: task,
+    }
+  }
+}
+
+impl Drop for EvalLease {
+  fn drop(&mut self) {
+    self.cancel.cancel();
+  }
+}
+
+async fn with_eval_lease<T, F>(
+  pool: &PgPool,
+  eval_id: Uuid,
+  claim_token: Option<Uuid>,
+  body: impl FnOnce(Uuid, CancellationToken) -> F,
+) -> misstep::Result<(T, bool)>
+where
+  F: std::future::Future<Output = misstep::Result<T>>,
+{
+  let claim_token = claim_token.ok_or_else(|| {
+    misstep::report!("claimed evaluation {eval_id} missing claim_token")
+  })?;
+  let lease = EvalLease::start(pool.clone(), eval_id, claim_token);
+  let result = body(claim_token, lease.cancel.clone()).await;
+  let cancelled = lease.cancel.is_cancelled();
+  if let Err(error) = &result
+    && !cancelled
+  {
+    let msg = error.to_string();
+    if let Err(e) = repo::evaluations::finish_running(
+      pool,
+      eval_id,
+      claim_token,
+      EvaluationStatus::Failed,
+      Some(&msg),
+    )
+    .await
+    {
+      tracing::warn!(%eval_id, "Failed to record evaluation failure status: {e}");
+    }
+  }
+  result.map(|value| (value, cancelled))
+}
 
 /// Main evaluator loop. Polls jobsets and runs nix evaluations.
 ///
@@ -60,10 +181,16 @@ pub async fn run(
   config: EvaluatorConfig,
   wakeup: Arc<Notify>,
 ) -> misstep::Result<()> {
+  let evaluator_name = resolve_evaluator_name(config.name.as_deref());
+  if let Some(root) = config.gc_roots_dir.as_deref() {
+    crate::gc_roots::cleanup_stale(root, &evaluator_name);
+  }
   let poll_interval = Duration::from_secs(config.poll_interval);
   let ctx = EvalContext {
-    pool:        &pool,
-    config:      &config,
+    pool: &pool,
+    config: &config,
+    evaluator_name: &evaluator_name,
+    poll_interval,
     nix_timeout: Duration::from_secs(config.nix_timeout),
     git_timeout: Duration::from_secs(config.git_timeout),
   };
@@ -115,10 +242,12 @@ pub async fn run(
 
 #[derive(Clone, Copy)]
 struct EvalContext<'a> {
-  pool:        &'a PgPool,
-  config:      &'a EvaluatorConfig,
-  nix_timeout: Duration,
-  git_timeout: Duration,
+  pool:           &'a PgPool,
+  config:         &'a EvaluatorConfig,
+  evaluator_name: &'a str,
+  poll_interval:  Duration,
+  nix_timeout:    Duration,
+  git_timeout:    Duration,
 }
 
 enum Work {
@@ -207,15 +336,33 @@ async fn dispatch(
     } else {
       let msg = "jobset trigger_mode is interval; source/manual pending \
                  evaluations are disabled";
-      if let Err(e) = repo::evaluations::update_status(
+      let res = repo::evaluations::try_claim(
         pool,
         eval.id,
-        EvaluationStatus::Failed,
-        Some(msg),
+        ctx.evaluator_name,
+        EVAL_LEASE_TTL.as_secs_f64(),
+        false,
       )
-      .await
-      {
-        tracing::warn!(eval_id = %eval.id, "Failed to reject pending evaluation: {e}");
+      .await;
+      match res {
+        Ok(Some(claimed)) => {
+          if let Some(tok) = claimed.claim_token
+            && let Err(e) = repo::evaluations::finish_running(
+              pool,
+              claimed.id,
+              tok,
+              EvaluationStatus::Failed,
+              Some(msg),
+            )
+            .await
+          {
+            tracing::warn!(eval_id = %eval.id, "Failed to reject pending evaluation: {e}");
+          }
+        },
+        Ok(None) => {},
+        Err(e) => {
+          tracing::warn!(eval_id = %eval.id, "Failed to reject pending evaluation: {e}");
+        },
       }
     }
   }
@@ -285,67 +432,34 @@ async fn run_group(ctx: EvalContext<'_>, group: Vec<Work>) -> (String, bool) {
 async fn run_work(ctx: &EvalContext<'_>, item: Work) -> bool {
   match item {
     Work::Pending(eval, jobset) => {
-      let Err(e) = evaluate_pending_eval(
-        ctx.pool,
-        &eval,
-        &jobset,
-        ctx.config,
-        ctx.nix_timeout,
-        ctx.git_timeout,
-      )
-      .await
-      else {
-        return false;
-      };
-
-      tracing::error!(
+      if let Err(e) = evaluate_pending_eval(ctx, &eval, &jobset).await {
+        tracing::error!(
           jobset_id = %jobset.id,
           jobset_name = %jobset.name,
           eval_id = %eval.id,
           commit = %eval.commit_hash,
           "Failed to process pending evaluation: {e}"
-      );
-
-      let msg = e.to_string();
-      if let Err(mark_err) = repo::evaluations::finish_running(
-        ctx.pool,
-        eval.id,
-        EvaluationStatus::Failed,
-        Some(&msg),
-      )
-      .await
-      {
-        tracing::warn!(
-          eval_id = %eval.id,
-          "Failed to record evaluation failure status: {mark_err}"
         );
+        warn_on_disk_pressure(&e.to_string());
       }
-
-      warn_on_disk_pressure(&msg);
       false
     },
     Work::Poll(jobset) => {
-      if let Err(e) = evaluate_jobset(
-        ctx.pool,
-        &jobset,
-        ctx.config,
-        ctx.nix_timeout,
-        ctx.git_timeout,
-      )
-      .await
-      {
-        tracing::error!(
+      match evaluate_jobset(ctx, &jobset).await {
+        Ok(claimed) => !claimed,
+        Err(e) => {
+          tracing::error!(
             jobset_id = %jobset.id,
             jobset_name = %jobset.name,
             "Failed to evaluate jobset: {e}"
-        );
-        warn_on_disk_pressure(&e.to_string());
-        return true;
+          );
+          warn_on_disk_pressure(&e.to_string());
+          true
+        },
       }
-      false
     },
     Work::Discover(project) => {
-      discover_project(ctx.pool, ctx.config, ctx.git_timeout, &project).await;
+      discover_project(ctx, &project).await;
       true
     },
   }
@@ -554,24 +668,48 @@ fn warn_on_disk_pressure(msg: &str) {
 /// check on the inputs hash; if it wasn't, the branch poll still needs
 /// to fire on its own cadence.
 async fn evaluate_pending_eval(
-  pool: &PgPool,
+  ctx: &EvalContext<'_>,
   eval: &Evaluation,
   jobset: &ActiveJobset,
-  config: &EvaluatorConfig,
-  nix_timeout: Duration,
-  git_timeout: Duration,
 ) -> misstep::Result<()> {
-  // Claim the row atomically. If the row is no longer pending another
-  // wakeup already handled it; bail out without doing the git fetch.
-  let Some(claimed) =
-    repo::evaluations::try_claim_pending(pool, eval.id).await?
+  let Some(claimed) = repo::evaluations::try_claim(
+    ctx.pool,
+    eval.id,
+    ctx.evaluator_name,
+    EVAL_LEASE_TTL.as_secs_f64(),
+    false,
+  )
+  .await?
   else {
-    tracing::debug!(
-      eval_id = %eval.id,
-      "Pending evaluation already claimed, skipping"
-    );
+    tracing::debug!(eval_id = %eval.id, "Pending evaluation already claimed, skipping");
     return Ok(());
   };
+
+  with_eval_lease(
+    ctx.pool,
+    claimed.id,
+    claimed.claim_token,
+    |claim_token, cancel| {
+      async move {
+        run_claimed_pending_eval(ctx, &claimed, claim_token, &cancel, jobset)
+          .await
+      }
+    },
+  )
+  .await?;
+  Ok(())
+}
+
+async fn run_claimed_pending_eval(
+  ctx: &EvalContext<'_>,
+  claimed: &Evaluation,
+  claim_token: Uuid,
+  lease_cancel: &CancellationToken,
+  jobset: &ActiveJobset,
+) -> misstep::Result<()> {
+  let pool = ctx.pool;
+  let config = ctx.config;
+  let git_timeout = ctx.git_timeout;
 
   tracing::info!(
       jobset = %jobset.name,
@@ -596,25 +734,37 @@ async fn evaluate_pending_eval(
     .as_deref()
     .and_then(|branch| branch.parse::<ChangeRef>().ok());
 
-  let repo_path = tokio::time::timeout(
-    git_timeout,
-    tokio::task::spawn_blocking(move || {
-      crate::git::fetch_and_checkout_commit(
-        &url,
-        &work_dir,
-        &project_name,
-        &target_commit,
-        pull.as_ref(),
-        change_ref,
-      )
-    }),
-  )
-  .await
-  .map_err(|_| {
-    misstep::report!("Git operation timed out after {git_timeout:?}")
-  })???;
+  let interrupt = Arc::new(AtomicBool::new(false));
+  let task_interrupt = Arc::clone(&interrupt);
+  let mut handle = tokio::task::spawn_blocking(move || {
+    crate::git::fetch_and_checkout_commit(
+      &url,
+      &work_dir,
+      &project_name,
+      &target_commit,
+      pull.as_ref(),
+      change_ref,
+      &task_interrupt,
+    )
+  });
+  let repo_path = tokio::select! {
+    () = lease_cancel.cancelled() => {
+      interrupt.store(true, Ordering::Relaxed);
+      let _ = handle.await;
+      tracing::info!(eval_id = %claimed.id, "Evaluation lease lost during checkout");
+      return Ok(());
+    },
+    () = tokio::time::sleep(git_timeout) => {
+      interrupt.store(true, Ordering::Relaxed);
+      let _ = handle.await;
+      return Err(misstep::report!("Git operation timed out after {git_timeout:?}"));
+    },
+    res = &mut handle => res??,
+  };
 
-  if repo::evaluations::is_cancelled(pool, claimed.id).await? {
+  if lease_cancel.is_cancelled()
+    || repo::evaluations::is_cancelled(pool, claimed.id).await?
+  {
     tracing::info!(eval_id = %claimed.id, "Evaluation cancelled during checkout");
     return Ok(());
   }
@@ -624,32 +774,44 @@ async fn evaluate_pending_eval(
     .unwrap_or_default();
   let inputs_hash = compute_inputs_hash(&claimed.commit_hash, &inputs);
 
-  if let Err(e) =
-    repo::evaluations::set_inputs_hash(pool, claimed.id, &inputs_hash).await
+  if let Err(e) = repo::evaluations::set_inputs_hash(
+    pool,
+    claimed.id,
+    claim_token,
+    &inputs_hash,
+  )
+  .await
   {
     tracing::warn!(eval_id = %claimed.id, "Failed to set inputs hash: {e}");
+  }
+
+  if lease_cancel.is_cancelled() {
+    return Ok(());
   }
 
   sync_repo_declarative_config_for_evaluation(
     pool,
     &repo_path,
     jobset.project_id,
-    &claimed,
+    claimed,
   )
   .await;
 
   let evaluated = run_path_filtered_evaluation(
-    pool,
+    ctx,
     jobset,
-    &claimed,
+    claimed,
+    claim_token,
+    lease_cancel,
     &repo_path,
     &inputs,
-    config,
-    nix_timeout,
   )
   .await?;
 
-  if evaluated && jobset.state == JobsetState::OneShot {
+  if evaluated
+    && !lease_cancel.is_cancelled()
+    && jobset.state == JobsetState::OneShot
+  {
     tracing::info!(
       jobset = %jobset.name,
       "One-shot evaluation complete, disabling jobset"
@@ -694,31 +856,32 @@ fn log_disk_space(work_dir: &std::path::Path, jobset_name: &str) {
 }
 
 async fn run_path_filtered_evaluation(
-  pool: &PgPool,
+  ctx: &EvalContext<'_>,
   jobset: &ActiveJobset,
   eval: &Evaluation,
+  claim_token: Uuid,
+  lease_cancel: &CancellationToken,
   repo_path: &std::path::Path,
   inputs: &[JobsetInput],
-  config: &EvaluatorConfig,
-  nix_timeout: Duration,
 ) -> misstep::Result<bool> {
-  record_commit_subject(pool, repo_path, eval).await;
+  record_commit_subject(ctx.pool, repo_path, eval, claim_token).await;
 
   if crate::path_filter::should_evaluate(repo_path, eval, jobset).await {
-    run_nix_and_record_builds(
-      pool,
+    return run_nix_and_record_builds(
+      ctx,
       jobset,
       eval,
+      claim_token,
+      lease_cancel,
       repo_path,
       inputs,
-      config,
-      nix_timeout,
     )
-    .await?;
-    return Ok(true);
+    .await;
   }
 
-  if repo::evaluations::discard_filtered_running(pool, eval.id).await? {
+  if repo::evaluations::discard_filtered_running(ctx.pool, eval.id, claim_token)
+    .await?
+  {
     tracing::info!(
       eval_id = %eval.id,
       jobset = %jobset.name,
@@ -733,6 +896,7 @@ async fn record_commit_subject(
   pool: &PgPool,
   repo_path: &std::path::Path,
   eval: &Evaluation,
+  claim_token: Uuid,
 ) {
   let repo_path = repo_path.to_owned();
   let commit = eval.commit_hash.clone();
@@ -753,41 +917,55 @@ async fn record_commit_subject(
   };
 
   if let Err(error) =
-    repo::evaluations::set_commit_subject(pool, eval.id, &subject).await
+    repo::evaluations::set_commit_subject(pool, eval.id, claim_token, &subject)
+      .await
   {
     tracing::warn!(eval_id = %eval.id, "Failed to set commit subject: {error}");
   }
 }
 
 /// Shared back-half: invoke nix, persist builds, and mark the eval row
-/// Completed or Failed. Used by both the branch-tip path (`evaluate_jobset`)
-/// and the push-driven path (`evaluate_pending_eval`).
+/// Completed or Failed. Returns `true` only when the evaluation completed
+/// while this evaluator still held the lease.
 async fn run_nix_and_record_builds(
-  pool: &PgPool,
+  ctx: &EvalContext<'_>,
   jobset: &ActiveJobset,
   eval: &Evaluation,
+  claim_token: Uuid,
+  lease_cancel: &CancellationToken,
   repo_path: &std::path::Path,
   inputs: &[JobsetInput],
-  config: &EvaluatorConfig,
-  nix_timeout: Duration,
-) -> misstep::Result<()> {
+) -> misstep::Result<bool> {
+  let pool = ctx.pool;
+  let config = ctx.config;
   let max_eval_time = config.max_eval_time.map(Duration::from_secs);
-  let nix_timeout = max_eval_time.map_or(nix_timeout, |limit| {
+  let nix_timeout = max_eval_time.map_or(ctx.nix_timeout, |limit| {
     let elapsed =
       Duration::try_from(Timestamp::now().duration_since(eval.evaluation_time))
         .unwrap_or_default();
-    limit.saturating_sub(elapsed).min(nix_timeout)
+    limit.saturating_sub(elapsed).min(ctx.nix_timeout)
   });
   if max_eval_time.is_some_and(|_| nix_timeout.is_zero()) {
     repo::evaluations::finish_running(
       pool,
       eval.id,
+      claim_token,
       EvaluationStatus::TimedOut,
       Some("Evaluation exceeded max_eval_time"),
     )
     .await?;
-    return Ok(());
+    return Ok(false);
   }
+
+  let eval_roots = config
+    .gc_roots_dir
+    .as_deref()
+    .map(|root| {
+      crate::gc_roots::EvalRoots::create(root, ctx.evaluator_name, eval.id)
+    })
+    .transpose()
+    .context("creating evaluation GC roots directory")?;
+  let gc_roots_dir = eval_roots.as_ref().map(crate::gc_roots::EvalRoots::dir);
 
   let allowed_systems = circus_common::systems::restrict_to_jobset(
     circus_common::systems::resolve_allowed_systems(pool, config).await,
@@ -796,12 +974,13 @@ async fn run_nix_and_record_builds(
   let mut stream = BuildStream::open(
     pool,
     eval.id,
+    claim_token,
     MemoryLimit::from(config),
     allowed_systems.as_ref(),
   )
   .await?;
 
-  let cancel = CancellationToken::new();
+  let cancel = lease_cancel.child_token();
   let watcher = tokio::spawn(watch_evaluation_cancellation(
     pool.clone(),
     eval.id,
@@ -841,6 +1020,7 @@ async fn run_nix_and_record_builds(
         &progress_tx,
         &jobs_tx,
         None,
+        gc_roots_dir,
       )
       .await;
       drop(jobs_tx);
@@ -848,7 +1028,7 @@ async fn run_nix_and_record_builds(
       result
     },
     watch_branch_history(pool, jobset, eval, config, &cancel),
-    record_progress(pool, eval.id, progress_rx, &cancel),
+    record_progress(pool, eval.id, claim_token, progress_rx, &cancel),
     stream_builds(&mut stream, jobs_rx, &cancel),
   );
   if let Err(error) = watcher.await {
@@ -857,9 +1037,10 @@ async fn run_nix_and_record_builds(
 
   if !streamed? {
     tracing::info!(eval_id = %eval.id, "Evaluation was cancelled");
-    return Ok(());
+    return Ok(false);
   }
 
+  let mut completed = false;
   match result {
     Ok(eval_result) => {
       tracing::info!(
@@ -871,8 +1052,9 @@ async fn run_nix_and_record_builds(
 
       if stream.complete().await?.is_none() {
         tracing::info!(eval_id = %eval.id, "Evaluation was cancelled");
-        return Ok(());
+        return Ok(false);
       }
+      completed = true;
 
       if let Some(schedules) = &eval_result.schedules
         && evaluation_allows_declarative_sync(eval)
@@ -889,6 +1071,10 @@ async fn run_nix_and_record_builds(
       }
     },
     Err(e) => {
+      if lease_cancel.is_cancelled() {
+        tracing::info!(eval_id = %eval.id, "Evaluation stopped after lease loss");
+        return Ok(false);
+      }
       let msg = e.to_string();
       tracing::error!(jobset = %jobset.name, "Evaluation failed: {msg}");
       let status = if max_eval_time.is_some_and(|limit| {
@@ -901,12 +1087,19 @@ async fn run_nix_and_record_builds(
       } else {
         EvaluationStatus::Failed
       };
-      repo::evaluations::finish_running(pool, eval.id, status, Some(&msg))
-        .await?;
+      repo::evaluations::finish_running(
+        pool,
+        eval.id,
+        claim_token,
+        status,
+        Some(&msg),
+      )
+      .await?;
     },
   }
 
-  Ok(())
+  drop(eval_roots);
+  Ok(completed)
 }
 
 /// Feed discovered jobs to `stream` in batches until evaluation ends.
@@ -984,11 +1177,18 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
 async fn record_progress(
   pool: &PgPool,
   evaluation_id: Uuid,
+  claim_token: Uuid,
   mut progress: watch::Receiver<EvalProgress>,
   cancel: &CancellationToken,
 ) {
-  if let Err(error) =
-    repo::evaluations::set_progress(pool, evaluation_id, None, None).await
+  if let Err(error) = repo::evaluations::set_progress(
+    pool,
+    evaluation_id,
+    claim_token,
+    None,
+    None,
+  )
+  .await
   {
     tracing::warn!(%evaluation_id, "Failed to clear evaluation progress: {error}");
   }
@@ -1004,6 +1204,7 @@ async fn record_progress(
       if let Err(error) = repo::evaluations::set_progress(
         pool,
         evaluation_id,
+        claim_token,
         i32::try_from(done).ok(),
         i32::try_from(total).ok(),
       )
@@ -1190,19 +1391,42 @@ async fn cancel_rewritten_evaluations(
   }
 }
 
-async fn evaluate_matching_refs(
+fn start_interval_poll_keepalive(
   pool: &PgPool,
   jobset: &ActiveJobset,
-  config: &EvaluatorConfig,
-  nix_timeout: Duration,
-  git_timeout: Duration,
+) -> Option<AbortOnDropHandle<()>> {
+  (jobset.trigger_mode == JobsetTriggerMode::Interval).then(|| {
+    let (pool, jobset_id) = (pool.clone(), jobset.id);
+    let check_ms = u64::try_from(jobset.check_interval)
+      .unwrap_or(60)
+      .saturating_mul(1000);
+    let step = Duration::from_millis((check_ms / 2).max(500));
+    AbortOnDropHandle::new(tokio::spawn(async move {
+      let mut ticker = tokio::time::interval(step);
+      ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+      ticker.tick().await;
+      loop {
+        ticker.tick().await;
+        let _ = repo::jobsets::update_last_checked(&pool, jobset_id).await;
+      }
+    }))
+  })
+}
+
+async fn evaluate_matching_refs(
+  ctx: &EvalContext<'_>,
+  jobset: &ActiveJobset,
 ) -> misstep::Result<()> {
+  let pool = ctx.pool;
+  let config = ctx.config;
+  let git_timeout = ctx.git_timeout;
   let branch_pattern = jobset.branch_pattern.clone();
   let tag_pattern = jobset.tag_pattern.clone();
   let discover_url = jobset.repository_url.clone();
   let discover_work_dir = config.work_dir.clone();
   let discover_project_name = jobset.project_name.clone();
-  let mut refs = tokio::time::timeout(
+  let poll_keepalive = start_interval_poll_keepalive(pool, jobset);
+  let refs_res = tokio::time::timeout(
     git_timeout,
     tokio::task::spawn_blocking(move || {
       crate::git::list_matching_refs(
@@ -1214,8 +1438,9 @@ async fn evaluate_matching_refs(
       )
     }),
   )
-  .await
-  .map_err(|_| {
+  .await;
+  drop(poll_keepalive);
+  let mut refs = refs_res.map_err(|_| {
     misstep::report!("Git operation timed out after {git_timeout:?}")
   })???;
 
@@ -1268,15 +1493,7 @@ async fn evaluate_matching_refs(
     .await
     {
       Ok(eval) => {
-        evaluate_pending_eval(
-          pool,
-          &eval,
-          jobset,
-          config,
-          nix_timeout,
-          git_timeout,
-        )
-        .await?;
+        evaluate_pending_eval(ctx, &eval, jobset).await?;
       },
       Err(CiError::Conflict(_)) => {
         tracing::debug!(
@@ -1298,18 +1515,28 @@ fn single_ref_scope(jobset: &ActiveJobset) -> String {
 }
 
 async fn create_or_claim_evaluation(
-  pool: &PgPool,
+  ctx: &EvalContext<'_>,
   jobset: &ActiveJobset,
   commit_hash: &str,
   create_eval: CreateEvaluation,
 ) -> misstep::Result<Option<Evaluation>> {
+  let pool = ctx.pool;
+  let lease_secs = EVAL_LEASE_TTL.as_secs_f64();
   let result = if jobset.trigger_mode == JobsetTriggerMode::Interval {
-    repo::evaluations::create_interval(pool, create_eval).await
+    repo::evaluations::create_interval(
+      pool,
+      create_eval,
+      ctx.evaluator_name,
+      lease_secs,
+    )
+    .await
   } else {
     repo::evaluations::create_running_source_change(
       pool,
       create_eval,
       &single_ref_scope(jobset),
+      ctx.evaluator_name,
+      lease_secs,
     )
     .await
   };
@@ -1336,7 +1563,9 @@ async fn create_or_claim_evaluation(
         )
       })?;
 
-      match claim_existing(pool, existing).await? {
+      match claim_existing(pool, existing, ctx.evaluator_name, lease_secs)
+        .await?
+      {
         ExistingEvaluationClaim::Claimed(eval) => Ok(Some(*eval)),
         ExistingEvaluationClaim::Completed { build_count } => {
           info!(
@@ -1391,17 +1620,18 @@ async fn create_or_claim_evaluation(
 }
 
 async fn evaluate_single_ref(
-  pool: &PgPool,
+  ctx: &EvalContext<'_>,
   jobset: &ActiveJobset,
-  config: &EvaluatorConfig,
-  nix_timeout: Duration,
-  git_timeout: Duration,
 ) -> misstep::Result<()> {
+  let pool = ctx.pool;
+  let config = ctx.config;
+  let git_timeout = ctx.git_timeout;
   let url = jobset.repository_url.clone();
   let work_dir = config.work_dir.clone();
   let project_name = jobset.project_name.clone();
   let branch = jobset.branch.clone();
-  let (repo_path, commit_hash) = tokio::time::timeout(
+  let poll_keepalive = start_interval_poll_keepalive(pool, jobset);
+  let fetch_res = tokio::time::timeout(
     git_timeout,
     tokio::task::spawn_blocking(move || {
       crate::git::clone_or_fetch(
@@ -1412,8 +1642,9 @@ async fn evaluate_single_ref(
       )
     }),
   )
-  .await
-  .map_err(|_| {
+  .await;
+  drop(poll_keepalive);
+  let (repo_path, commit_hash) = fetch_res.map_err(|_| {
     misstep::report!("Git operation timed out after {git_timeout:?}")
   })???;
 
@@ -1456,7 +1687,7 @@ async fn evaluate_single_ref(
     "Starting evaluation"
   );
   let Some(eval) =
-    create_or_claim_evaluation(pool, jobset, &commit_hash, CreateEvaluation {
+    create_or_claim_evaluation(ctx, jobset, &commit_hash, CreateEvaluation {
       jobset_id:      jobset.id,
       commit_hash:    commit_hash.clone(),
       pr_number:      None,
@@ -1469,48 +1700,59 @@ async fn evaluate_single_ref(
     return Ok(());
   };
 
-  if let Err(e) =
-    repo::evaluations::set_inputs_hash(pool, eval.id, &inputs_hash).await
-  {
-    tracing::warn!(eval_id = %eval.id, "Failed to set evaluation inputs hash: {e}");
-  }
-
-  sync_repo_declarative_config_for_evaluation(
+  let (evaluated, cancelled) = with_eval_lease(
     pool,
-    &repo_path,
-    jobset.project_id,
-    &eval,
-  )
-  .await;
-  let evaluated = run_path_filtered_evaluation(
-    pool,
-    jobset,
-    &eval,
-    &repo_path,
-    &inputs,
-    config,
-    nix_timeout,
+    eval.id,
+    eval.claim_token,
+    |claim_token, cancel| async move {
+      if let Err(e) = repo::evaluations::set_inputs_hash(
+        pool,
+        eval.id,
+        claim_token,
+        &inputs_hash,
+      )
+      .await
+      {
+        tracing::warn!(eval_id = %eval.id, "Failed to set evaluation inputs hash: {e}");
+      }
+      if cancel.is_cancelled() {
+        return Ok(false);
+      }
+      sync_repo_declarative_config_for_evaluation(
+        pool,
+        &repo_path,
+        jobset.project_id,
+        &eval,
+      )
+      .await;
+      run_path_filtered_evaluation(
+        ctx,
+        jobset,
+        &eval,
+        claim_token,
+        &cancel,
+        &repo_path,
+        &inputs,
+      )
+      .await
+    },
   )
   .await?;
 
-  if let Err(e) = repo::jobsets::update_last_checked(pool, jobset.id).await {
-    tracing::warn!(
-      jobset = %jobset.name,
-      "Failed to update last_checked_at: {e}"
-    );
+  if !cancelled
+    && let Err(e) = repo::jobsets::update_last_checked(pool, jobset.id).await
+  {
+    tracing::warn!(jobset = %jobset.name, "Failed to update last_checked_at: {e}");
   }
 
-  if evaluated && jobset.state == JobsetState::OneShot {
+  if evaluated && !cancelled && jobset.state == JobsetState::OneShot {
     tracing::info!(
       jobset = %jobset.name,
       "One-shot evaluation complete, disabling jobset"
     );
     if let Err(e) = repo::jobsets::mark_one_shot_complete(pool, jobset.id).await
     {
-      tracing::error!(
-        jobset = %jobset.name,
-        "Failed to mark one-shot complete: {e}"
-      );
+      tracing::error!(jobset = %jobset.name, "Failed to mark one-shot complete: {e}");
     }
   }
 
@@ -1518,21 +1760,15 @@ async fn evaluate_single_ref(
 }
 
 async fn evaluate_jobset(
-  pool: &PgPool,
+  ctx: &EvalContext<'_>,
   jobset: &circus_common::models::ActiveJobset,
-  config: &EvaluatorConfig,
-  nix_timeout: Duration,
-  git_timeout: Duration,
-) -> misstep::Result<()> {
-  if jobset.trigger_mode == JobsetTriggerMode::Interval
-    && repo::jobsets::has_unfinished_work(pool, jobset.id).await?
-  {
+) -> misstep::Result<bool> {
+  if !repo::jobsets::try_claim_poll(ctx.pool, jobset.id).await? {
     tracing::debug!(
       jobset = %jobset.name,
-      "Skipping interval evaluation while previous work is unfinished"
+      "Skipping poll because another evaluator claimed it or interval work is unfinished"
     );
-    repo::jobsets::update_last_checked(pool, jobset.id).await?;
-    return Ok(());
+    return Ok(false);
   }
 
   tracing::info!(
@@ -1541,19 +1777,14 @@ async fn evaluate_jobset(
       "Starting evaluation cycle"
   );
 
-  log_disk_space(&config.work_dir, &jobset.name);
+  log_disk_space(&ctx.config.work_dir, &jobset.name);
 
   if jobset.branch_pattern.is_some() || jobset.tag_pattern.is_some() {
-    return evaluate_matching_refs(
-      pool,
-      jobset,
-      config,
-      nix_timeout,
-      git_timeout,
-    )
-    .await;
+    Box::pin(evaluate_matching_refs(ctx, jobset)).await?;
+  } else {
+    Box::pin(evaluate_single_ref(ctx, jobset)).await?;
   }
-  evaluate_single_ref(pool, jobset, config, nix_timeout, git_timeout).await
+  Ok(true)
 }
 
 #[derive(serde::Deserialize)]
@@ -1692,12 +1923,33 @@ async fn sync_repo_declarative_config_for_evaluation(
 /// config without any jobsets, relying entirely on the in-repo config to define
 /// them. Without this pass the repo would never be cloned and the in-repo
 /// config would never be discovered.
-async fn discover_project(
-  pool: &PgPool,
-  config: &EvaluatorConfig,
-  git_timeout: Duration,
-  project: &Project,
-) {
+async fn discover_project(ctx: &EvalContext<'_>, project: &Project) {
+  let pool = ctx.pool;
+  let config = ctx.config;
+  let git_timeout = ctx.git_timeout;
+  match repo::projects::try_claim_discovery(
+    pool,
+    project.id,
+    ctx.poll_interval.as_secs_f64(),
+  )
+  .await
+  {
+    Ok(true) => {},
+    Ok(false) => {
+      tracing::debug!(
+        project = %project.name,
+        "Project discovery already claimed recently, skipping"
+      );
+      return;
+    },
+    Err(e) => {
+      tracing::warn!(
+        project = %project.name,
+        "Failed to claim project discovery: {e}"
+      );
+      return;
+    },
+  }
   let url = project.repository_url.clone();
   let work_dir = config.work_dir.clone();
   let project_name = project.name.clone();
@@ -1775,6 +2027,9 @@ mod tests {
       commit_subject: None,
       attrs_done: None,
       attrs_total: None,
+      claim_token: None,
+      claimed_by: None,
+      lease_expires_at: None,
     }
   }
 

@@ -15,15 +15,23 @@ pub enum ExistingEvaluationClaim {
 pub async fn claim_existing(
   pool: &PgPool,
   existing: Evaluation,
+  claimed_by: &str,
+  lease_secs: f64,
 ) -> misstep::Result<ExistingEvaluationClaim> {
   match existing.status {
     EvaluationStatus::Pending => {
       Ok(
-        repo::evaluations::try_claim_pending(pool, existing.id)
-          .await?
-          .map_or(ExistingEvaluationClaim::Running, |evaluation| {
-            ExistingEvaluationClaim::Claimed(Box::new(evaluation))
-          }),
+        repo::evaluations::try_claim(
+          pool,
+          existing.id,
+          claimed_by,
+          lease_secs,
+          false,
+        )
+        .await?
+        .map_or(ExistingEvaluationClaim::Running, |evaluation| {
+          ExistingEvaluationClaim::Claimed(Box::new(evaluation))
+        }),
       )
     },
     EvaluationStatus::Failed | EvaluationStatus::TimedOut => {
@@ -34,11 +42,17 @@ pub async fn claim_existing(
         return Ok(ExistingEvaluationClaim::Running);
       }
       Ok(
-        repo::evaluations::try_claim_pending(pool, existing.id)
-          .await?
-          .map_or(ExistingEvaluationClaim::Running, |evaluation| {
-            ExistingEvaluationClaim::Claimed(Box::new(evaluation))
-          }),
+        repo::evaluations::try_claim(
+          pool,
+          existing.id,
+          claimed_by,
+          lease_secs,
+          false,
+        )
+        .await?
+        .map_or(ExistingEvaluationClaim::Running, |evaluation| {
+          ExistingEvaluationClaim::Claimed(Box::new(evaluation))
+        }),
       )
     },
     EvaluationStatus::Completed => {
@@ -54,15 +68,19 @@ pub async fn claim_existing(
       if build_count > 0 {
         return Ok(ExistingEvaluationClaim::Completed { build_count });
       }
-      Ok(ExistingEvaluationClaim::Claimed(Box::new(
-        repo::evaluations::update_status(
+      Ok(
+        repo::evaluations::try_claim(
           pool,
           existing.id,
-          EvaluationStatus::Running,
-          None,
+          claimed_by,
+          lease_secs,
+          true,
         )
-        .await?,
-      )))
+        .await?
+        .map_or(ExistingEvaluationClaim::Running, |evaluation| {
+          ExistingEvaluationClaim::Claimed(Box::new(evaluation))
+        }),
+      )
     },
     EvaluationStatus::Running => Ok(ExistingEvaluationClaim::Running),
     EvaluationStatus::Cancelled => Ok(ExistingEvaluationClaim::Cancelled),

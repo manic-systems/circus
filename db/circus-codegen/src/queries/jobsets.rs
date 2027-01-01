@@ -1646,6 +1646,38 @@ impl UpdateLastCheckedStmt {
         .await
     }
 }
+pub struct TryClaimPollStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn try_claim_poll() -> TryClaimPollStmt {
+    TryClaimPollStmt(
+        "UPDATE jobsets j SET last_checked_at = NOW() WHERE j.id = $1 AND j.enabled = true AND j.state IN ('enabled', 'one_shot', 'one_at_a_time') AND ( j.last_checked_at IS NULL OR j.last_checked_at < NOW() - make_interval(secs => GREATEST(j.check_interval, 1)) ) AND ( j.trigger_mode <> 'interval' OR NOT EXISTS ( SELECT 1 FROM evaluations e LEFT JOIN builds b ON b.evaluation_id = e.id WHERE e.jobset_id = j.id AND (e.status IN ('pending', 'running') OR b.status IN ('pending', 'running')) ) )",
+        None,
+    )
+}
+impl TryClaimPollStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        id: &'a uuid::Uuid,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 1]> =
+            Some([(id, postgres_types::Type::UUID)]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[id],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
+    }
+}
 pub struct HasRunningBuildsStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn has_running_builds() -> HasRunningBuildsStmt {
     HasRunningBuildsStmt(

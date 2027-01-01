@@ -227,6 +227,7 @@ pub async fn evaluate(
   progress: &watch::Sender<EvalProgress>,
   jobs: &JobSink,
   worker_exe: Option<&Path>,
+  gc_roots_dir: Option<&Path>,
 ) -> Result<EvalResult> {
   // Validate nix expression before constructing any commands
   circus_nix::validate::validate_nix_expression(nix_expression)
@@ -263,6 +264,7 @@ pub async fn evaluate(
         inputs,
         cancel,
         worker_exe,
+        gc_roots_dir,
       )
       .await?;
       // builtins.getFlake requires flakes enabled, which evix only sets for
@@ -318,6 +320,7 @@ pub async fn evaluate(
       progress,
       jobs,
       worker_exe,
+      gc_roots_dir,
     )
     .await
   } else {
@@ -331,6 +334,7 @@ pub async fn evaluate(
       progress,
       jobs,
       worker_exe,
+      gc_roots_dir,
     )
     .await
   }
@@ -451,10 +455,18 @@ async fn evaluate_flake(
   progress: &watch::Sender<EvalProgress>,
   jobs: &JobSink,
   worker_exe: Option<&Path>,
+  gc_roots_dir: Option<&Path>,
 ) -> Result<EvalResult> {
   if nix_expression == "nixosConfigurations" {
     return evaluate_all_nixos_configs(
-      repo_path, source, timeout, config, inputs, cancel, jobs,
+      repo_path,
+      source,
+      timeout,
+      config,
+      inputs,
+      cancel,
+      jobs,
+      gc_roots_dir,
     )
     .await;
   }
@@ -488,6 +500,7 @@ async fn evaluate_flake(
     inputs,
     cancel,
     worker_exe,
+    gc_roots_dir,
   )
   .await?;
   let remaining = deadline.saturating_duration_since(Instant::now());
@@ -517,6 +530,7 @@ async fn flake_evix_config(
   inputs: &[JobsetInput],
   cancel: &CancellationToken,
   worker_exe: Option<&Path>,
+  gc_roots_dir: Option<&Path>,
 ) -> Result<evix::Config> {
   let mut override_inputs = Vec::new();
   for input in inputs {
@@ -542,7 +556,7 @@ async fn flake_evix_config(
     input,
     auto_args,
     force_recurse: true,
-    gc_roots_dir: None,
+    gc_roots_dir: gc_roots_dir.map(Path::to_path_buf),
     workers: config.eval_workers,
     item_timeout_seconds: evix_item_timeout_seconds(remaining),
     // Soft recycle threshold between attributes. `RLIMIT_DATA` caps allocations
@@ -568,6 +582,7 @@ async fn evaluate_all_nixos_configs(
   _inputs: &[JobsetInput],
   cancel: &CancellationToken,
   jobs: &JobSink,
+  gc_roots_dir: Option<&Path>,
 ) -> Result<EvalResult> {
   let flake_ref = format!("{}#nixosConfigurations", source.flake_ref);
 
@@ -649,6 +664,10 @@ async fn evaluate_all_nixos_configs(
       continue;
     };
 
+    if let Some(dir) = gc_roots_dir {
+      crate::gc_roots::symlink_drv(dir, &drv_path);
+    }
+
     jobs
       .send(NixJob {
         name,
@@ -706,6 +725,7 @@ async fn evaluate_legacy(
   progress: &watch::Sender<EvalProgress>,
   jobs: &JobSink,
   worker_exe: Option<&Path>,
+  gc_roots_dir: Option<&Path>,
 ) -> Result<EvalResult> {
   let repo_path = repo_path.canonicalize().map_err(|e| {
     CiError::NixEval(format!("Failed to canonicalize repository path: {e}"))
@@ -761,7 +781,7 @@ async fn evaluate_legacy(
     input: evix::Input::File(expr_path),
     auto_args,
     force_recurse: true,
-    gc_roots_dir: None,
+    gc_roots_dir: gc_roots_dir.map(Path::to_path_buf),
     workers: config.eval_workers,
     item_timeout_seconds: evix_item_timeout_seconds(timeout),
     max_memory_size: crate::memory::MemoryLimit::from(config)
