@@ -12,7 +12,6 @@ use circus_common::{
   error::{CiError, check_disk_space},
   models::{
     ActiveJobset,
-    Build,
     CreateEvaluation,
     CreateJobset,
     Evaluation,
@@ -25,7 +24,7 @@ use circus_common::{
   },
   repo,
 };
-use circus_config::{DeclarativeJobset, EvaluatorConfig, NotificationsConfig};
+use circus_config::{DeclarativeJobset, EvaluatorConfig};
 use futures::stream::{FuturesUnordered, StreamExt};
 use jiff::Timestamp;
 use misstep::ResultExt;
@@ -57,18 +56,14 @@ const BATCH_WINDOW: Duration = Duration::from_secs(5);
 pub async fn run(
   pool: PgPool,
   config: EvaluatorConfig,
-  notifications_config: NotificationsConfig,
-  notification_secret_key: Option<String>,
   wakeup: Arc<Notify>,
 ) -> misstep::Result<()> {
   let poll_interval = Duration::from_secs(config.poll_interval);
   let ctx = EvalContext {
-    pool:                    &pool,
-    config:                  &config,
-    notifications_config:    &notifications_config,
-    notification_secret_key: notification_secret_key.as_deref(),
-    nix_timeout:             Duration::from_secs(config.nix_timeout),
-    git_timeout:             Duration::from_secs(config.git_timeout),
+    pool:        &pool,
+    config:      &config,
+    nix_timeout: Duration::from_secs(config.nix_timeout),
+    git_timeout: Duration::from_secs(config.git_timeout),
   };
   let mut in_flight = FuturesUnordered::new();
   let mut busy_projects = HashSet::new();
@@ -118,12 +113,10 @@ pub async fn run(
 
 #[derive(Clone, Copy)]
 struct EvalContext<'a> {
-  pool:                    &'a PgPool,
-  config:                  &'a EvaluatorConfig,
-  notifications_config:    &'a NotificationsConfig,
-  notification_secret_key: Option<&'a str>,
-  nix_timeout:             Duration,
-  git_timeout:             Duration,
+  pool:        &'a PgPool,
+  config:      &'a EvaluatorConfig,
+  nix_timeout: Duration,
+  git_timeout: Duration,
 }
 
 enum Work {
@@ -293,8 +286,6 @@ async fn run_work(ctx: &EvalContext<'_>, item: Work) -> bool {
         &eval,
         &jobset,
         ctx.config,
-        ctx.notifications_config,
-        ctx.notification_secret_key,
         ctx.nix_timeout,
         ctx.git_timeout,
       )
@@ -334,8 +325,6 @@ async fn run_work(ctx: &EvalContext<'_>, item: Work) -> bool {
         ctx.pool,
         &jobset,
         ctx.config,
-        ctx.notifications_config,
-        ctx.notification_secret_key,
         ctx.nix_timeout,
         ctx.git_timeout,
       )
@@ -415,8 +404,6 @@ async fn evaluate_pending_eval(
   eval: &Evaluation,
   jobset: &ActiveJobset,
   config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
   nix_timeout: Duration,
   git_timeout: Duration,
 ) -> misstep::Result<()> {
@@ -496,8 +483,6 @@ async fn evaluate_pending_eval(
     &repo_path,
     &inputs,
     config,
-    notifications_config,
-    notification_secret_key,
     nix_timeout,
   )
   .await?;
@@ -546,10 +531,6 @@ fn log_disk_space(work_dir: &std::path::Path, jobset_name: &str) {
   }
 }
 
-#[expect(
-  clippy::too_many_arguments,
-  reason = "path-filter policy wraps the shared evaluation back-half"
-)]
 async fn run_path_filtered_evaluation(
   pool: &PgPool,
   jobset: &ActiveJobset,
@@ -557,8 +538,6 @@ async fn run_path_filtered_evaluation(
   repo_path: &std::path::Path,
   inputs: &[JobsetInput],
   config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
   nix_timeout: Duration,
 ) -> misstep::Result<bool> {
   record_commit_subject(pool, repo_path, eval).await;
@@ -571,8 +550,6 @@ async fn run_path_filtered_evaluation(
       repo_path,
       inputs,
       config,
-      notifications_config,
-      notification_secret_key,
       nix_timeout,
     )
     .await?;
@@ -620,15 +597,9 @@ async fn record_commit_subject(
   }
 }
 
-/// Shared back-half: invoke nix, persist builds, dispatch notifications,
-/// and mark the eval row Completed or Failed. Used by both the branch-tip
-/// path (`evaluate_jobset`) and the push-driven path
-/// (`evaluate_pending_eval`).
-#[expect(
-  clippy::too_many_arguments,
-  reason = "shared evaluation back-half needs both persisted eval state and \
-            runtime configs"
-)]
+/// Shared back-half: invoke nix, persist builds, and mark the eval row
+/// Completed or Failed. Used by both the branch-tip path (`evaluate_jobset`)
+/// and the push-driven path (`evaluate_pending_eval`).
 async fn run_nix_and_record_builds(
   pool: &PgPool,
   jobset: &ActiveJobset,
@@ -636,8 +607,6 @@ async fn run_nix_and_record_builds(
   repo_path: &std::path::Path,
   inputs: &[JobsetInput],
   config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
   nix_timeout: Duration,
 ) -> misstep::Result<()> {
   let max_eval_time = config.max_eval_time.map(Duration::from_secs);
@@ -669,45 +638,6 @@ async fn run_nix_and_record_builds(
     allowed_systems.as_ref(),
   )
   .await?;
-  let project = repo::projects::get(pool, jobset.project_id)
-    .await
-    .inspect_err(|error| {
-      tracing::warn!(
-        project_id = %jobset.project_id,
-        "Failed to fetch project for build notifications: {error}"
-      );
-    })
-    .ok();
-  let notify = async |builds: Vec<Build>| {
-    let Some(project) = &project else {
-      return;
-    };
-    for build in builds.iter().filter(|build| !build.is_aggregate) {
-      // A dependency build that finished before a job adopted it only ever
-      // sent the internal completion, which skips job-level channels.
-      if build.status.is_finished() {
-        circus_notification::dispatch_build_finished(
-          Some(pool),
-          build,
-          project,
-          &eval.commit_hash,
-          notifications_config,
-          notification_secret_key,
-        )
-        .await;
-      } else if notifications_config.enable_retry_queue {
-        circus_notification::dispatch_build_created(
-          pool,
-          build,
-          project,
-          &eval.commit_hash,
-          notifications_config,
-          notification_secret_key,
-        )
-        .await;
-      }
-    }
-  };
 
   let cancel = CancellationToken::new();
   let watcher = tokio::spawn(watch_evaluation_cancellation(
@@ -740,7 +670,7 @@ async fn run_nix_and_record_builds(
     },
     watch_branch_history(pool, jobset, eval, config, &cancel),
     record_progress(pool, eval.id, progress_rx, &cancel),
-    stream_builds(&mut stream, jobs_rx, &cancel, &notify),
+    stream_builds(&mut stream, jobs_rx, &cancel),
   );
   if let Err(error) = watcher.await {
     tracing::warn!(eval_id = %eval.id, "Evaluation cancellation watcher stopped: {error}");
@@ -760,11 +690,10 @@ async fn run_nix_and_record_builds(
           "Evaluation discovered jobs"
       );
 
-      let Some(builds) = stream.complete().await? else {
+      if stream.complete().await?.is_none() {
         tracing::info!(eval_id = %eval.id, "Evaluation was cancelled");
         return Ok(());
-      };
-      notify(builds).await;
+      }
 
       if let Err(error) =
         repo::channels::auto_promote_if_complete(pool, jobset.id, eval.id).await
@@ -802,7 +731,6 @@ async fn stream_builds(
   stream: &mut BuildStream<'_>,
   mut jobs: mpsc::UnboundedReceiver<NixJob>,
   cancel: &CancellationToken,
-  notify: impl AsyncFn(Vec<Build>),
 ) -> misstep::Result<bool> {
   let mut open = true;
   while open {
@@ -827,7 +755,7 @@ async fn stream_builds(
     }
 
     match stream.insert(batch).await {
-      Ok(Some(builds)) => notify(builds).await,
+      Ok(Some(_)) => {},
       Ok(None) => {
         cancel.cancel();
         return Ok(false);
@@ -1079,8 +1007,6 @@ async fn evaluate_matching_refs(
   pool: &PgPool,
   jobset: &ActiveJobset,
   config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
   nix_timeout: Duration,
   git_timeout: Duration,
 ) -> misstep::Result<()> {
@@ -1160,8 +1086,6 @@ async fn evaluate_matching_refs(
           &eval,
           jobset,
           config,
-          notifications_config,
-          notification_secret_key,
           nix_timeout,
           git_timeout,
         )
@@ -1283,8 +1207,6 @@ async fn evaluate_single_ref(
   pool: &PgPool,
   jobset: &ActiveJobset,
   config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
   nix_timeout: Duration,
   git_timeout: Duration,
 ) -> misstep::Result<()> {
@@ -1374,8 +1296,6 @@ async fn evaluate_single_ref(
     &repo_path,
     &inputs,
     config,
-    notifications_config,
-    notification_secret_key,
     nix_timeout,
   )
   .await?;
@@ -1408,8 +1328,6 @@ async fn evaluate_jobset(
   pool: &PgPool,
   jobset: &circus_common::models::ActiveJobset,
   config: &EvaluatorConfig,
-  notifications_config: &NotificationsConfig,
-  notification_secret_key: Option<&str>,
   nix_timeout: Duration,
   git_timeout: Duration,
 ) -> misstep::Result<()> {
@@ -1437,23 +1355,12 @@ async fn evaluate_jobset(
       pool,
       jobset,
       config,
-      notifications_config,
-      notification_secret_key,
       nix_timeout,
       git_timeout,
     )
     .await;
   }
-  evaluate_single_ref(
-    pool,
-    jobset,
-    config,
-    notifications_config,
-    notification_secret_key,
-    nix_timeout,
-    git_timeout,
-  )
-  .await
+  evaluate_single_ref(pool, jobset, config, nix_timeout, git_timeout).await
 }
 
 #[derive(serde::Deserialize)]

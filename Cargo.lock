@@ -617,7 +617,6 @@ dependencies = [
  "circus-logs",
  "circus-migrations",
  "circus-nix",
- "circus-notification",
  "data-encoding",
  "evix",
  "futures",

@@ -207,6 +207,24 @@ pub async fn adopt_dependency_in_transaction(
   Build::try_from(row)
 }
 
+/// Claim non-aggregate, top-level builds that have not yet dispatched their
+/// build-created (or adopted-finished) notification.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn claim_unnotified_created(
+  pool: &PgPool,
+  limit: i64,
+) -> Result<Vec<Build>> {
+  let client = pool.get().await?;
+  let rows = q::claim_unnotified_created()
+    .bind(&client, &DEPENDENCY_JOB_PREFIX, &limit)
+    .all()
+    .await?;
+  rows.into_iter().map(Build::try_from).collect()
+}
+
 /// Find a succeeded build by derivation path (for build result caching).
 ///
 /// # Errors

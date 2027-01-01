@@ -183,6 +183,7 @@ pub struct BuildQuickSearchRow {
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
     pub attempt: i32,
+    pub created_notified_at: Option<jiff::Timestamp>,
 }
 pub struct BuildQuickSearchRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -220,6 +221,7 @@ pub struct BuildQuickSearchRowBorrowed<'a> {
     pub agent_losses: i32,
     pub closure_size: Option<i64>,
     pub attempt: i32,
+    pub created_notified_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<BuildQuickSearchRowBorrowed<'a>> for BuildQuickSearchRow {
     fn from(
@@ -259,6 +261,7 @@ impl<'a> From<BuildQuickSearchRowBorrowed<'a>> for BuildQuickSearchRow {
             agent_losses,
             closure_size,
             attempt,
+            created_notified_at,
         }: BuildQuickSearchRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -297,6 +300,7 @@ impl<'a> From<BuildQuickSearchRowBorrowed<'a>> for BuildQuickSearchRow {
             agent_losses,
             closure_size,
             attempt,
+            created_notified_at,
         }
     }
 }
@@ -1050,6 +1054,7 @@ impl QuickBuildsStmt {
                     agent_losses: row.try_get(32)?,
                     closure_size: row.try_get(33)?,
                     attempt: row.try_get(34)?,
+                    created_notified_at: row.try_get(35)?,
                 })
             },
             mapper: |it| BuildQuickSearchRow::from(it),
@@ -1680,6 +1685,7 @@ impl SearchBuildsStmt {
                     agent_losses: row.try_get(32)?,
                     closure_size: row.try_get(33)?,
                     attempt: row.try_get(34)?,
+                    created_notified_at: row.try_get(35)?,
                 })
             },
             mapper: |it| BuildQuickSearchRow::from(it),

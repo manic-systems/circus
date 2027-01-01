@@ -1,4 +1,4 @@
---: BuildRow(started_at?, completed_at?, log_path?, build_output_path?, error_message?, system?, notification_pending_since?, outputs?, constituents?, builder_id?, agent_machine_id?, fod_hash?, meta_description?, meta_license?, meta_homepage?, meta_maintainers?, started_notified_at?, effective_features?, closure_size?)
+--: BuildRow(started_at?, completed_at?, log_path?, build_output_path?, error_message?, system?, notification_pending_since?, outputs?, constituents?, builder_id?, agent_machine_id?, fod_hash?, meta_description?, meta_license?, meta_homepage?, meta_maintainers?, started_notified_at?, effective_features?, closure_size?, created_notified_at?)
 
 --! create (system?, outputs?, constituents?, fod_hash?, meta_description?, meta_license?, meta_homepage?, meta_maintainers?) : BuildRow
 INSERT INTO builds (
@@ -17,9 +17,26 @@ RETURNING *;
 UPDATE builds
 SET job_name = :job_name, meta_description = :meta_description,
     meta_license = :meta_license, meta_homepage = :meta_homepage,
-    meta_maintainers = :meta_maintainers
+    meta_maintainers = :meta_maintainers, created_notified_at = NULL
 WHERE id = :id
 RETURNING *;
+
+--! claim_unnotified_created : BuildRow
+WITH claimed AS (
+  SELECT id
+  FROM builds
+  WHERE created_notified_at IS NULL
+    AND NOT is_aggregate
+    AND NOT starts_with(job_name, :dependency_prefix)
+  ORDER BY created_at ASC, id ASC
+  LIMIT :limit
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE builds
+SET created_notified_at = NOW()
+FROM claimed
+WHERE builds.id = claimed.id
+RETURNING builds.*;
 
 --! get_completed_by_drv_path : BuildRow
 SELECT * FROM builds
@@ -154,7 +171,8 @@ RETURNING builds.*;
 
 --! mark_started_notified
 UPDATE builds
-SET started_notified_at = NOW()
+SET started_notified_at = NOW(),
+    created_notified_at = COALESCE(created_notified_at, NOW())
 WHERE id = :id AND started_notified_at IS NULL
 RETURNING id;
 
@@ -187,14 +205,16 @@ WHERE id = :id AND status = 'running';
 --! complete (log_path?, build_output_path?, error_message?) : BuildRow
 UPDATE builds
 SET status = :status, completed_at = NOW(), log_path = :log_path,
-    build_output_path = :build_output_path, error_message = :error_message
+    build_output_path = :build_output_path, error_message = :error_message,
+    created_notified_at = COALESCE(created_notified_at, NOW())
 WHERE id = :id AND status IN ('pending', 'running')
 RETURNING *;
 
 --! complete_dependency_failed (error_message?) : BuildRow
 UPDATE builds
 SET status = 'dependency_failed', completed_at = NOW(),
-    error_message = :error_message
+    error_message = :error_message,
+    created_notified_at = COALESCE(created_notified_at, NOW())
 WHERE id = :id
   AND status = 'pending'
   AND EXISTS (
@@ -323,7 +343,8 @@ WHERE NOT EXISTS (
 
 --! cancel : BuildRow
 UPDATE builds
-SET status = 'cancelled', completed_at = NOW()
+SET status = 'cancelled', completed_at = NOW(),
+    created_notified_at = COALESCE(created_notified_at, NOW())
 WHERE id = :id AND status IN ('pending', 'running')
 RETURNING *;
 
