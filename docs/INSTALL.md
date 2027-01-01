@@ -231,6 +231,16 @@ configuration or the Nix store.
 | `evaluator`          | `allowed_uris`                                         | `[]`                                                | Extra fetch URIs honored under `restrict_eval`                            |
 | `evaluator`          | `require_locked_flake`                                 | `false`                                             | Refuse flake jobsets with no committed flake.lock                         |
 | `evaluator`          | `strict_errors`                                        | `false`                                             | Abort on first evaluation cycle error                                     |
+| `evaluator`          | `name`                                                 | hostname                                            | Evaluator identity recorded on leases and sent on RPC uploads             |
+| `evaluator`          | `gc_roots_dir`                                         | none                                                | Directory under `/nix/var/nix/gcroots` for temporary eval roots           |
+| `evaluator`          | `substituters`                                         | runner + host                                       | Override HTTP substituters probed when skipping cached dependency builds  |
+| `evaluator.runner`   | `url`                                                  | none                                                | Runner RPC endpoint (`circus+tls://host:port` or `circus://host:port`)    |
+| `evaluator.runner`   | `token`                                                | none                                                | Bearer token matching a `queue_runner.rpc.evaluator_tokens` entry         |
+| `evaluator.runner`   | `token_file`                                           | none                                                | File containing the evaluator bearer token                                |
+| `evaluator.runner`   | `allow_plaintext`                                      | `false`                                             | Allow sending the bearer token over plain TCP (`circus://`)               |
+| `evaluator.runner`   | `tls.ca_file`                                          | none                                                | CA bundle used to verify the runner TLS certificate                       |
+| `evaluator.runner`   | `tls.cert_file`                                        | none                                                | Optional client certificate for mTLS                                      |
+| `evaluator.runner`   | `tls.key_file`                                         | none                                                | Optional client private key for mTLS                                      |
 | `queue_runner`       | `workers`                                              | `4`                                                 | Concurrent build slots                                                    |
 | `queue_runner`       | `poll_interval`                                        | `5`                                                 | Seconds between build queue polls                                         |
 | `queue_runner`       | `build_timeout`                                        | `3600`                                              | Per-build timeout (seconds), a jobset's `build_timeout` overrides it      |
@@ -1124,6 +1134,44 @@ Run all service binaries with the same `--config <path>` or
 `CIRCUS_CONFIG_FILE`. The NixOS module runs migrations before starting
 `circus-server`; manual or non-NixOS deployments should run
 `circus-migrate up <database_url>` before starting upgraded services.
+
+## Remote Evaluators
+
+Run one or more `circus-evaluator` instances on separate hosts by pointing them
+at the shared PostgreSQL database and the runner's Cap'n Proto RPC listener.
+Evaluators coordinate claims, polling, and leases through PostgreSQL and upload
+missing derivation closures (including `builtins.toFile` and `builtins.path`
+inputs) over RPC before committing build rows.
+
+On the runner host, add `[[queue_runner.rpc.evaluator_tokens]]` with `name` and
+SHA-256 hex `token_hash` under `[queue_runner.rpc]` (with
+`[queue_runner.rpc.tls]`). On each standalone evaluator host:
+
+```nix
+services.circus = {
+  enable = true;
+  database.createLocally = false;
+  server.enable = false;
+  queueRunner.enable = false;
+  evaluator.enable = true;
+  settings = {
+    database.url_file = "/run/secrets/circus-db-url";
+    evaluator = {
+      name = "eval-1";
+      runner = {
+        url = "circus+tls://runner.example.org:8443";
+        token_file = "/run/secrets/circus-eval-token";
+        tls.ca_file = "/run/secrets/circus-ca.crt";
+      };
+    };
+  };
+};
+```
+
+Every `*_file` field is wired through systemd `LoadCredential`, and the module
+creates `/nix/var/nix/gcroots/per-user/circus-evaluator` for temporary
+evaluation roots. If `cache_substituter` or the git forge runs on a private
+network, add its hostname or CIDR to `outbound.allow_internal`.
 
 ## Distributed Builders
 
