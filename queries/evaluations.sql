@@ -162,7 +162,8 @@ WHERE jobset_id = :jobset_id AND id <> :superseded_by
 --! cancel_superseded_builds (source_scope?)
 UPDATE builds b
 SET status = 'cancelled', completed_at = NOW(),
-    error_message = 'superseded by evaluation ' || :superseded_by::text
+    error_message = 'superseded by evaluation ' || :superseded_by::text,
+    created_notified_at = COALESCE(b.created_notified_at, NOW())
 FROM evaluations e
 WHERE b.evaluation_id = e.id
   AND e.jobset_id = :jobset_id AND e.id <> :superseded_by
@@ -189,7 +190,8 @@ WHERE id = :id AND status IN ('pending', 'running');
 
 --! cancel_unfinished_builds
 UPDATE builds SET status = 'cancelled', completed_at = NOW(),
-    error_message = :reason
+    error_message = :reason,
+    created_notified_at = COALESCE(created_notified_at, NOW())
 WHERE evaluation_id = :id AND status IN ('pending', 'running');
 
 --! restart_requeue : EvaluationRow

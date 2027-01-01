@@ -3702,3 +3702,67 @@ async fn effect_completion_trigger_waits_for_execution_release() {
 
   let _ = repo::projects::delete(&pool, project.id).await;
 }
+
+#[tokio::test]
+async fn test_claim_unnotified_created_handles_top_level_and_adopted_deps() {
+  use repo::builds;
+  let Some(pool) = get_pool().await else { return };
+  let project = create_test_project(&pool, "created-notify").await;
+  let jobset = create_test_jobset(&pool, project.id).await;
+  let eval = create_test_eval(&pool, jobset.id).await;
+  let mk = |name: &str, agg: bool| {
+    CreateBuild {
+      evaluation_id: eval.id,
+      job_name: name.to_owned(),
+      drv_path: format!(
+        "/nix/store/{}-{name}.drv",
+        uuid::Uuid::new_v4().simple()
+      ),
+      system: Some("x86_64-linux".to_owned()),
+      is_aggregate: Some(agg),
+      ..Default::default()
+    }
+  };
+
+  let top = builds::create(&pool, mk("app", false)).await.unwrap();
+  let _agg = builds::create(&pool, mk("all", true)).await.unwrap();
+  let dep_name = format!("{DEPENDENCY_JOB_PREFIX}lib");
+  let dep = builds::create(&pool, mk(&dep_name, false)).await.unwrap();
+  let cached = builds::create(&pool, mk("cached", false)).await.unwrap();
+  builds::complete(&pool, cached.id, BuildStatus::Succeeded, None, None, None)
+    .await
+    .unwrap();
+
+  let claimed = builds::claim_unnotified_created(&pool, 64).await.unwrap();
+  assert_eq!(claimed.iter().map(|b| b.id).collect::<Vec<_>>(), vec![
+    top.id
+  ]);
+  assert!(
+    builds::claim_unnotified_created(&pool, 64)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+
+  builds::complete(&pool, dep.id, BuildStatus::Succeeded, None, None, None)
+    .await
+    .unwrap();
+  let mut c = pool.get().await.unwrap();
+  let tx = c.transaction().await.unwrap();
+  builds::adopt_dependency_in_transaction(&tx, dep.id, &mk("lib", false))
+    .await
+    .unwrap();
+  tx.commit().await.unwrap();
+
+  let adopted = builds::claim_unnotified_created(&pool, 64).await.unwrap();
+  assert_eq!(adopted.len(), 1);
+  assert_eq!(
+    (
+      adopted[0].id,
+      adopted[0].job_name.as_str(),
+      adopted[0].status
+    ),
+    (dep.id, "lib", BuildStatus::Succeeded)
+  );
+  let _ = repo::projects::delete(&pool, project.id).await;
+}

@@ -356,6 +356,71 @@ async fn sweep_effect_completion_notifications(
   }
 }
 
+const CREATED_NOTIFICATIONS_BATCH: i64 = 64;
+const MAX_CREATED_BATCHES_PER_TICK: usize = 4;
+
+async fn dispatch_created_notifications(
+  pool: &PgPool,
+  notifications_config: &NotificationsConfig,
+  notification_secret_key: Option<&str>,
+) -> bool {
+  let mut eval_projects = std::collections::HashMap::new();
+  for _ in 0..MAX_CREATED_BATCHES_PER_TICK {
+    let builds = match repo::builds::claim_unnotified_created(
+      pool,
+      CREATED_NOTIFICATIONS_BATCH,
+    )
+    .await
+    {
+      Ok(builds) => builds,
+      Err(e) => {
+        tracing::warn!("Failed to claim builds for created notifications: {e}");
+        return false;
+      },
+    };
+    let full = i64::try_from(builds.len()).unwrap_or(i64::MAX)
+      >= CREATED_NOTIFICATIONS_BATCH;
+    for build in builds {
+      if let std::collections::hash_map::Entry::Vacant(e) =
+        eval_projects.entry(build.evaluation_id)
+      {
+        e.insert(get_project_for_build(pool, &build).await);
+      }
+      let Some((project, commit_hash)) = eval_projects
+        .get(&build.evaluation_id)
+        .and_then(Option::as_ref)
+      else {
+        continue;
+      };
+      if build.status.is_finished() {
+        circus_notification::dispatch_build_finished(
+          Some(pool),
+          &build,
+          project,
+          commit_hash,
+          notifications_config,
+          notification_secret_key,
+        )
+        .await;
+      } else if notifications_config.enable_retry_queue {
+        circus_notification::dispatch_build_created(
+          pool,
+          &build,
+          project,
+          commit_hash,
+          notifications_config,
+          notification_secret_key,
+        )
+        .await;
+      }
+    }
+    if !full {
+      return false;
+    }
+  }
+  true
+}
+
 /// `list_pending` never returns a build with an unfinished dependency, so
 /// without this sweep a failed dependency leaves its dependents queued
 /// forever. Each cycle propagates the failure one graph level further.
@@ -596,6 +661,15 @@ pub async fn run(
     )
     .await;
 
+    if dispatch_created_notifications(
+      &pool,
+      &notifications_config,
+      notification_secret_key.as_deref(),
+    )
+    .await
+    {
+      wakeup.notify_one();
+    }
     sweep_dependency_failed(
       &pool,
       &notifications_config,

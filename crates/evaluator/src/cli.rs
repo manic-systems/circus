@@ -57,7 +57,6 @@ where
   let args = circus_config::cli_args(args)?;
   let cli = Cli::parse_from(args.iter().map(String::as_str));
   let config = Config::load(cli.config.as_deref())?;
-  circus_notification::validate_global_config(&config.notifications)?;
   circus_http::guard::allow_internal(&config.outbound.allow_internal)?;
 
   // evix workers re-execute this binary and inherit its environment. Set the
@@ -93,8 +92,6 @@ async fn run_async(config: Config) -> misstep::Result<()> {
   let pool = db.pool().clone();
   let poll_interval = config.evaluator.poll_interval;
   let eval_config = config.evaluator;
-  let notifications_config = config.notifications;
-  let notification_secret_key = config.server.webhook_secret_encryption_key;
 
   let wakeup = Arc::new(tokio::sync::Notify::new());
   let listener_handle = circus_common::pg_notify::spawn_listener(
@@ -104,7 +101,7 @@ async fn run_async(config: Config) -> misstep::Result<()> {
   );
 
   tokio::select! {
-      result = crate::eval_loop::run(pool, eval_config, notifications_config, notification_secret_key, wakeup) => {
+      result = crate::eval_loop::run(pool, eval_config, wakeup) => {
           if let Err(e) = result {
               tracing::error!("Evaluator loop failed: {e}");
           }

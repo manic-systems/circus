@@ -50,6 +50,7 @@ pub struct BuildRow {
     pub kind: String,
     pub effect_execution_active: bool,
     pub attempt: i32,
+    pub created_notified_at: Option<jiff::Timestamp>,
 }
 pub struct BuildRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -89,6 +90,7 @@ pub struct BuildRowBorrowed<'a> {
     pub kind: &'a str,
     pub effect_execution_active: bool,
     pub attempt: i32,
+    pub created_notified_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
     fn from(
@@ -130,6 +132,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             kind,
             effect_execution_active,
             attempt,
+            created_notified_at,
         }: BuildRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -170,6 +173,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             kind: kind.into(),
             effect_execution_active,
             attempt,
+            created_notified_at,
         }
     }
 }
@@ -655,6 +659,7 @@ impl ListDependencyBuildsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -727,6 +732,7 @@ impl ListDependentBuildsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -861,6 +867,7 @@ impl ListFailedDependenciesStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),

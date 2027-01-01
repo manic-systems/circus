@@ -2479,7 +2479,7 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql>
 pub struct CancelSupersededBuildsStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn cancel_superseded_builds() -> CancelSupersededBuildsStmt {
     CancelSupersededBuildsStmt(
-        "UPDATE builds b SET status = 'cancelled', completed_at = NOW(), error_message = 'superseded by evaluation ' || $1::text FROM evaluations e WHERE b.evaluation_id = e.id AND e.jobset_id = $2 AND e.id <> $1 AND e.trigger_kind = 'source_change' AND e.source_scope = $3 AND b.status IN ('pending', 'running')",
+        "UPDATE builds b SET status = 'cancelled', completed_at = NOW(), error_message = 'superseded by evaluation ' || $1::text, created_notified_at = COALESCE(b.created_notified_at, NOW()) FROM evaluations e WHERE b.evaluation_id = e.id AND e.jobset_id = $2 AND e.id <> $1 AND e.trigger_kind = 'source_change' AND e.source_scope = $3 AND b.status IN ('pending', 'running')",
         None,
     )
 }
@@ -2681,7 +2681,7 @@ impl<'a, C: GenericClient + Send + Sync, T1: crate::StringSql>
 pub struct CancelUnfinishedBuildsStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn cancel_unfinished_builds() -> CancelUnfinishedBuildsStmt {
     CancelUnfinishedBuildsStmt(
-        "UPDATE builds SET status = 'cancelled', completed_at = NOW(), error_message = $1 WHERE evaluation_id = $2 AND status IN ('pending', 'running')",
+        "UPDATE builds SET status = 'cancelled', completed_at = NOW(), error_message = $1, created_notified_at = COALESCE(created_notified_at, NOW()) WHERE evaluation_id = $2 AND status IN ('pending', 'running')",
         None,
     )
 }

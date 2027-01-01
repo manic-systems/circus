@@ -89,6 +89,7 @@ const MIGRATIONS: &[Migration] = migrations![
   (60, "0060_brewery"),
   (61, "0061_nix_store_cache"),
   (62, "0062_notifications_configs_discord"),
+  (63, "0063_build_created_notified_at"),
 ];
 
 /// Runs all migrations, creating the database first if it doesn't exist.

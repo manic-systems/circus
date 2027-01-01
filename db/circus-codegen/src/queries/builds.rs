@@ -48,6 +48,11 @@ pub struct AdoptDependencyParams<
     pub id: uuid::Uuid,
 }
 #[derive(Debug)]
+pub struct ClaimUnnotifiedCreatedParams<T1: crate::StringSql> {
+    pub dependency_prefix: T1,
+    pub limit: i64,
+}
+#[derive(Debug)]
 pub struct ListForJobsetEvaluationsParams<T1: crate::ArraySql<Item = uuid::Uuid>> {
     pub jobset_id: uuid::Uuid,
     pub evaluation_ids: T1,
@@ -308,6 +313,7 @@ pub struct BuildRow {
     pub kind: String,
     pub effect_execution_active: bool,
     pub attempt: i32,
+    pub created_notified_at: Option<jiff::Timestamp>,
 }
 pub struct BuildRowBorrowed<'a> {
     pub id: uuid::Uuid,
@@ -347,6 +353,7 @@ pub struct BuildRowBorrowed<'a> {
     pub kind: &'a str,
     pub effect_execution_active: bool,
     pub attempt: i32,
+    pub created_notified_at: Option<jiff::Timestamp>,
 }
 impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
     fn from(
@@ -388,6 +395,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             kind,
             effect_execution_active,
             attempt,
+            created_notified_at,
         }: BuildRowBorrowed<'a>,
     ) -> Self {
         Self {
@@ -428,6 +436,7 @@ impl<'a> From<BuildRowBorrowed<'a>> for BuildRow {
             kind: kind.into(),
             effect_execution_active,
             attempt,
+            created_notified_at,
         }
     }
 }
@@ -1841,6 +1850,7 @@ impl CreateStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -1903,7 +1913,7 @@ impl<
 pub struct AdoptDependencyStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn adopt_dependency() -> AdoptDependencyStmt {
     AdoptDependencyStmt(
-        "UPDATE builds SET job_name = $1, meta_description = $2, meta_license = $3, meta_homepage = $4, meta_maintainers = $5 WHERE id = $6 RETURNING *",
+        "UPDATE builds SET job_name = $1, meta_description = $2, meta_license = $3, meta_homepage = $4, meta_maintainers = $5, created_notified_at = NULL WHERE id = $6 RETURNING *",
         None,
     )
 }
@@ -1995,6 +2005,7 @@ impl AdoptDependencyStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2035,6 +2046,101 @@ impl<
             &params.meta_maintainers,
             &params.id,
         )
+    }
+}
+pub struct ClaimUnnotifiedCreatedStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn claim_unnotified_created() -> ClaimUnnotifiedCreatedStmt {
+    ClaimUnnotifiedCreatedStmt(
+        "WITH claimed AS ( SELECT id FROM builds WHERE created_notified_at IS NULL AND NOT is_aggregate AND NOT starts_with(job_name, $1) ORDER BY created_at ASC, id ASC LIMIT $2 FOR UPDATE SKIP LOCKED ) UPDATE builds SET created_notified_at = NOW() FROM claimed WHERE builds.id = claimed.id RETURNING builds.*",
+        None,
+    )
+}
+impl ClaimUnnotifiedCreatedStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>(
+        &'s self,
+        client: &'c C,
+        dependency_prefix: &'a T1,
+        limit: &'a i64,
+    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 2> {
+        BuildRowQuery {
+            client,
+            params: [dependency_prefix, limit],
+            typed_params: Some([
+                (dependency_prefix, postgres_types::Type::TEXT),
+                (limit, postgres_types::Type::INT8),
+            ]),
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor:
+                |row: &tokio_postgres::Row| -> Result<BuildRowBorrowed, tokio_postgres::Error> {
+                    Ok(BuildRowBorrowed {
+                        id: row.try_get(0)?,
+                        evaluation_id: row.try_get(1)?,
+                        job_name: row.try_get(2)?,
+                        drv_path: row.try_get(3)?,
+                        status: row.try_get(4)?,
+                        started_at: row.try_get(5)?,
+                        completed_at: row.try_get(6)?,
+                        log_path: row.try_get(7)?,
+                        build_output_path: row.try_get(8)?,
+                        error_message: row.try_get(9)?,
+                        priority: row.try_get(10)?,
+                        retry_count: row.try_get(11)?,
+                        max_retries: row.try_get(12)?,
+                        notification_pending_since: row.try_get(13)?,
+                        outputs: row.try_get(14)?,
+                        is_aggregate: row.try_get(15)?,
+                        constituents: row.try_get(16)?,
+                        builder_id: row.try_get(17)?,
+                        signed: row.try_get(18)?,
+                        system: row.try_get(19)?,
+                        keep: row.try_get(20)?,
+                        created_at: row.try_get(21)?,
+                        is_fod: row.try_get(22)?,
+                        fod_hash: row.try_get(23)?,
+                        meta_description: row.try_get(24)?,
+                        meta_license: row.try_get(25)?,
+                        meta_homepage: row.try_get(26)?,
+                        meta_maintainers: row.try_get(27)?,
+                        required_features: row.try_get(28)?,
+                        agent_machine_id: row.try_get(29)?,
+                        started_notified_at: row.try_get(30)?,
+                        effective_features: row.try_get(31)?,
+                        agent_losses: row.try_get(32)?,
+                        closure_size: row.try_get(33)?,
+                        kind: row.try_get(34)?,
+                        effect_execution_active: row.try_get(35)?,
+                        attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
+                    })
+                },
+            mapper: |it| BuildRow::from(it),
+        }
+    }
+}
+impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
+    crate::client::async_::Params<
+        'c,
+        'a,
+        's,
+        ClaimUnnotifiedCreatedParams<T1>,
+        BuildRowQuery<'c, 'a, 's, C, BuildRow, 2>,
+        C,
+    > for ClaimUnnotifiedCreatedStmt
+{
+    fn params(
+        &'s self,
+        client: &'c C,
+        params: &'a ClaimUnnotifiedCreatedParams<T1>,
+    ) -> BuildRowQuery<'c, 'a, 's, C, BuildRow, 2> {
+        self.bind(client, &params.dependency_prefix, &params.limit)
     }
 }
 pub struct GetCompletedByDrvPathStmt(&'static str, Option<tokio_postgres::Statement>);
@@ -2103,6 +2209,7 @@ impl GetCompletedByDrvPathStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2172,6 +2279,7 @@ impl GetStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2306,6 +2414,7 @@ impl ListForEvaluationStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2413,6 +2522,7 @@ impl ListForJobsetEvaluationsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2511,6 +2621,7 @@ impl ListPendingStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2611,6 +2722,7 @@ impl StartStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2638,7 +2750,7 @@ impl<'c, 'a, 's, C: GenericClient>
 pub struct MarkStartedNotifiedStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn mark_started_notified() -> MarkStartedNotifiedStmt {
     MarkStartedNotifiedStmt(
-        "UPDATE builds SET started_notified_at = NOW() WHERE id = $1 AND started_notified_at IS NULL RETURNING id",
+        "UPDATE builds SET started_notified_at = NOW(), created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $1 AND started_notified_at IS NULL RETURNING id",
         None,
     )
 }
@@ -2732,6 +2844,7 @@ impl RequeueStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2867,7 +2980,7 @@ impl RetryStmt {
 pub struct CompleteStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn complete() -> CompleteStmt {
     CompleteStmt(
-        "UPDATE builds SET status = $1, completed_at = NOW(), log_path = $2, build_output_path = $3, error_message = $4 WHERE id = $5 AND status IN ('pending', 'running') AND kind = 'build' RETURNING *",
+        "UPDATE builds SET status = $1, completed_at = NOW(), log_path = $2, build_output_path = $3, error_message = $4, created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $5 AND status IN ('pending', 'running') AND kind = 'build' RETURNING *",
         None,
     )
 }
@@ -2949,6 +3062,7 @@ impl CompleteStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -2992,7 +3106,7 @@ impl<
 pub struct CompletePendingStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn complete_pending() -> CompletePendingStmt {
     CompletePendingStmt(
-        "UPDATE builds SET status = $1, completed_at = NOW(), log_path = $2, build_output_path = $3, error_message = $4 WHERE id = $5 AND status = 'pending' RETURNING *",
+        "UPDATE builds SET status = $1, completed_at = NOW(), log_path = $2, build_output_path = $3, error_message = $4, created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $5 AND status = 'pending' RETURNING *",
         None,
     )
 }
@@ -3074,6 +3188,7 @@ impl CompletePendingStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3117,7 +3232,7 @@ impl<
 pub struct CompleteDependencyFailedStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn complete_dependency_failed() -> CompleteDependencyFailedStmt {
     CompleteDependencyFailedStmt(
-        "UPDATE builds SET status = 'dependency_failed', completed_at = NOW(), error_message = $1 WHERE id = $2 AND status = 'pending' AND EXISTS ( SELECT 1 FROM build_dependencies bd JOIN builds dep ON dep.id = bd.dependency_build_id WHERE bd.build_id = builds.id AND dep.status NOT IN ('pending', 'running', 'succeeded') ) RETURNING *",
+        "UPDATE builds SET status = 'dependency_failed', completed_at = NOW(), error_message = $1, created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $2 AND status = 'pending' AND EXISTS ( SELECT 1 FROM build_dependencies bd JOIN builds dep ON dep.id = bd.dependency_build_id WHERE bd.build_id = builds.id AND dep.status NOT IN ('pending', 'running', 'succeeded') ) RETURNING *",
         None,
     )
 }
@@ -3184,6 +3299,7 @@ impl CompleteDependencyFailedStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3282,6 +3398,7 @@ impl ListPendingInSchedulerOrderStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3385,6 +3502,7 @@ impl ListPendingForSystemsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3499,6 +3617,7 @@ impl BumpPriorityStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3589,6 +3708,7 @@ impl ListRecentStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3667,6 +3787,7 @@ impl ListForProjectStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -3765,6 +3886,7 @@ impl ListRecentJobsForProjectStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4060,6 +4182,7 @@ impl ListPendingWithFailedDepsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4155,6 +4278,7 @@ impl ListFilteredStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4315,7 +4439,7 @@ impl GetCancelledAmongStmt {
 pub struct CancelStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn cancel() -> CancelStmt {
     CancelStmt(
-        "UPDATE builds SET status = 'cancelled', completed_at = NOW() WHERE id = $1 AND status IN ('pending', 'running') RETURNING *",
+        "UPDATE builds SET status = 'cancelled', completed_at = NOW(), created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $1 AND status IN ('pending', 'running') RETURNING *",
         None,
     )
 }
@@ -4378,6 +4502,7 @@ impl CancelStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4481,6 +4606,7 @@ impl RestartStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4553,6 +4679,7 @@ impl ResetDependencyFailedDependentsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -4781,6 +4908,7 @@ impl GetCompletedByDrvPathsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -5003,6 +5131,7 @@ impl SetKeepStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -5229,7 +5358,7 @@ impl ReleaseUnhandedEffectStmt {
 pub struct RecordAssignedEffectOutcomeStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn record_assigned_effect_outcome() -> RecordAssignedEffectOutcomeStmt {
     RecordAssignedEffectOutcomeStmt(
-        "UPDATE builds SET status = $1, completed_at = NOW(), error_message = $2 WHERE id = $3 AND kind = 'effect' AND status IN ('running', 'cancelled') AND effect_execution_active AND agent_machine_id = $4 AND retry_count = $5 RETURNING id",
+        "UPDATE builds SET status = $1, completed_at = NOW(), error_message = $2, created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $3 AND kind = 'effect' AND status IN ('running', 'cancelled') AND effect_execution_active AND agent_machine_id = $4 AND retry_count = $5 RETURNING id",
         None,
     )
 }
@@ -5425,7 +5554,7 @@ impl<'c, 'a, 's, C: GenericClient>
 pub struct ForceReleaseEffectStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn force_release_effect() -> ForceReleaseEffectStmt {
     ForceReleaseEffectStmt(
-        "UPDATE builds SET status = 'cancelled', completed_at = NOW(), agent_machine_id = NULL, effect_execution_active = FALSE WHERE id = $1 AND kind = 'effect' AND status IN ('running', 'cancelled') AND effect_execution_active AND agent_machine_id IS NOT NULL AND error_message = $2 RETURNING *",
+        "UPDATE builds SET status = 'cancelled', completed_at = NOW(), agent_machine_id = NULL, effect_execution_active = FALSE, created_notified_at = COALESCE(created_notified_at, NOW()) WHERE id = $1 AND kind = 'effect' AND status IN ('running', 'cancelled') AND effect_execution_active AND agent_machine_id IS NOT NULL AND error_message = $2 RETURNING *",
         None,
     )
 }
@@ -5492,6 +5621,7 @@ impl ForceReleaseEffectStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
@@ -5687,6 +5817,7 @@ impl ListConstituentsStmt {
                         kind: row.try_get(34)?,
                         effect_execution_active: row.try_get(35)?,
                         attempt: row.try_get(36)?,
+                        created_notified_at: row.try_get(37)?,
                     })
                 },
             mapper: |it| BuildRow::from(it),
