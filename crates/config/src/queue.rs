@@ -186,6 +186,10 @@ pub struct RpcConfig {
   #[serde(default)]
   pub join_tokens: Vec<RpcJoinToken>,
 
+  /// Bearer credentials for remote evaluators uploading derivation closures.
+  #[serde(default)]
+  pub evaluator_tokens: Vec<RpcEvaluatorToken>,
+
   /// Hard cap on concurrent connections; serves as a flood guard.
   #[serde(default = "default_max_rpc_conns")]
   pub max_connections: usize,
@@ -235,6 +239,14 @@ pub struct RpcAgentToken {
 #[serde(deny_unknown_fields)]
 pub struct RpcJoinToken {
   /// Recorded on every agent that joins with this token.
+  pub name:       String,
+  pub token_hash: TokenHash,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RpcEvaluatorToken {
+  /// Evaluator identity bound to this credential.
   pub name:       String,
   pub token_hash: TokenHash,
 }

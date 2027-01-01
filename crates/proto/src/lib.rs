@@ -21,6 +21,7 @@ pub const PROTO_VERSION: &str = "circus-proto/3";
 /// operationally unsafe or hard to reason about.
 pub mod limits {
   pub const MAX_AGENT_NAME_LEN: usize = 128;
+  pub const MAX_EVALUATOR_NAME_LEN: usize = 128;
   pub const MAX_HOSTNAME_LEN: usize = 255;
   pub const MAX_AUTH_TOKEN_LEN: usize = 4096;
   pub const MAX_SYSTEMS: u32 = 32;
@@ -33,6 +34,10 @@ pub mod limits {
   pub const MAX_LOG_CHUNK_BYTES: usize = 1024 * 1024;
   pub const MAX_NAR_CHUNK_BYTES: usize = 4 * 1024 * 1024;
   pub const MAX_IMPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+  pub const MAX_DRV_PATH_NAR_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+  pub const MAX_DRV_BATCH_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+  pub const MAX_DRV_PIN_ROOTS: u32 = 4096;
+  pub const MAX_DRV_CA_LEN: usize = 256;
   pub const MAX_CLOSURE_PATHS: u32 = 65_536;
 }
 
@@ -61,6 +66,8 @@ pub use circus_capnp::{
   build_result,
   builder,
   drv_sink,
+  evaluator_auth,
+  evaluator_session,
   heartbeat,
   join_info,
   log_sink,
