@@ -2619,3 +2619,222 @@ async fn test_declarative_projects_are_reconciled_authoritatively() {
     .await
     .expect("delete mutable declarative project");
 }
+
+#[tokio::test]
+async fn test_list_migration_candidates_enumerates_local_store_paths() {
+  let Some(pool) = get_pool().await else {
+    return;
+  };
+
+  let suffix = uuid::Uuid::new_v4().simple().to_string();
+  let local_row = format!("/nix/store/{suffix}-local-row");
+  let s3_row = format!("/nix/store/{suffix}-s3-row");
+  let nix_store_row = format!("/nix/store/{suffix}-nix-store-row");
+  for (store_path, storage) in [
+    (&local_row, repo::narinfo_cache::NarStorage::Local),
+    (&s3_row, repo::narinfo_cache::NarStorage::S3),
+    (&nix_store_row, repo::narinfo_cache::NarStorage::NixStore),
+  ] {
+    repo::narinfo_cache::upsert(&pool, repo::narinfo_cache::UpsertNarInfo {
+      store_path,
+      nar_hash: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      nar_size: 42,
+      file_hash: None,
+      file_size: None,
+      compression: "zstd",
+      url: &format!(
+        "nar/{}.nar.zst",
+        store_path.trim_start_matches("/nix/store/")
+      ),
+      deriver: None,
+      references: &[],
+      sig: None,
+      ca: None,
+      build_id: None,
+      project_id: None,
+      storage,
+    })
+    .await
+    .expect("seed narinfo row");
+  }
+
+  let project = create_test_project(&pool, "migration-candidates").await;
+  let jobset = create_test_jobset(&pool, project.id).await;
+  let eval = create_test_eval(&pool, jobset.id).await;
+
+  let product_path = format!("/nix/store/{suffix}-product");
+  let build = create_test_build(
+    &pool,
+    eval.id,
+    "migration-product",
+    &format!("/nix/store/{suffix}-product.drv"),
+    Some("x86_64-linux"),
+  )
+  .await;
+
+  repo::builds::start(&pool, build.id)
+    .await
+    .expect("start build")
+    .expect("build should be claimable");
+  repo::builds::complete(
+    &pool,
+    build.id,
+    BuildStatus::Succeeded,
+    None,
+    Some(&product_path),
+    None,
+  )
+  .await
+  .expect("complete build")
+  .expect("build should complete");
+  repo::builds::mark_signed(&pool, build.id)
+    .await
+    .expect("mark build signed");
+
+  repo::build_products::create(&pool, CreateBuildProduct {
+    build_id:     build.id,
+    name:         "product".to_string(),
+    path:         product_path.clone(),
+    sha256_hash:  None,
+    file_size:    None,
+    content_type: None,
+    is_directory: false,
+  })
+  .await
+  .expect("create build product");
+
+  let output_path = format!("/nix/store/{suffix}-output-only");
+  let output_build = create_test_build(
+    &pool,
+    eval.id,
+    "migration-output",
+    &format!("/nix/store/{suffix}-output.drv"),
+    Some("x86_64-linux"),
+  )
+  .await;
+
+  repo::builds::start(&pool, output_build.id)
+    .await
+    .expect("start output build")
+    .expect("output build should be claimable");
+
+  repo::builds::complete(
+    &pool,
+    output_build.id,
+    BuildStatus::Succeeded,
+    None,
+    Some(&output_path),
+    None,
+  )
+  .await
+  .expect("complete output build")
+  .expect("output build should complete");
+
+  repo::builds::mark_signed(&pool, output_build.id)
+    .await
+    .expect("mark output build signed");
+
+  let failed_path = format!("/nix/store/{suffix}-failed-only");
+  let failed_build = create_test_build(
+    &pool,
+    eval.id,
+    "migration-failed",
+    &format!("/nix/store/{suffix}-failed.drv"),
+    Some("x86_64-linux"),
+  )
+  .await;
+
+  repo::builds::start(&pool, failed_build.id)
+    .await
+    .expect("start failed build")
+    .expect("failed build should be claimable");
+
+  repo::builds::complete(
+    &pool,
+    failed_build.id,
+    BuildStatus::Failed,
+    None,
+    Some(&failed_path),
+    None,
+  )
+  .await
+  .expect("complete failed build")
+  .expect("failed build should complete");
+
+  repo::build_products::create(&pool, CreateBuildProduct {
+    build_id:     failed_build.id,
+    name:         "product".to_string(),
+    path:         failed_path.clone(),
+    sha256_hash:  None,
+    file_size:    None,
+    content_type: None,
+    is_directory: false,
+  })
+  .await
+  .expect("create failed product");
+
+  let unsigned_path = format!("/nix/store/{suffix}-unsigned-only");
+  let unsigned_build = create_test_build(
+    &pool,
+    eval.id,
+    "migration-unsigned",
+    &format!("/nix/store/{suffix}-unsigned.drv"),
+    Some("x86_64-linux"),
+  )
+  .await;
+
+  repo::builds::start(&pool, unsigned_build.id)
+    .await
+    .expect("start unsigned build")
+    .expect("unsigned build should be  claimable");
+
+  repo::builds::complete(
+    &pool,
+    unsigned_build.id,
+    BuildStatus::Succeeded,
+    None,
+    Some(&unsigned_path),
+    None,
+  )
+  .await
+  .expect("complete unsigned build")
+  .expect("unsigned build should completee");
+
+  repo::build_products::create(&pool, CreateBuildProduct {
+    build_id:     unsigned_build.id,
+    name:         "product".to_string(),
+    path:         unsigned_path.clone(),
+    sha256_hash:  None,
+    file_size:    None,
+    content_type: None,
+    is_directory: false,
+  })
+  .await
+  .expect("create unsigned product");
+
+  let candidates =
+    repo::narinfo_cache::list_migration_candidates(&pool, i64::MAX)
+      .await
+      .expect("list migration candidates");
+
+  let seeded: HashSet<_> = candidates
+    .iter()
+    .filter(|path| path.contains(&suffix))
+    .cloned()
+    .collect();
+  assert_eq!(
+    seeded,
+    HashSet::from([
+      local_row.clone(),
+      product_path.clone(),
+      output_path.clone(),
+    ])
+  );
+
+  let limited = repo::narinfo_cache::list_migration_candidates(&pool, 2)
+    .await
+    .expect("list limited migration candidate");
+  assert_eq!(limited.len(), 2);
+
+  let _ = repo::projects::delete(&pool, project.id).await;
+}

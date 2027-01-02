@@ -439,3 +439,61 @@ async fn query_path_info(store_path: &str) -> misstep::Result<PathMetadata> {
     ca,
   })
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  #[test]
+  fn nar_object_key_uses_nar_hash_segment_and_output_hash() {
+    let meta = PathMetadata {
+      nar_hash:   "sha256:abc123".to_string(),
+      nar_size:   42,
+      references: Vec::new(),
+      deriver:    None,
+      ca:         None,
+    };
+    assert_eq!(
+      nar_object_key("/nix/store/xyz789-hello-1.0", &meta)
+        .expect("valid object key"),
+      "nar/abc123.nar?hash=xyz789"
+    );
+  }
+  async fn collect_streamed_nar(path: PathBuf) -> io::Result<Vec<u8>> {
+    let mut stream = std::pin::pin!(stream_nar(path));
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+      out.extend_from_slice(&chunk?);
+    }
+    Ok(out)
+  }
+
+  fn dump_fixture(path: &std::path::Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    hallmark::nar::dump(&mut out, path).expect("dump fixture");
+    out
+  }
+
+  #[tokio::test]
+  async fn stream_nar_matches_hallmark_dump() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(root.join("sub")).expect("mkdir");
+    std::fs::write(root.join("hello.txt"), b"Hello World!").expect("write");
+
+    let big: Vec<u8> = (0..(3 * CHUNK_SIZE + 5)).map(|i| i as u8).collect();
+    std::fs::write(root.join("sub/big"), &big).expect("write");
+
+    let streamed = collect_streamed_nar(root.clone())
+      .await
+      .expect("stream NAR");
+    assert_eq!(streamed, dump_fixture(&root));
+    hallmark::nar::validate(&mut streamed.as_slice()).expect("valid NAR");
+  }
+
+  #[tokio::test]
+  async fn stream_nar_surfaces_dump_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("missing");
+    assert!(collect_streamed_nar(missing).await.is_err());
+  }
+}
