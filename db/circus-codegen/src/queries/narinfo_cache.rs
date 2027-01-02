@@ -1954,3 +1954,34 @@ impl DeleteStaleGlobalStmt {
         }
     }
 }
+pub struct ListMigrationCandidatesStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn list_migration_candidates() -> ListMigrationCandidatesStmt {
+    ListMigrationCandidatesStmt(
+        "SELECT path AS store_path FROM ( SELECT bp.path FROM build_products bp JOIN builds b ON b.id = bp.build_id WHERE b.status = 'succeeded' AND b.signed = true UNION SELECT b.build_output_path FROM builds b WHERE b.status = 'succeeded' AND b.signed = true AND b.build_output_path IS NOT NULL ) candidates WHERE NOT EXISTS ( SELECT 1 FROM narinfo_cache n WHERE n.store_path = candidates.path ) UNION SELECT store_path FROM narinfo_cache WHERE storage = 'local' ORDER BY 1 LIMIT $1",
+        None,
+    )
+}
+impl ListMigrationCandidatesStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient>(
+        &'s self,
+        client: &'c C,
+        limit: &'a i64,
+    ) -> StringQuery<'c, 'a, 's, C, String, 1> {
+        StringQuery {
+            client,
+            params: [limit],
+            typed_params: Some([(limit, postgres_types::Type::INT8)]),
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor: |row| Ok(row.try_get(0)?),
+            mapper: |it| it.into(),
+        }
+    }
+}
