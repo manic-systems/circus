@@ -20,6 +20,7 @@ pub mod repo;
 pub mod systems;
 
 pub mod bootstrap;
+pub mod cache_cli;
 pub mod roles;
 pub mod service_heartbeat;
 pub mod validate;

@@ -384,3 +384,21 @@ DELETE FROM narinfo_cache
 WHERE :cutoff::timestamptz IS NULL
   OR COALESCE(last_fetched_at, created_at) < :cutoff
 RETURNING store_path, url, COALESCE(file_size, nar_size)::bigint AS bytes;
+
+--! list_migration_candidates (limit)
+SELECT path AS store_path FROM (
+  SELECT bp.path FROM build_products bp
+  JOIN builds b ON b.id = bp.build_id
+  WHERE b.status = 'succeeded' AND b.signed = true
+  UNION
+  SELECT b.build_output_path FROM builds b
+  WHERE b.status = 'succeeded' AND b.signed = true
+    AND b.build_output_path IS NOT NULL
+) candidates
+WHERE NOT EXISTS (
+  SELECT 1 FROM narinfo_cache n WHERE n.store_path = candidates.path
+)
+UNION
+SELECT store_path FROM narinfo_cache WHERE storage = 'local'
+ORDER BY 1
+LIMIT :limit;

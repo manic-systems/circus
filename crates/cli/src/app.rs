@@ -83,6 +83,9 @@ impl CommandRunner {
         circus_common::migrate_cli::run_command(command).await
       },
       Command::Evaluations { command } => self.evaluations(command).await,
+      Command::Cache { command } => {
+        circus_common::cache_cli::run_command(command).await
+      },
     }
   }
 

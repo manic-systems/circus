@@ -628,3 +628,21 @@ pub async fn list_existing(
   let client = pool.get().await?;
   Ok(q::list_existing().bind(&client, &store_paths).all().await?)
 }
+
+/// Store paths in store-path order capped at `limit`
+///
+/// # Errors
+///
+/// Returns the underlying database error.
+pub async fn list_migration_candidates(
+  pool: &PgPool,
+  limit: i64,
+) -> Result<Vec<String>> {
+  let client = pool.get().await?;
+  Ok(
+    q::list_migration_candidates()
+      .bind(&client, &limit)
+      .all()
+      .await?,
+  )
+}

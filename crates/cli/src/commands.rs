@@ -110,6 +110,11 @@ pub(super) enum Command {
     #[pound(subcommand)]
     command: EvaluationCommand,
   },
+  /// Manage the binary cache
+  Cache {
+    #[pound(subcommand)]
+    command: circus_common::cache_cli::Commands,
+  },
 }
 
 #[derive(Parse)]
